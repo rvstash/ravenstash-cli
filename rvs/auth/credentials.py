@@ -104,8 +104,8 @@ def _state_fix(state: str, store: str) -> str:
             return "Run `rvs auth storage unlock` in a terminal, then run the command again."
         if store == "pass":
             return (
-                "Run `rvs auth storage set keyring` (or `file`) in a terminal to move your "
-                "session out of pass."
+                "Run the command in a terminal so GnuPG can ask for your passphrase, or move "
+                "the session out of pass with `rvs auth storage set keyring` (or `file`)."
             )
         return (
             "Unlock your keyring (log in to your desktop session) or run the command in a terminal."
@@ -349,27 +349,44 @@ class LoginStore:
     automatic_file: bool = False
 
 
-def _check_keyring_for_login(*, automatic: bool) -> str | None:
-    """Return ``None`` when the keyring can take a login, else the refusal reason."""
-    probe = os_keyring.probe(for_auto=automatic)
+_LOCKED_KEYRING_AT_LOGIN = (
+    "Your keyring is locked. Unlock it (log in to your desktop session) or run "
+    "`rvs auth login` in a terminal."
+)
+
+
+def automatic_login_store(probe: os_keyring.Probe) -> str | None:
+    """Return the store an automatic login chooses for a keyring *probe*, if any.
+
+    The keyring whenever one exists, even locked (a terminal can unlock it);
+    the file only when no keyring exists. A failed probe chooses nothing.
+    """
+    if probe.presence in {"available", "locked"}:
+        return "keyring"
+    if probe.presence == "absent" and file_store.supported():
+        return "file"
+    return None
+
+
+def _keyring_refusal(probe: os_keyring.Probe) -> str | None:
+    """Return why a login cannot write to the keyring now, or ``None`` when it can."""
     if probe.presence == "available":
         return None
     if probe.presence == "locked":
-        if os_keyring.terminal_attached():
-            return None
-        return (
-            "Your keyring is locked. Unlock it (log in to your desktop session) or run "
-            "`rvs auth login` in a terminal."
-        )
+        return None if os_keyring.terminal_attached() else _LOCKED_KEYRING_AT_LOGIN
     if probe.presence == "failed":
-        return f"The OS keyring check failed: {probe.detail.rstrip('.')}. Run `rvs auth storage doctor`."
+        return (
+            f"The OS keyring check failed: {probe.detail.rstrip('.')}. Run "
+            "`rvs auth storage doctor`, or choose a store with "
+            "`rvs auth login --credential-store file`."
+        )
     return f"No OS keyring is available here: {probe.detail.rstrip('.')}."
 
 
 def check_selectable_store(store: str) -> None:
     """Refuse an explicitly chosen store that cannot work on this machine."""
     if store == "keyring":
-        reason = _check_keyring_for_login(automatic=False)
+        reason = _keyring_refusal(os_keyring.probe(for_auto=False))
         if reason is not None:
             raise NoCredentialStoreError(reason)
     elif store == "file":
@@ -421,26 +438,19 @@ def choose_login_store(profile: str, requested: str | None = None) -> LoginStore
         return LoginStore(explicit)
 
     probe = os_keyring.probe(for_auto=True)
-    if probe.presence == "available":
+    store = automatic_login_store(probe)
+    if store == "file":
+        return LoginStore("file", automatic_file=True)
+    if store == "keyring":
+        reason = _keyring_refusal(probe)
+        if reason is not None:
+            raise NoCredentialStoreError(reason)
         return LoginStore("keyring")
-    if probe.presence == "locked":
-        if os_keyring.terminal_attached():
-            return LoginStore("keyring")
-        raise NoCredentialStoreError(
-            "Your keyring is locked. Unlock it (log in to your desktop session) or run "
-            "`rvs auth login` in a terminal."
-        )
     if probe.presence == "failed":
-        raise NoCredentialStoreError(
-            f"The OS keyring check failed: {probe.detail.rstrip('.')}. "
-            "Run `rvs auth storage doctor`, or choose a store with "
-            "`rvs auth login --credential-store file`."
-        )
-    if not file_store.supported():
-        raise NoCredentialStoreError(
-            f"No OS keyring is available: {probe.detail.rstrip('.')}. Use RVS_TOKEN for automation."
-        )
-    return LoginStore("file", automatic_file=True)
+        raise NoCredentialStoreError(_keyring_refusal(probe) or probe.detail)
+    raise NoCredentialStoreError(
+        f"No OS keyring is available: {probe.detail.rstrip('.')}. Use RVS_TOKEN for automation."
+    )
 
 
 def preflight_store(store: str) -> None:
@@ -563,10 +573,19 @@ def session_state(profile: str) -> str:
     return store_state(store)
 
 
-def store_state_error(profile: str) -> StoreStateError | None:
-    """Return the error for *profile*'s store state, or ``None`` when it is usable."""
+STORE_STATES = frozenset({STORE_LOCKED, STORE_UNREACHABLE, STORE_READ_ONLY})
+
+
+def store_state_error(profile: str, *, allow_unlock: bool = True) -> StoreStateError | None:
+    """Return the error for *profile*'s store state, or ``None`` when it is usable.
+
+    With ``allow_unlock``, a locked store counts as usable in a terminal, where
+    its unlock prompt can appear.
+    """
     state = session_state(profile)
-    if state not in {STORE_LOCKED, STORE_UNREACHABLE, STORE_READ_ONLY}:
+    if state not in STORE_STATES:
+        return None
+    if state == STORE_LOCKED and allow_unlock and os_keyring.terminal_attached():
         return None
     store = profile_store(profile) or "unknown"
     details = {
@@ -594,40 +613,31 @@ def _profile_refresh_lock(profile: str) -> Iterator[None]:
         yield
 
 
-def _stored_profile_expired(profile: str) -> bool:
+def _expiry(profile: str, field: str) -> datetime | None:
+    """Return a stored expiry of an expiring device credential, if recorded."""
     from .. import config as cfg_mod
 
     p = cfg_mod.load().profiles.get(profile)
-    if not p or not is_refreshable_credential_type(p.credential_type) or not p.expires_at:
-        return False
-    try:
-        expires_at = datetime.fromisoformat(p.expires_at)
-    except ValueError:
-        return False
-    now = datetime.now(expires_at.tzinfo or UTC)
-    return expires_at <= now + timedelta(seconds=_REFRESH_SKEW_SECONDS)
+    if not p or not is_refreshable_credential_type(p.credential_type):
+        return None
+    return _parse_time(getattr(p, field))
+
+
+def _stored_profile_expired(profile: str) -> bool:
+    expires_at = _expiry(profile, "expires_at")
+    return expires_at is not None and expires_at <= datetime.now(UTC) + timedelta(
+        seconds=_REFRESH_SKEW_SECONDS
+    )
 
 
 def _access_token_unexpired(profile: str) -> bool:
-    from .. import config as cfg_mod
-
-    p = cfg_mod.load().profiles.get(profile)
-    expires_at = _parse_time(p.expires_at if p else None)
+    expires_at = _expiry(profile, "expires_at")
     return expires_at is not None and expires_at > datetime.now(UTC)
 
 
 def _stored_refresh_token_expired(profile: str) -> bool:
-    from .. import config as cfg_mod
-
-    p = cfg_mod.load().profiles.get(profile)
-    if not p or not is_refreshable_credential_type(p.credential_type) or not p.refresh_expires_at:
-        return False
-    try:
-        expires_at = datetime.fromisoformat(p.refresh_expires_at)
-    except ValueError:
-        return False
-    now = datetime.now(expires_at.tzinfo or UTC)
-    return expires_at <= now
+    expires_at = _expiry(profile, "refresh_expires_at")
+    return expires_at is not None and expires_at <= datetime.now(UTC)
 
 
 def get_refresh_token(profile: str) -> str | None:
@@ -956,8 +966,9 @@ def delete_token(profile: str) -> None:
     from .. import config as cfg_mod
 
     try:
-        store = pinned_store(profile) or profile_store(profile)
+        store = profile_store(profile)
     except StoreConflictError:
+        # The pinned store holds the session, whatever RVS_CREDENTIAL_STORE says.
         store = pinned_store(profile)
     if store is not None:
         delete_token_from_store(profile, store)

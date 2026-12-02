@@ -112,14 +112,12 @@ def delete(account: str) -> None:
             _write(credentials)
 
 
-def convert_legacy() -> bool:
-    """Convert a legacy plaintext file into the store; return whether one existed."""
+def convert_legacy() -> None:
+    """Convert a legacy plaintext file into the store, if there is one."""
     if not supported() or not legacy_path().is_file():
-        return False
+        return
     with locks.exclusive_lock(_lock_path()):
-        had_legacy = legacy_path().is_file()
         _load_converting()
-    return had_legacy
 
 
 def read_legacy() -> dict[str, str]:

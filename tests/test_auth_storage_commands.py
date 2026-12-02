@@ -4,7 +4,7 @@ import json
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from rvs import cli, entrypoint, output
@@ -51,20 +51,8 @@ refresh_expires_at = "{FUTURE}"
 
 
 @pytest.fixture
-def keyring(monkeypatch) -> dict[str, str]:
-    values: dict[str, str] = {}
-    monkeypatch.setattr(auth_mod, "_kr_get", values.get)
-    monkeypatch.setattr(auth_mod, "_kr_set", values.__setitem__)
-    monkeypatch.setattr(auth_mod, "_kr_delete", lambda account: values.pop(account, None))
-    return values
-
-
-def _keyring_presence(monkeypatch, presence: str) -> None:
-    monkeypatch.setattr(
-        os_keyring,
-        "probe",
-        lambda *, for_auto: os_keyring.Probe(presence, "test", f"keyring {presence}"),  # type: ignore[arg-type]
-    )
+def keyring(memory_keyring: Any) -> dict[str, str]:
+    return memory_keyring.values
 
 
 @pytest.fixture
@@ -82,10 +70,10 @@ def _json_lines(text: str) -> list[dict]:
 
 
 def test_status_reports_ready_with_session_state(
-    monkeypatch, tmp_path: Path, keyring: dict[str, str], json_output
+    keyring_presence, monkeypatch, tmp_path: Path, keyring: dict[str, str], json_output
 ) -> None:
     _isolate(monkeypatch, tmp_path, "keyring")
-    _keyring_presence(monkeypatch, "available")
+    keyring_presence("available")
     keyring["default"] = "access"
 
     result = runner.invoke(auth_cmd.app, ["status"])
@@ -97,10 +85,10 @@ def test_status_reports_ready_with_session_state(
 
 
 def test_status_of_a_locked_store_exits_69_without_reading_it(
-    monkeypatch, tmp_path: Path, json_output
+    keyring_presence, monkeypatch, tmp_path: Path, json_output
 ) -> None:
     _isolate(monkeypatch, tmp_path, "keyring")
-    _keyring_presence(monkeypatch, "locked")
+    keyring_presence("locked")
     monkeypatch.setattr(auth_mod, "_kr_get", lambda _account: pytest.fail("read the store"))
 
     result = runner.invoke(auth_cmd.app, ["status"])
@@ -178,9 +166,11 @@ def test_storage_set_default_changes_only_future_logins(
     assert keyring == {"default": "access"}
 
 
-def test_storage_set_refuses_a_missing_keyring(monkeypatch, tmp_path: Path) -> None:
+def test_storage_set_refuses_a_missing_keyring(
+    keyring_presence, monkeypatch, tmp_path: Path
+) -> None:
     _isolate(monkeypatch, tmp_path, "file")
-    _keyring_presence(monkeypatch, "absent")
+    keyring_presence("absent")
 
     result = runner.invoke(auth_cmd.app, ["storage", "set", "keyring"])
 
@@ -224,10 +214,10 @@ def test_storage_set_refuses_invalid_targets(
 
 
 def test_logout_from_a_locked_store_stops_and_keeps_the_session(
-    monkeypatch, tmp_path: Path
+    keyring_presence, monkeypatch, tmp_path: Path
 ) -> None:
     _isolate(monkeypatch, tmp_path, "keyring")
-    _keyring_presence(monkeypatch, "locked")
+    keyring_presence("locked")
 
     result = runner.invoke(auth_cmd.app, ["logout"])
 
@@ -299,10 +289,10 @@ def test_commands_without_a_terminal_never_wait_for_input(
 
 
 def test_doctor_reports_a_locked_store_with_exit_69(
-    monkeypatch, tmp_path: Path, json_output
+    keyring_presence, monkeypatch, tmp_path: Path, json_output
 ) -> None:
     _isolate(monkeypatch, tmp_path, "keyring")
-    _keyring_presence(monkeypatch, "locked")
+    keyring_presence("locked")
     monkeypatch.setattr(
         auth_cmd.auth_mod, "preflight_store", lambda store: pytest.fail("probed a locked store")
     )
@@ -367,3 +357,86 @@ def test_logout_all_continues_past_a_locked_store(monkeypatch, tmp_path: Path) -
 
     assert result.exit_code == 0, result.output
     assert "may stay in the store" in " ".join(result.stderr.split())
+
+
+# ── review follow-ups ─────────────────────────────────────────────────────────
+
+
+def test_status_in_a_terminal_reads_a_locked_store(
+    monkeypatch, tmp_path: Path, keyring: dict[str, str], keyring_presence
+) -> None:
+    _isolate(monkeypatch, tmp_path, "keyring")
+    keyring_presence("locked")
+    monkeypatch.setattr(os_keyring, "terminal_attached", lambda: True)
+    keyring["default"] = "access"
+
+    result = runner.invoke(auth_cmd.app, ["status"])
+
+    assert result.exit_code == 0, result.output
+    assert "ready" in result.output
+
+
+def test_logout_in_a_terminal_unlocks_instead_of_stopping(
+    monkeypatch, tmp_path: Path, keyring: dict[str, str], keyring_presence
+) -> None:
+    _isolate(monkeypatch, tmp_path, "keyring")
+    keyring_presence("locked")
+    monkeypatch.setattr(os_keyring, "terminal_attached", lambda: True)
+    monkeypatch.setattr(auth_cmd, "_revoke_server_session", lambda profile: None)
+    keyring.update({"default": "access", "default:refresh": "refresh"})
+
+    result = runner.invoke(auth_cmd.app, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert keyring == {}
+
+
+def test_status_reports_the_fix_of_the_error_it_hit(
+    monkeypatch, tmp_path: Path, keyring_presence
+) -> None:
+    _isolate(monkeypatch, tmp_path, "keyring")
+    keyring_presence("available")
+
+    def read_only(profile: str) -> str:
+        raise auth_mod.StoreStateError(
+            auth_mod.STORE_READ_ONLY, "keyring", "cannot write", "Make the keyring writable."
+        )
+
+    monkeypatch.setattr(auth_cmd.auth_mod, "get_token", read_only)
+
+    result = runner.invoke(auth_cmd.app, ["status"])
+
+    assert result.exit_code == 69
+    assert "store_read_only" in result.output
+    assert "Make the keyring writable." in result.stderr
+
+
+@posix_only
+def test_status_of_a_read_only_file_session_still_reads_it(monkeypatch, tmp_path: Path) -> None:
+    config_dir = _isolate(monkeypatch, tmp_path, "file")
+    file_store.set("default", "access")
+    config_dir.chmod(0o500)
+    try:
+        result = runner.invoke(auth_cmd.app, ["status"])
+    finally:
+        config_dir.chmod(0o700)
+
+    assert result.exit_code == 69
+    assert "Authenticated                 yes" in result.output
+    assert "store_read_only" in result.output
+
+
+def test_rename_removes_the_old_session_from_its_store(
+    monkeypatch, tmp_path: Path, keyring: dict[str, str]
+) -> None:
+    _isolate(monkeypatch, tmp_path, "keyring")
+    monkeypatch.setattr(auth_cmd, "_revoke_server_session", lambda profile: None)
+    keyring.update({"default": "access", "default:refresh": "refresh"})
+
+    result = runner.invoke(auth_cmd.profile_app, ["rename", "default", "work"])
+
+    assert result.exit_code == 0, result.output
+    assert keyring == {}
+    renamed = cfg_mod.load().profiles["work"]
+    assert renamed.credential_store == "keyring"
+    assert renamed.credential_type is None

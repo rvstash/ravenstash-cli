@@ -14,7 +14,7 @@ from ..account.commands import identity_display
 from ..api import platform_path
 from ..client import ApiClient, ApiError, ApiRouteRetiredError
 from ..interactive import select_index
-from . import file_store, os_keyring, stores
+from . import os_keyring, stores
 from .device import perform_device_login
 
 
@@ -34,6 +34,28 @@ storage_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(storage_app, name="storage")
+
+FILE_STORE_NOTE = (
+    "Credentials are stored in an obfuscated file only your user can read; it is not encryption."
+)
+_DOCTOR_HINT = " Run `rvs auth storage doctor` for options."
+_TRADE_OFFS = {
+    "keyring": "Protects against a stolen disk or backup; unlocked whenever you are logged in.",
+    "file": "Obfuscation only: anything running as your user can read it.",
+    "vault": (
+        "A locked vault resists code running as you, but only while locked, and blocks "
+        "agents until it is unlocked."
+    ),
+    "pass": "Deprecated; move sessions with `rvs auth storage set`.",
+}
+
+
+def _pass_deprecation(profile: str) -> str:
+    return (
+        "The pass store is deprecated; a future release moves its sessions automatically. "
+        f"Move this session now with `rvs auth storage set keyring --profile {profile}` "
+        "(or `file`, or `vault`)."
+    )
 
 
 def _current_profile_name(cfg: cfg_mod.RvsConfig) -> str:
@@ -287,28 +309,14 @@ def login(
     )
 
 
-_TRADE_OFFS = {
-    "keyring": "Protects against a stolen disk or backup; unlocked whenever you are logged in.",
-    "file": "Obfuscation only: anything running as your user can read it.",
-    "vault": (
-        "A locked vault resists code running as you, but only while locked, and blocks "
-        "agents until it is unlocked."
-    ),
-    "pass": "Deprecated; move sessions with `rvs auth storage set`.",
-}
-
-
-def _automatic_choice(probe: os_keyring.Probe) -> tuple[str | None, str]:
-    """Return the store an automatic login would choose here, and how to describe it."""
-    if probe.presence == "available":
-        return "keyring", "keyring"
+def _automatic_choice_label(probe: os_keyring.Probe, store: str | None) -> str:
     if probe.presence == "locked":
-        return "keyring", "keyring (locked: unlock it, or log in from a terminal)"
+        return "keyring (locked: unlock it, or log in from a terminal)"
     if probe.presence == "failed":
-        return None, f"none (keyring check failed: {probe.detail.rstrip('.')})"
-    if file_store.supported():
-        return "file", "file (no OS keyring here)"
-    return None, "none (use RVS_TOKEN)"
+        return f"none (keyring check failed: {probe.detail.rstrip('.')})"
+    if store == "file":
+        return "file (no OS keyring here)"
+    return store or "none (use RVS_TOKEN)"
 
 
 @storage_app.command("doctor")
@@ -327,7 +335,8 @@ def keyring_doctor(
     except auth_mod.StoreConflictError as exc:
         output.fatal(str(exc))
     automatic_probe = os_keyring.probe(for_auto=True)
-    automatic_store, automatic_label = _automatic_choice(automatic_probe)
+    automatic_store = auth_mod.automatic_login_store(automatic_probe)
+    automatic_label = _automatic_choice_label(automatic_probe, automatic_store)
     # A profile without a store is checked against what its next login would use.
     check_store = store or automatic_store
     round_trip = "not run"
@@ -386,26 +395,16 @@ def keyring_doctor(
         },
     )
     if store == "pass":
-        output.warn(PASS_DEPRECATION)
+        output.warn(_pass_deprecation(profile_name))
     elif store == "file":
-        output.info(FILE_STORE_STATUS_NOTE)
-    if state in {auth_mod.STORE_LOCKED, auth_mod.STORE_UNREACHABLE, auth_mod.STORE_READ_ONLY}:
-        error = auth_mod.store_state_error(profile_name)
+        output.info(FILE_STORE_NOTE)
+    if state in auth_mod.STORE_STATES:
+        error = auth_mod.store_state_error(profile_name, allow_unlock=False)
         if error is not None:
             output.warn(error.fix)
         raise typer.Exit(auth_mod.STORE_STATE_EXIT_CODE)
     if round_trip.startswith("failed"):
         raise typer.Exit(1)
-
-
-PASS_DEPRECATION = (
-    "The pass store is deprecated; a future release moves its sessions automatically. "
-    "Move this session now with `rvs auth storage set keyring` (or `file`, or `vault`)."
-)
-FILE_STORE_STATUS_NOTE = (
-    "Credentials are stored in an obfuscated file only your user can read; it is not "
-    "encryption. Run `rvs auth storage doctor` for options."
-)
 
 
 @storage_app.command("setup", hidden=True)
@@ -559,7 +558,7 @@ def storage_set(
             "remove it there or run `rvs profile delete` later."
         )
     if normalized == "file":
-        output.info(FILE_STORE_STATUS_NOTE)
+        output.info(FILE_STORE_NOTE + _DOCTOR_HINT)
 
 
 @app.command("logout")
@@ -637,15 +636,25 @@ def status(
         None if state == auth_mod.TOKEN_ENV else auth_mod.credential_origin_error(profile_name)
     )
     token: str | None = None
-    source: str | None = None
-    if state in {auth_mod.READY, auth_mod.TOKEN_ENV} and not origin_error:
+    state_error: auth_mod.StoreStateError | None = None
+    # A read-only store still serves a valid access token, and a locked one can
+    # be unlocked from a terminal; only reading tells whether the session works.
+    readable = state in {auth_mod.READY, auth_mod.TOKEN_ENV, auth_mod.STORE_READ_ONLY} or (
+        state == auth_mod.STORE_LOCKED and os_keyring.terminal_attached()
+    )
+    if readable and not origin_error:
         try:
             token = auth_mod.get_token(profile_name)
-            source = auth_mod.token_source(profile_name)
         except auth_mod.StoreStateError as exc:
-            state = exc.state
+            state, state_error = exc.state, exc
+        else:
+            if token and state == auth_mod.STORE_LOCKED:
+                state = auth_mod.READY
     if state == auth_mod.READY and not token:
         state = auth_mod.SIGNED_OUT
+    if state_error is None and state in auth_mod.STORE_STATES:
+        state_error = auth_mod.store_state_error(profile_name, allow_unlock=False)
+    source = "RVS_TOKEN" if state == auth_mod.TOKEN_ENV else (store if token else None)
 
     pairs: dict[str, str | None] = {
         "Local profile": profile_name,
@@ -661,12 +670,13 @@ def status(
     if origin_error:
         output.warn(origin_error)
     if store == "pass":
-        output.warn(PASS_DEPRECATION)
+        output.warn(_pass_deprecation(profile_name))
     elif store == "file" and state != auth_mod.SIGNED_OUT:
-        output.info(FILE_STORE_STATUS_NOTE)
-    if state in {auth_mod.STORE_LOCKED, auth_mod.STORE_UNREACHABLE, auth_mod.STORE_READ_ONLY}:
-        error = auth_mod.store_state_error(profile_name)
-        output.warn(error.fix if error is not None else "Run `rvs auth storage doctor`.")
+        output.info(FILE_STORE_NOTE + _DOCTOR_HINT)
+    if state in auth_mod.STORE_STATES:
+        output.warn(
+            state_error.fix if state_error is not None else "Run `rvs auth storage doctor`."
+        )
         raise typer.Exit(auth_mod.STORE_STATE_EXIT_CODE)
     if not token:
         raise typer.Exit(1)
@@ -846,6 +856,10 @@ def profile_rename(
         output.fatal(f"Profile '{new}' already exists.")
 
     retired = _revoke_server_session(old)
+    # Remove the old session while the old profile still names its store; the
+    # renamed profile keeps that store for its next login.
+    auth_mod.delete_token(old)
+    cfg = cfg_mod.load()
     profile = cfg.profiles[old]
     cfg.profiles[new] = profile
     del cfg.profiles[old]
@@ -856,7 +870,6 @@ def profile_rename(
     if session.profile == old:
         session.profile = new
         cfg_mod.save_session(session)
-    auth_mod.delete_token(old)
     output.success(f"Profile '{old}' renamed to '{new}'.")
     output.info(
         f"Run `rvs auth login --profile {new}` to store credentials for the renamed profile."

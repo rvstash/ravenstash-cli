@@ -20,8 +20,13 @@ dictionary; everything that touches a credential store lives here.
 """
 
 import logging
+from typing import TYPE_CHECKING
 
 from . import file_store, locks, stores
+
+
+if TYPE_CHECKING:
+    from ..config import RvsConfig
 
 
 logger = logging.getLogger(__name__)
@@ -89,12 +94,11 @@ def ensure_migrated() -> None:
     _done_for.add(key)
 
 
-def _migrate(cfg: object) -> None:
+def _migrate(cfg: RvsConfig) -> None:
     from .. import config as cfg_mod
     from .. import output
     from .credentials import normalize_store
 
-    assert isinstance(cfg, cfg_mod.RvsConfig)
     old_default = (cfg.credential_store or "auto").strip().lower()
 
     # 1. Pin profiles that followed the global default.
@@ -106,7 +110,6 @@ def _migrate(cfg: object) -> None:
         profile.credential_store = old_default if old_default != "auto" else _legacy_auto_store()
 
     # Profiles pinned to plaintext now use the credential file.
-    legacy_entries: dict[str, str] = {}
     windows_moves: list[str] = []
     for name, profile in cfg.profiles.items():
         if (profile.credential_store or "").lower() != "plaintext":
@@ -145,8 +148,12 @@ def _migrate(cfg: object) -> None:
         try:
             legacy_entries = file_store.read_legacy()
         except (OSError, file_store.FileStoreError) as exc:
+            # Keep the file: its sessions cannot be read, but must not be lost.
             logger.info("Could not read the legacy credential file: %s", exc)
-        _move_legacy_to_keyring(cfg, windows_moves, legacy_entries)
+            for name in windows_moves:
+                _sign_out(cfg, name)
+        else:
+            _move_legacy_to_keyring(cfg, windows_moves, legacy_entries)
 
     cfg.credential_storage_version = cfg_mod.CREDENTIAL_STORAGE_VERSION
     cfg_mod.save(cfg)
@@ -161,12 +168,16 @@ def _migrate(cfg: object) -> None:
             output.warn(PASS_NOTICE.format(profile=name))
 
 
-def _move_legacy_to_keyring(cfg: object, profiles: list[str], entries: dict[str, str]) -> None:
+def _sign_out(cfg: RvsConfig, name: str) -> None:
+    """Leave a profile without a session, pinned to nothing, so its next login chooses."""
+    cfg.profiles[name].credential_store = None
+    cfg.profiles[name].credential_type = None
+
+
+def _move_legacy_to_keyring(cfg: RvsConfig, profiles: list[str], entries: dict[str, str]) -> None:
     """Windows: move plaintext sessions to Credential Manager, then drop the file."""
-    from .. import config as cfg_mod
     from . import credentials
 
-    assert isinstance(cfg, cfg_mod.RvsConfig)
     moved_all = True
     for name in profiles:
         accounts = {
@@ -180,8 +191,7 @@ def _move_legacy_to_keyring(cfg: object, profiles: list[str], entries: dict[str,
         except (OSError, RuntimeError, credentials.StoreStateError) as exc:
             moved_all = False
             logger.info("Could not move profile %s to Credential Manager: %s", name, exc)
-            cfg.profiles[name].credential_store = None
-            cfg.profiles[name].credential_type = None
+            _sign_out(cfg, name)
             continue
         cfg.profiles[name].credential_store = "keyring"
     if moved_all:

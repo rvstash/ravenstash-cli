@@ -55,36 +55,14 @@ refresh_expires_at = "{refresh_expires_at}"
 """
 
 
-class _Memory:
-    def __init__(self) -> None:
-        self.values: dict[str, str] = {}
-        self.log: list[tuple[str, str]] = []
-
-    def get(self, account: str) -> str | None:
-        self.log.append(("get", account))
-        return self.values.get(account)
-
-    def set(self, account: str, value: str) -> None:
-        self.log.append(("set", account))
-        self.values[account] = value
-
-    def delete(self, account: str) -> None:
-        self.log.append(("delete", account))
-        self.values.pop(account, None)
+@pytest.fixture
+def keyring(memory_keyring: Any) -> Any:
+    return memory_keyring
 
 
 @pytest.fixture
-def keyring(monkeypatch) -> _Memory:
-    memory = _Memory()
-    monkeypatch.setattr(auth_mod, "_kr_get", memory.get)
-    monkeypatch.setattr(auth_mod, "_kr_set", memory.set)
-    monkeypatch.setattr(auth_mod, "_kr_delete", memory.delete)
-    return memory
-
-
-@pytest.fixture
-def vault(monkeypatch) -> _Memory:
-    memory = _Memory()
+def vault(monkeypatch, memory_store: Any) -> Any:
+    memory = memory_store()
     monkeypatch.setattr(stores, "vault_get", memory.get)
     monkeypatch.setattr(stores, "vault_set", memory.set)
     monkeypatch.setattr(stores, "vault_delete", memory.delete)
@@ -93,15 +71,7 @@ def vault(monkeypatch) -> _Memory:
     return memory
 
 
-def _keyring_presence(monkeypatch, presence: str) -> None:
-    monkeypatch.setattr(
-        os_keyring,
-        "probe",
-        lambda *, for_auto: os_keyring.Probe(presence, "test", f"keyring {presence}"),  # type: ignore[arg-type]
-    )
-
-
-def _seed(store: str, keyring: _Memory, vault: _Memory) -> None:
+def _seed(store: str, keyring: Any, vault: Any) -> None:
     for account, value in (("default", "access"), ("default:refresh", "refresh")):
         if store == "keyring":
             keyring.values[account] = value
@@ -111,7 +81,7 @@ def _seed(store: str, keyring: _Memory, vault: _Memory) -> None:
             file_store.set(account, value)
 
 
-def _read(store: str, keyring: _Memory, vault: _Memory, account: str) -> str | None:
+def _read(store: str, keyring: Any, vault: Any, account: str) -> str | None:
     if store == "keyring":
         return keyring.values.get(account)
     if store == "vault":
@@ -122,43 +92,51 @@ def _read(store: str, keyring: _Memory, vault: _Memory, account: str) -> str | N
 # ── automatic choice at login ─────────────────────────────────────────────────
 
 
-def test_auto_login_chooses_an_available_keyring(monkeypatch, tmp_path: Path) -> None:
+def test_auto_login_chooses_an_available_keyring(
+    keyring_presence, monkeypatch, tmp_path: Path
+) -> None:
     _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
-    _keyring_presence(monkeypatch, "available")
+    keyring_presence("available")
 
     assert auth_mod.choose_login_store("default") == auth_mod.LoginStore("keyring")
 
 
 @posix_only
-def test_auto_login_without_any_keyring_chooses_the_file(monkeypatch, tmp_path: Path) -> None:
+def test_auto_login_without_any_keyring_chooses_the_file(
+    keyring_presence, monkeypatch, tmp_path: Path
+) -> None:
     _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
-    _keyring_presence(monkeypatch, "absent")
+    keyring_presence("absent")
 
     assert auth_mod.choose_login_store("default") == auth_mod.LoginStore("file", True)
 
 
 def test_locked_keyring_without_terminal_stops_login_and_never_chooses_the_file(
-    monkeypatch, tmp_path: Path
+    keyring_presence, monkeypatch, tmp_path: Path
 ) -> None:
     _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
-    _keyring_presence(monkeypatch, "locked")
+    keyring_presence("locked")
     monkeypatch.setattr(os_keyring, "terminal_attached", lambda: False)
 
     with pytest.raises(auth_mod.NoCredentialStoreError, match="Your keyring is locked"):
         auth_mod.choose_login_store("default")
 
 
-def test_locked_keyring_in_a_terminal_is_still_chosen(monkeypatch, tmp_path: Path) -> None:
+def test_locked_keyring_in_a_terminal_is_still_chosen(
+    keyring_presence, monkeypatch, tmp_path: Path
+) -> None:
     _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
-    _keyring_presence(monkeypatch, "locked")
+    keyring_presence("locked")
     monkeypatch.setattr(os_keyring, "terminal_attached", lambda: True)
 
     assert auth_mod.choose_login_store("default").store == "keyring"
 
 
-def test_failing_keyring_probe_stops_login_with_doctor(monkeypatch, tmp_path: Path) -> None:
+def test_failing_keyring_probe_stops_login_with_doctor(
+    keyring_presence, monkeypatch, tmp_path: Path
+) -> None:
     _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
-    _keyring_presence(monkeypatch, "failed")
+    keyring_presence("failed")
 
     with pytest.raises(auth_mod.NoCredentialStoreError, match="rvs auth storage doctor"):
         auth_mod.choose_login_store("default")
@@ -167,38 +145,44 @@ def test_failing_keyring_probe_stops_login_with_doctor(monkeypatch, tmp_path: Pa
 @posix_only
 @pytest.mark.parametrize("requested", ["file", "plaintext", "FILE"])
 def test_explicit_file_store_and_its_plaintext_alias(
-    monkeypatch, tmp_path: Path, requested: str
+    keyring_presence, monkeypatch, tmp_path: Path, requested: str
 ) -> None:
     _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
-    _keyring_presence(monkeypatch, "available")
+    keyring_presence("available")
 
     assert auth_mod.choose_login_store("default", requested) == auth_mod.LoginStore("file")
 
 
-def test_explicit_keyring_is_refused_where_none_exists(monkeypatch, tmp_path: Path) -> None:
+def test_explicit_keyring_is_refused_where_none_exists(
+    keyring_presence, monkeypatch, tmp_path: Path
+) -> None:
     _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
-    _keyring_presence(monkeypatch, "absent")
+    keyring_presence("absent")
 
     with pytest.raises(auth_mod.NoCredentialStoreError, match="No OS keyring is available"):
         auth_mod.choose_login_store("default", "keyring")
 
 
-def test_relogin_keeps_the_pinned_vault_and_leaves_pass(monkeypatch, tmp_path: Path) -> None:
+def test_relogin_keeps_the_pinned_vault_and_leaves_pass(
+    keyring_presence, monkeypatch, tmp_path: Path
+) -> None:
     _isolate(monkeypatch, tmp_path, _profile("vault"))
-    _keyring_presence(monkeypatch, "available")
+    keyring_presence("available")
     assert auth_mod.choose_login_store("default").store == "vault"
 
     _isolate(monkeypatch, tmp_path / "pass", _profile("pass"))
     assert auth_mod.choose_login_store("default").store == "keyring"
 
 
-def test_global_default_applies_to_new_logins(monkeypatch, tmp_path: Path) -> None:
+def test_global_default_applies_to_new_logins(
+    keyring_presence, monkeypatch, tmp_path: Path
+) -> None:
     _isolate(
         monkeypatch,
         tmp_path,
         'credential_storage_version = 2\ncredential_store = "vault"\ndefault_profile = "x"',
     )
-    _keyring_presence(monkeypatch, "available")
+    keyring_presence("available")
 
     assert auth_mod.choose_login_store("new").store == "vault"
 
@@ -217,7 +201,7 @@ def test_environment_store_is_honored_for_an_unpinned_profile(monkeypatch, tmp_p
 
 
 def test_environment_store_conflicting_with_the_pinned_store_is_an_error(
-    monkeypatch, tmp_path: Path, keyring: _Memory
+    monkeypatch, tmp_path: Path, keyring: Any
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile("keyring"))
     monkeypatch.setenv("RVS_CREDENTIAL_STORE", "file")
@@ -232,7 +216,7 @@ def test_environment_store_conflicting_with_the_pinned_store_is_an_error(
 
 
 def test_environment_store_matching_the_pinned_store_is_fine(
-    monkeypatch, tmp_path: Path, keyring: _Memory
+    monkeypatch, tmp_path: Path, keyring: Any
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile("keyring"))
     monkeypatch.setenv("RVS_CREDENTIAL_STORE", "keyring")
@@ -288,10 +272,10 @@ def test_session_state_ready_and_read_only_for_the_file(monkeypatch, tmp_path: P
     ],
 )
 def test_session_state_for_the_keyring(
-    monkeypatch, tmp_path: Path, presence: str, state: str
+    keyring_presence, monkeypatch, tmp_path: Path, presence: str, state: str
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile("keyring"))
-    _keyring_presence(monkeypatch, presence)
+    keyring_presence(presence)
 
     assert auth_mod.session_state("default") == state
 
@@ -305,9 +289,9 @@ def test_session_state_for_a_locked_vault(monkeypatch, tmp_path: Path) -> None:
     assert auth_mod.session_state("default") == auth_mod.STORE_LOCKED
 
 
-def test_session_state_never_reads_a_secret(monkeypatch, tmp_path: Path) -> None:
+def test_session_state_never_reads_a_secret(keyring_presence, monkeypatch, tmp_path: Path) -> None:
     _isolate(monkeypatch, tmp_path, _profile("keyring"))
-    _keyring_presence(monkeypatch, "available")
+    keyring_presence("available")
     monkeypatch.setattr(
         auth_mod, "_store_get", lambda *_args: (_ for _ in ()).throw(AssertionError("read"))
     )
@@ -349,7 +333,7 @@ def test_locked_store_stops_commands_with_a_state_instead_of_another_store(
     ],
 )
 def test_move_session_between_every_pair_without_a_new_login(
-    monkeypatch, tmp_path: Path, keyring: _Memory, vault: _Memory, source: str, target: str
+    monkeypatch, tmp_path: Path, keyring: Any, vault: Any, source: str, target: str
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile(source))
     _seed(source, keyring, vault)
@@ -368,10 +352,10 @@ def test_move_session_between_every_pair_without_a_new_login(
 
 @posix_only
 def test_move_session_holds_the_refresh_lock_throughout(
-    monkeypatch, tmp_path: Path, keyring: _Memory
+    monkeypatch, tmp_path: Path, keyring: Any
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile("keyring"))
-    _seed("keyring", keyring, _Memory())
+    _seed("keyring", keyring, keyring)
     events: list[str] = []
     original = auth_mod._profile_refresh_lock
 
@@ -407,10 +391,10 @@ def test_move_session_holds_the_refresh_lock_throughout(
 
 @posix_only
 def test_interrupted_move_before_the_pin_keeps_the_source(
-    monkeypatch, tmp_path: Path, keyring: _Memory
+    monkeypatch, tmp_path: Path, keyring: Any
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile("keyring"))
-    _seed("keyring", keyring, _Memory())
+    _seed("keyring", keyring, keyring)
     monkeypatch.setattr(stores, "file_get", lambda account: "corrupted")
 
     with pytest.raises(RuntimeError, match="did not return the moved credential"):
@@ -422,10 +406,10 @@ def test_interrupted_move_before_the_pin_keeps_the_source(
 
 @posix_only
 def test_interrupted_move_after_the_pin_points_to_the_new_copy(
-    monkeypatch, tmp_path: Path, keyring: _Memory
+    monkeypatch, tmp_path: Path, keyring: Any
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile("keyring"))
-    _seed("keyring", keyring, _Memory())
+    _seed("keyring", keyring, keyring)
 
     def failing_delete(_account: str) -> None:
         raise stores.StoreError("keyring delete failed")
@@ -462,10 +446,10 @@ def test_moving_an_unknown_profile_is_refused(monkeypatch, tmp_path: Path) -> No
 
 @posix_only
 def test_keyring_sessions_leave_no_token_in_rvs_files(
-    monkeypatch, tmp_path: Path, keyring: _Memory
+    monkeypatch, tmp_path: Path, keyring: Any
 ) -> None:
     config_dir = _isolate(monkeypatch, tmp_path, _profile("file"))
-    _seed("file", keyring, _Memory())
+    _seed("file", keyring, keyring)
 
     auth_mod.move_session("default", "keyring")
 
@@ -496,11 +480,11 @@ class _NoRefreshClient:
 
 
 def test_read_only_store_uses_the_valid_access_token_without_refreshing(
-    monkeypatch, tmp_path: Path, keyring: _Memory, real_store_writable
+    monkeypatch, tmp_path: Path, keyring: Any, real_store_writable
 ) -> None:
     near_expiry = "2099-01-01T00:00:00+00:00"
     _isolate(monkeypatch, tmp_path, _profile("keyring", expires_at=near_expiry))
-    _seed("keyring", keyring, _Memory())
+    _seed("keyring", keyring, keyring)
     monkeypatch.setattr(auth_mod, "_stored_profile_expired", lambda profile: True)
 
     def read_only(account: str, _value: str) -> None:
@@ -513,10 +497,10 @@ def test_read_only_store_uses_the_valid_access_token_without_refreshing(
 
 
 def test_read_only_store_stops_with_store_read_only_once_the_token_expires(
-    monkeypatch, tmp_path: Path, keyring: _Memory, real_store_writable
+    monkeypatch, tmp_path: Path, keyring: Any, real_store_writable
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile("keyring", expires_at=PAST))
-    _seed("keyring", keyring, _Memory())
+    _seed("keyring", keyring, keyring)
 
     def read_only(account: str, _value: str) -> None:
         raise stores.StoreError("read-only keyring")
@@ -532,7 +516,7 @@ def test_read_only_store_stops_with_store_read_only_once_the_token_expires(
 
 
 def test_writability_is_checked_once_per_process(
-    monkeypatch, keyring: _Memory, real_store_writable
+    monkeypatch, keyring: Any, real_store_writable
 ) -> None:
     assert auth_mod._store_writable("keyring") is True
     assert auth_mod._store_writable("keyring") is True
@@ -644,7 +628,7 @@ def test_upgrade_runs_once(monkeypatch, tmp_path: Path, warnings: list[str]) -> 
 
 
 def test_windows_upgrade_moves_plaintext_sessions_to_credential_manager(
-    monkeypatch, tmp_path: Path, keyring: _Memory, warnings: list[str]
+    monkeypatch, tmp_path: Path, keyring: Any, warnings: list[str]
 ) -> None:
     config_dir = _isolate(monkeypatch, tmp_path, _legacy_config("plaintext", "plaintext"))
     monkeypatch.setattr(file_store, "supported", lambda: False)
@@ -678,14 +662,14 @@ def test_fresh_installation_needs_no_upgrade(monkeypatch, tmp_path: Path) -> Non
 
 @posix_only
 def test_pass_sessions_move_automatically_in_the_release_that_retires_pass(
-    monkeypatch, tmp_path: Path, keyring: _Memory, warnings: list[str]
+    keyring_presence, monkeypatch, tmp_path: Path, keyring: Any, warnings: list[str]
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile("pass"))
     secrets = {"default": "access", "default:refresh": "refresh"}
     monkeypatch.setattr(stores, "pass_get", secrets.get)
     monkeypatch.setattr(stores, "pass_delete", secrets.pop)
     monkeypatch.setattr(migrations, "PASS_AUTO_MOVE", True)
-    _keyring_presence(monkeypatch, "available")
+    keyring_presence("available")
 
     assert auth_mod.get_token("default", refresh=False) == "access"
     assert cfg_mod.load().profiles["default"].credential_store == "keyring"
@@ -695,7 +679,7 @@ def test_pass_sessions_move_automatically_in_the_release_that_retires_pass(
 
 @posix_only
 def test_pass_session_stays_in_pass_until_the_retiring_release(
-    monkeypatch, tmp_path: Path, keyring: _Memory
+    monkeypatch, tmp_path: Path, keyring: Any
 ) -> None:
     _isolate(monkeypatch, tmp_path, _profile("pass"))
     monkeypatch.setattr(stores, "pass_get", {"default": "access"}.get)
@@ -724,3 +708,25 @@ def test_upgrade_is_postponed_in_a_read_only_home(
     migrations.ensure_migrated()
 
     assert cfg_mod.load().credential_storage_version == 2
+
+
+def test_windows_upgrade_keeps_an_unreadable_plaintext_file(
+    monkeypatch, tmp_path: Path, keyring: Any, warnings: list[str]
+) -> None:
+    config_dir = _isolate(monkeypatch, tmp_path, _legacy_config("plaintext", "plaintext"))
+    monkeypatch.setattr(file_store, "supported", lambda: False)
+
+    def unreadable() -> dict[str, str]:
+        raise file_store.FileStoreError("unsafe permissions")
+
+    monkeypatch.setattr(file_store, "read_legacy", unreadable)
+    legacy = config_dir / "credentials.plaintext.json"
+    legacy.write_text("{}", encoding="utf-8")
+
+    migrations.ensure_migrated()
+    profile = cfg_mod.load().profiles["default"]
+
+    assert legacy.exists()
+    assert profile.credential_store is None
+    assert profile.credential_type is None
+    assert keyring.values == {}

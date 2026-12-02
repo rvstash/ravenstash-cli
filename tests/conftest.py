@@ -64,3 +64,53 @@ def real_keyring_probe(monkeypatch):
 @pytest.fixture
 def real_store_writable(monkeypatch):
     monkeypatch.setattr(credentials, "_store_writable", _REAL_STORE_WRITABLE)
+
+
+class MemoryStore:
+    """An in-memory credential store that records every operation."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self.log: list[tuple[str, str]] = []
+
+    def get(self, account: str) -> str | None:
+        self.log.append(("get", account))
+        return self.values.get(account)
+
+    def set(self, account: str, value: str) -> None:
+        self.log.append(("set", account))
+        self.values[account] = value
+
+    def delete(self, account: str) -> None:
+        self.log.append(("delete", account))
+        self.values.pop(account, None)
+
+
+@pytest.fixture
+def memory_store() -> type[MemoryStore]:
+    """Return the in-memory store class, for fakes of stores other than the keyring."""
+    return MemoryStore
+
+
+@pytest.fixture
+def memory_keyring(monkeypatch) -> MemoryStore:
+    """Replace the OS keyring with an in-memory store."""
+    memory = MemoryStore()
+    monkeypatch.setattr(credentials, "_kr_get", memory.get)
+    monkeypatch.setattr(credentials, "_kr_set", memory.set)
+    monkeypatch.setattr(credentials, "_kr_delete", memory.delete)
+    return memory
+
+
+@pytest.fixture
+def keyring_presence(monkeypatch):
+    """Return a setter for what keyring probes report: available, locked, absent, or failed."""
+
+    def set_presence(presence: str) -> None:
+        monkeypatch.setattr(
+            os_keyring,
+            "probe",
+            lambda *, for_auto: os_keyring.Probe(presence, "test", f"keyring {presence}"),  # type: ignore[arg-type]
+        )
+
+    return set_presence

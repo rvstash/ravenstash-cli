@@ -30,6 +30,7 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Fixed
 
+- `rvs profile rename` removes the old profile's session from the store it was in; the renamed profile keeps that store for its next login.
 - Two profiles refreshing at the same time can no longer lose a rotated sign-in in the credential file, which used to make the server end that session.
 - The native bundles include the license files of the bundled packaging and typing_extensions libraries, like those of every other bundled library.
 
