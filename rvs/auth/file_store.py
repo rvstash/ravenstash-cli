@@ -27,7 +27,7 @@ from . import locks
 _FORMAT_VERSION = 1
 _LEGACY_FORMAT_VERSION = 1
 _CIPHER = "aes-256-gcm"
-_AAD = b"ravenstash-rvs-credential-file-v1"
+_AAD = b"rvs credential file v1"
 _KEY_BYTES = 32
 _NONCE_BYTES = 12
 

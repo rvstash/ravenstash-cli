@@ -76,10 +76,16 @@ def ensure_migrated() -> None:
     if cfg_mod.load().credential_storage_version >= cfg_mod.CREDENTIAL_STORAGE_VERSION:
         _done_for.add(key)
         return
-    with locks.exclusive_lock(cfg_mod.CONFIG_DIR / ".credential-migration.lock"):
-        cfg = cfg_mod.load()
-        if cfg.credential_storage_version < cfg_mod.CREDENTIAL_STORAGE_VERSION:
-            _migrate(cfg)
+    try:
+        with locks.exclusive_lock(cfg_mod.CONFIG_DIR / ".credential-migration.lock"):
+            cfg = cfg_mod.load()
+            if cfg.credential_storage_version < cfg_mod.CREDENTIAL_STORAGE_VERSION:
+                _migrate(cfg)
+    except OSError as exc:
+        # A read-only ~/.rvs (for example inside a sandbox) keeps the earlier
+        # behavior for this command; the upgrade runs on the next writable one.
+        logger.info("Credential storage upgrade postponed: %s", exc)
+        return
     _done_for.add(key)
 
 

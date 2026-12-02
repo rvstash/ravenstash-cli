@@ -703,3 +703,24 @@ def test_pass_session_stays_in_pass_until_the_retiring_release(
     assert auth_mod.get_token("default", refresh=False) == "access"
     assert cfg_mod.load().profiles["default"].credential_store == "pass"
     assert keyring.values == {}
+
+
+@posix_only
+def test_upgrade_is_postponed_in_a_read_only_home(
+    monkeypatch, tmp_path: Path, warnings: list[str]
+) -> None:
+    _isolate(monkeypatch, tmp_path, _legacy_config("vault", "vault"))
+
+    @contextmanager
+    def read_only(_path: object) -> Iterator[None]:
+        raise PermissionError("read-only file system")
+        yield
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migrations.locks, "exclusive_lock", read_only)
+        migrations.ensure_migrated()
+        assert cfg_mod.load().credential_storage_version == 1
+
+    migrations.ensure_migrated()
+
+    assert cfg_mod.load().credential_storage_version == 2
