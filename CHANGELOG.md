@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Changed
+
+- Updated the bundled httpx2 to 2.17.0 and cryptography to 51.0.0. No command, option, or output changes.
+
 ### Fixed
 
 - The native bundles include the license files of the bundled packaging and typing_extensions libraries, like those of every other bundled library.

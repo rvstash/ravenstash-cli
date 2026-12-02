@@ -15,11 +15,11 @@ requires-python = ">=3.14"
 dependencies = [
     "typer==0.28.0",
     "click==8.5.1",
-    "httpx2==2.16.2",
+    "httpx2==2.17.0",
     "rich==15.0.0",
     "tomli-w==1.2.0",
     "keyring==25.7.0",
-    "cryptography==50.0.2; sys_platform != 'win32'",
+    "cryptography==51.0.0; sys_platform != 'win32'",
     "idna==3.20",
     "pyyaml==6.0.4",
     "packaging==26.4",
@@ -50,10 +50,10 @@ dev = [
     "pyright==1.1.414",
     "pytest==9.2.0",
     "httpx2-pytest==2.0.0",
-    "coverage==7.17.5",
+    "coverage==7.18.0",
 ]
 release = [
-    "cyclonedx-bom==9.0.0",
+    "cyclonedx-bom==9.0.2",
     "pyinstaller==6.22.3",
 ]
 
