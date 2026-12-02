@@ -9,7 +9,7 @@ description = "Ravenstash CLI: the rvs command-line client for private package r
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-authors = [{ name = "Ravenstash", email = "support@ravenstash.com" }]
+authors = [{ name = "Ravenstash", email = "contact@ravenstash.com" }]
 keywords = ["ravenstash", "cli", "package-repository", "pypi", "npm", "maven", "oci", "helm"]
 requires-python = ">=3.14"
 dependencies = [

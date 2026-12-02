@@ -37,7 +37,7 @@ cat > "$STAGING/DEBIAN/control" <<EOF
 Package: ${PACKAGE}
 Version: ${DEBIAN_VERSION}
 Architecture: ${ARCH}
-Maintainer: Ravenstash <support@ravenstash.com>
+Maintainer: Ravenstash <contact@ravenstash.com>
 Depends: ca-certificates, gpgv
 Section: devel
 Priority: optional

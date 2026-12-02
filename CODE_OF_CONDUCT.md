@@ -16,7 +16,7 @@ Unacceptable behavior includes sexualized language or attention, trolling, insul
 
 Project maintainers are responsible for clarifying and enforcing these standards. They may remove, edit, or reject comments, commits, code, issues, and other contributions that do not align with this Code of Conduct, and will communicate moderation reasons when appropriate.
 
-Report abusive, harassing, or otherwise unacceptable behavior privately to [support@ravenstash.com](mailto:support@ravenstash.com). Reports will be reviewed promptly and fairly. Maintainers will respect the reporter's privacy and safety.
+Report abusive, harassing, or otherwise unacceptable behavior privately to [contact@ravenstash.com](mailto:contact@ravenstash.com). Reports will be reviewed promptly and fairly. Maintainers will respect the reporter's privacy and safety.
 
 ## Attribution
 
