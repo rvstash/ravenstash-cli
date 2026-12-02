@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from rvs.auth import plaintext_store, stores, vault
+from rvs.auth import file_store, os_keyring, stores, vault
 
 
 if TYPE_CHECKING:
@@ -52,24 +52,6 @@ def test_pass_set_sends_secret_only_over_stdin(monkeypatch) -> None:
     assert "profile/with/slashes" not in command[-1]
     assert "secret-token" not in command
     assert kwargs["input"] == "secret-token"
-
-
-def test_plaintext_store_requires_private_file_and_round_trips(monkeypatch, tmp_path: Path) -> None:
-    from rvs import config as cfg_mod
-
-    monkeypatch.setattr(cfg_mod, "CONFIG_DIR", tmp_path / ".rvs")
-    plaintext_store.initialize()
-    plaintext_store.set("default", "plain-secret")
-
-    assert plaintext_store.get("default") == "plain-secret"
-    if os.name != "nt":
-        assert plaintext_store.path().stat().st_mode & 0o777 == 0o600
-    assert "plain-secret" in plaintext_store.path().read_text(encoding="utf-8")
-
-    if os.name != "nt":
-        plaintext_store.path().chmod(0o644)
-        with pytest.raises(plaintext_store.PlaintextStoreError, match="unsafe permissions"):
-            plaintext_store.get("default")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="session-agent vault is POSIX-only")
@@ -147,7 +129,9 @@ def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> Any:
     return subprocess.CompletedProcess(["pass"], returncode, stdout, stderr)
 
 
-def test_keyring_status_reports_recommended_backend(monkeypatch) -> None:
+def test_keyring_status_reports_recommended_backend(monkeypatch, real_keyring_probe) -> None:
+    monkeypatch.setattr(os_keyring, "_session_bus_configured", lambda: True)
+    monkeypatch.setattr(os_keyring, "is_wsl", lambda: False)
     _use_keyring(monkeypatch, _MemoryKeyring(priority=5))
 
     status = stores.system_keyring_status()
@@ -157,14 +141,15 @@ def test_keyring_status_reports_recommended_backend(monkeypatch) -> None:
     assert status.guidance == ""
 
 
-def test_keyring_status_rejects_low_priority_backend(monkeypatch) -> None:
+def test_keyring_status_rejects_low_priority_backend(monkeypatch, real_keyring_probe) -> None:
+    monkeypatch.setattr(os_keyring, "_session_bus_configured", lambda: True)
     _use_keyring(monkeypatch, _MemoryKeyring(priority=0))
 
     status = stores.system_keyring_status()
 
     assert status.available is False
-    assert status.backend == "none"
-    assert status.detail == "no recommended keyring backend was detected"
+    assert status.backend == f"{__name__}._MemoryKeyring"
+    assert status.detail == "No OS keyring backend is available."
     assert "Start or unlock your desktop credential service" in status.guidance
 
 
@@ -250,10 +235,26 @@ def test_pass_errors_surface_pass_diagnostics(monkeypatch) -> None:
         lambda command, **_kwargs: _completed(2, stderr="gpg: decryption failed\n"),
     )
 
-    with pytest.raises(stores.StoreError, match=r"^gpg: decryption failed$"):
+    with pytest.raises(stores.StoreLockedError, match="GnuPG key is not cached"):
         stores.pass_get("default")
     with pytest.raises(stores.StoreError, match=r"^gpg: decryption failed$"):
         stores.pass_delete("default")
+
+
+def test_pass_without_terminal_never_prompts_for_a_passphrase(monkeypatch) -> None:
+    environments: list[dict[str, str] | None] = []
+    monkeypatch.setattr(os_keyring, "terminal_attached", lambda: False)
+    monkeypatch.setenv("PASSWORD_STORE_GPG_OPTS", "--quiet")
+    monkeypatch.setattr(
+        stores.subprocess,
+        "run",
+        lambda command, **kwargs: environments.append(kwargs["env"]) or _completed(stdout="x\n"),
+    )
+
+    stores.pass_get("default")
+
+    assert environments[0] is not None
+    assert environments[0]["PASSWORD_STORE_GPG_OPTS"] == "--quiet --pinentry-mode=error"
 
 
 def test_pass_delete_ignores_missing_entry(monkeypatch) -> None:
@@ -288,9 +289,9 @@ def test_pass_that_cannot_run_is_reported_without_the_secret(monkeypatch) -> Non
 @pytest.mark.parametrize(
     ("initialized", "unlocked", "available", "detail"),
     [
-        (False, False, False, "The encrypted Ravenstash vault is not initialized."),
-        (True, False, True, "The encrypted Ravenstash vault is initialized and locked."),
-        (True, True, True, "The encrypted Ravenstash vault is initialized and unlocked."),
+        (False, False, True, "The rvs vault is not set up yet."),
+        (True, False, True, "The rvs vault is locked."),
+        (True, True, True, "The rvs vault is unlocked."),
     ],
 )
 def test_vault_status_reflects_initialization_and_lock_state(
@@ -312,7 +313,7 @@ def test_vault_adapter_translates_vault_errors(monkeypatch) -> None:
     for operation in ("get", "set", "delete"):
         monkeypatch.setattr(stores.vault, operation, locked)
 
-    with pytest.raises(stores.StoreError, match=r"^Encrypted Ravenstash vault is locked\.$"):
+    with pytest.raises(stores.StoreLockedError, match=r"^Encrypted Ravenstash vault is locked\.$"):
         stores.vault_get("default")
     with pytest.raises(stores.StoreError, match=r"^Encrypted Ravenstash vault is locked\.$"):
         stores.vault_set("default", "vault-secret")
@@ -320,34 +321,38 @@ def test_vault_adapter_translates_vault_errors(monkeypatch) -> None:
         stores.vault_delete("default")
 
 
-def test_plaintext_adapter_reports_status_and_round_trips(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.skipif(os.name == "nt", reason="the credential file is not used on Windows")
+def test_file_adapter_reports_status_and_round_trips(monkeypatch, tmp_path: Path) -> None:
     from rvs import config as cfg_mod
 
     monkeypatch.setattr(cfg_mod, "CONFIG_DIR", tmp_path / ".rvs")
-    assert stores.plaintext_status().available is False
-
-    plaintext_store.initialize()
-    stores.plaintext_set("default", "plain-secret")
-
-    status = stores.plaintext_status()
+    status = stores.file_status()
     assert status.available is True
-    assert status.detail.startswith("WARNING: credentials are stored unencrypted")
-    assert stores.plaintext_get("default") == "plain-secret"
-    stores.plaintext_delete("default")
-    assert stores.plaintext_get("default") is None
+    assert "Obfuscation is not encryption" in status.detail
+
+    stores.file_set("default", "file-secret")
+    assert stores.file_get("default") == "file-secret"
+    stores.file_delete("default")
+    assert stores.file_get("default") is None
 
 
-def test_plaintext_adapter_translates_store_errors(monkeypatch) -> None:
+def test_file_adapter_translates_store_errors(monkeypatch) -> None:
     def unsafe(*_args: Any) -> None:
-        raise plaintext_store.PlaintextStoreError("Credential file has unsafe permissions.")
+        raise file_store.FileStoreError("Credential file has unsafe permissions.")
 
     for operation in ("get", "set", "delete"):
-        monkeypatch.setattr(stores.plaintext_store, operation, unsafe)
+        monkeypatch.setattr(stores.file_store, operation, unsafe)
 
     for call in (
-        lambda: stores.plaintext_get("default"),
-        lambda: stores.plaintext_set("default", "plain-secret"),
-        lambda: stores.plaintext_delete("default"),
+        lambda: stores.file_get("default"),
+        lambda: stores.file_set("default", "file-secret"),
+        lambda: stores.file_delete("default"),
     ):
         with pytest.raises(stores.StoreError, match=r"^Credential file has unsafe permissions\.$"):
             call()
+
+
+def test_file_status_is_unavailable_on_windows(monkeypatch) -> None:
+    monkeypatch.setattr(stores.file_store, "supported", lambda: False)
+
+    assert stores.file_status().available is False

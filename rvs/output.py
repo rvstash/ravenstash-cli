@@ -98,12 +98,13 @@ def error(msg: str) -> None:
     err_console.print(_message("Error:", "bold red", msg))
 
 
-def fatal(msg: str) -> NoReturn:
+def fatal(msg: str, *, exit_code: int = 1, fields: dict[str, object] | None = None) -> NoReturn:
+    """Print an error on stderr and exit; ``fields`` are added to the JSON error."""
     if _json_enabled:
-        _emit_json({"level": "error", "message": msg}, err=True)
-        raise SystemExit(1)
+        _emit_json({"level": "error", "message": msg, **(fields or {})}, err=True)
+        raise SystemExit(exit_code)
     err_console.print(_message("Error:", "bold red", msg))
-    raise SystemExit(1)
+    raise SystemExit(exit_code)
 
 
 def table(

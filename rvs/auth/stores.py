@@ -1,13 +1,19 @@
-"""Secure credential-store adapters for desktop and headless environments."""
+"""Credential-store adapters: OS keyring, credential file, rvs vault, and legacy pass."""
 
 import base64
 import os
 import shutil
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from . import plaintext_store, vault
+from . import file_store, os_keyring, vault
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 _COMMAND_TIMEOUT_SECONDS = 60
@@ -26,62 +32,77 @@ class StoreError(RuntimeError):
     """A credential store could not complete a requested operation."""
 
 
-def system_keyring_status() -> StoreStatus:
-    try:
-        import keyring
+class StoreLockedError(StoreError):
+    """The store is locked and cannot be unlocked without a terminal."""
 
-        backend = keyring.get_keyring()
-        priority = backend.priority
-        backend_name = f"{type(backend).__module__}.{type(backend).__name__}"
-        if priority < 1:
-            raise RuntimeError("no recommended keyring backend was detected")
-    except Exception as exc:
+
+class StoreUnreachableError(StoreError):
+    """The store did not answer, or is not present on this machine."""
+
+
+# ── OS keyring ────────────────────────────────────────────────────────────────
+
+
+def system_keyring_status() -> StoreStatus:
+    probe = os_keyring.probe(for_auto=False)
+    if probe.presence == "available":
         return StoreStatus(
             name="keyring",
-            available=False,
-            backend="none",
-            detail=str(exc) or type(exc).__name__,
-            guidance=(
-                "Start or unlock your desktop credential service. Secret Service providers "
-                "include GNOME Keyring, KWallet Secret Service, and KeePassXC integration."
-            ),
+            available=True,
+            backend=probe.backend,
+            detail="A recommended OS keyring backend is available.",
+            guidance="",
+        )
+    if probe.presence == "locked":
+        return StoreStatus(
+            name="keyring",
+            available=True,
+            backend=probe.backend,
+            detail="The OS keyring is locked.",
+            guidance="Unlock it by logging in to your desktop session, or run rvs in a terminal.",
         )
     return StoreStatus(
         name="keyring",
-        available=True,
-        backend=backend_name,
-        detail="A recommended OS keyring backend is available.",
-        guidance="",
+        available=False,
+        backend=probe.backend,
+        detail=probe.detail,
+        guidance=(
+            "Start or unlock your desktop credential service. Secret Service providers "
+            "include GNOME Keyring, KWallet Secret Service, and KeePassXC integration."
+        ),
     )
 
 
-def system_get(service: str, account: str) -> str | None:
+@contextmanager
+def _keyring_errors(action: str) -> Iterator[None]:
     try:
-        import keyring
-
-        return keyring.get_password(service, account)
+        yield
+    except os_keyring.KeyringLockedError as exc:
+        raise StoreLockedError(str(exc)) from exc
+    except os_keyring.KeyringUnreachableError as exc:
+        raise StoreUnreachableError(str(exc)) from exc
     except Exception as exc:
-        raise StoreError(f"OS keyring read failed: {exc}") from exc
+        # No backend, a D-Bus failure, or a sandbox that blocks the keyring: the
+        # store does not answer, and rvs never falls back to another one.
+        raise StoreUnreachableError(f"OS keyring {action} failed: {exc}") from exc
+
+
+def system_get(service: str, account: str) -> str | None:
+    with _keyring_errors("read"):
+        return os_keyring.get_password(service, account)
 
 
 def system_set(service: str, account: str, secret: str) -> None:
-    try:
-        import keyring
-
-        keyring.set_password(service, account, secret)
-    except Exception as exc:
-        raise StoreError(f"OS keyring write failed: {exc}") from exc
+    with _keyring_errors("write"):
+        os_keyring.set_password(service, account, secret)
 
 
 def system_delete(service: str, account: str) -> None:
-    try:
-        import keyring
+    with _keyring_errors("delete"):
+        os_keyring.delete_password(service, account)
 
-        if keyring.get_password(service, account) is None:
-            return
-        keyring.delete_password(service, account)
-    except Exception as exc:
-        raise StoreError(f"OS keyring delete failed: {exc}") from exc
+
+# ── pass (deprecated) ─────────────────────────────────────────────────────────
 
 
 def _password_store_dir() -> Path:
@@ -132,6 +153,16 @@ def _pass_entry(account: str) -> str:
     return f"ravenstash/rvs/{encoded}"
 
 
+def _pass_environment() -> dict[str, str] | None:
+    """Without a terminal, make GnuPG fail instead of showing a passphrase prompt."""
+    if os_keyring.terminal_attached():
+        return None
+    environment = os.environ.copy()
+    options = environment.get("PASSWORD_STORE_GPG_OPTS", "")
+    environment["PASSWORD_STORE_GPG_OPTS"] = f"{options} --pinentry-mode=error".strip()
+    return environment
+
+
 def _run_pass(
     arguments: list[str], *, secret: str | None = None
 ) -> subprocess.CompletedProcess[str]:
@@ -143,16 +174,25 @@ def _run_pass(
             capture_output=True,
             check=False,
             timeout=_COMMAND_TIMEOUT_SECONDS,
+            env=_pass_environment(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise StoreError(f"pass could not be executed: {exc}") from exc
+        raise StoreUnreachableError(f"pass could not be executed: {exc}") from exc
+
+
+_PASS_LOCKED_MARKERS = ("decryption failed", "no secret key", "pinentry", "inappropriate ioctl")
 
 
 def pass_get(account: str) -> str | None:
     result = _run_pass(["show", _pass_entry(account)])
     if result.returncode != 0:
-        if "not in the password store" in result.stderr.lower():
+        stderr = result.stderr.lower()
+        if "not in the password store" in stderr:
             return None
+        if any(marker in stderr for marker in _PASS_LOCKED_MARKERS):
+            raise StoreLockedError(
+                "pass could not decrypt the credential because the GnuPG key is not cached."
+            )
         raise StoreError(result.stderr.strip() or "pass could not read the credential")
     return result.stdout.rstrip("\n")
 
@@ -169,40 +209,41 @@ def pass_delete(account: str) -> None:
         raise StoreError(result.stderr.strip() or "pass could not delete the credential")
 
 
+# ── rvs vault ─────────────────────────────────────────────────────────────────
+
+
 def vault_status() -> StoreStatus:
     if os.name == "nt":
         return StoreStatus(
             name="vault",
             available=False,
-            backend="rvs encrypted vault",
-            detail="The session-agent vault is unavailable on Windows.",
+            backend="rvs vault",
+            detail="The rvs vault is unavailable on Windows.",
             guidance="Use Windows Credential Manager through the OS keyring.",
         )
     if not vault.exists():
         return StoreStatus(
             name="vault",
-            available=False,
-            backend="rvs encrypted vault",
-            detail="The encrypted Ravenstash vault is not initialized.",
-            guidance="Run `rvs auth storage setup` to initialize it.",
+            available=True,
+            backend="rvs vault",
+            detail="The rvs vault is not set up yet.",
+            guidance="Run `rvs auth storage set vault` in a terminal to set it up.",
         )
     unlocked = vault.agent_running()
     return StoreStatus(
         name="vault",
         available=True,
-        backend="rvs encrypted vault",
-        detail=(
-            "The encrypted Ravenstash vault is initialized and unlocked."
-            if unlocked
-            else "The encrypted Ravenstash vault is initialized and locked."
-        ),
-        guidance=("" if unlocked else "Run `rvs auth storage unlock` interactively."),
+        backend="rvs vault",
+        detail=("The rvs vault is unlocked." if unlocked else "The rvs vault is locked."),
+        guidance=("" if unlocked else "Run `rvs auth storage unlock` in a terminal."),
     )
 
 
 def vault_get(account: str) -> str | None:
     try:
         return vault.get(account)
+    except vault.VaultLockedError as exc:
+        raise StoreLockedError(str(exc)) from exc
     except vault.VaultError as exc:
         raise StoreError(str(exc)) from exc
 
@@ -210,6 +251,8 @@ def vault_get(account: str) -> str | None:
 def vault_set(account: str, secret: str) -> None:
     try:
         vault.set(account, secret)
+    except vault.VaultLockedError as exc:
+        raise StoreLockedError(str(exc)) from exc
     except vault.VaultError as exc:
         raise StoreError(str(exc)) from exc
 
@@ -217,44 +260,58 @@ def vault_set(account: str, secret: str) -> None:
 def vault_delete(account: str) -> None:
     try:
         vault.delete(account)
+    except vault.VaultLockedError as exc:
+        raise StoreLockedError(str(exc)) from exc
     except vault.VaultError as exc:
         raise StoreError(str(exc)) from exc
 
 
-def plaintext_status() -> StoreStatus:
-    if not plaintext_store.exists():
+# ── credential file ───────────────────────────────────────────────────────────
+
+
+def file_status() -> StoreStatus:
+    if not file_store.supported():
         return StoreStatus(
-            name="plaintext",
+            name="file",
             available=False,
-            backend="rvs plaintext file",
-            detail="The explicitly insecure plaintext credential file is not initialized.",
-            guidance=("Run `rvs auth storage setup` only if encrypted storage cannot be used."),
+            backend="rvs credential file",
+            detail="The credential file is not used on Windows.",
+            guidance="Use Windows Credential Manager through the OS keyring.",
         )
     return StoreStatus(
-        name="plaintext",
+        name="file",
         available=True,
-        backend="rvs plaintext file",
-        detail="WARNING: credentials are stored unencrypted in a user-readable file.",
-        guidance="Prefer keyring, pass, or the encrypted Ravenstash vault.",
+        backend="rvs credential file",
+        detail=(
+            f"Obfuscated file {file_store.path()}, readable only by your user. "
+            "Obfuscation is not encryption."
+        ),
+        guidance="",
     )
 
 
-def plaintext_get(account: str) -> str | None:
+def file_get(account: str) -> str | None:
     try:
-        return plaintext_store.get(account)
-    except plaintext_store.PlaintextStoreError as exc:
+        return file_store.get(account)
+    except file_store.FileStoreError as exc:
         raise StoreError(str(exc)) from exc
+    except OSError as exc:
+        raise StoreError(f"Could not use the credential file: {exc}") from exc
 
 
-def plaintext_set(account: str, secret: str) -> None:
+def file_set(account: str, secret: str) -> None:
     try:
-        plaintext_store.set(account, secret)
-    except plaintext_store.PlaintextStoreError as exc:
+        file_store.set(account, secret)
+    except file_store.FileStoreError as exc:
         raise StoreError(str(exc)) from exc
+    except OSError as exc:
+        raise StoreError(f"Could not use the credential file: {exc}") from exc
 
 
-def plaintext_delete(account: str) -> None:
+def file_delete(account: str) -> None:
     try:
-        plaintext_store.delete(account)
-    except plaintext_store.PlaintextStoreError as exc:
+        file_store.delete(account)
+    except file_store.FileStoreError as exc:
         raise StoreError(str(exc)) from exc
+    except OSError as exc:
+        raise StoreError(f"Could not use the credential file: {exc}") from exc

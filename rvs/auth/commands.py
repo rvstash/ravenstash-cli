@@ -2,9 +2,9 @@
 
 import os
 import sys
+from typing import NoReturn
 
 import typer
-from click import Choice
 from rich.markup import escape
 
 from .. import auth as auth_mod
@@ -14,7 +14,7 @@ from ..account.commands import identity_display
 from ..api import platform_path
 from ..client import ApiClient, ApiError, ApiRouteRetiredError
 from ..interactive import select_index
-from . import stores
+from . import file_store, os_keyring, stores
 from .device import perform_device_login
 
 
@@ -30,13 +30,10 @@ profile_app = typer.Typer(
 )
 storage_app = typer.Typer(
     name="storage",
-    help="Set up, select, and diagnose credential storage.",
+    help="Choose, move, and diagnose where sign-in sessions are kept.",
     no_args_is_help=True,
 )
 app.add_typer(storage_app, name="storage")
-
-_DEDICATED_STORE_LABEL = "Ravenstash encrypted vault"
-_DEDICATED_STORE_PROMPT = "Install a dedicated credential store for rvs?"
 
 
 def _current_profile_name(cfg: cfg_mod.RvsConfig) -> str:
@@ -150,6 +147,14 @@ def _interactive_terminal_available() -> bool:
     return sys.stdin.isatty() and output.console.is_terminal and not output.is_json()
 
 
+def _store_state_fatal(exc: auth_mod.StoreStateError) -> NoReturn:
+    output.fatal(
+        str(exc),
+        exit_code=auth_mod.STORE_STATE_EXIT_CODE,
+        fields={"session_state": exc.state, "credential_store": exc.store},
+    )
+
+
 def _warn_if_short_vault_passphrase(passphrase: str) -> None:
     if (
         stores.vault.MIN_PASSPHRASE_LENGTH
@@ -162,18 +167,30 @@ def _warn_if_short_vault_passphrase(passphrase: str) -> None:
         )
 
 
-def _initialize_vault_interactively() -> str:
+def _prepare_vault(command: str) -> None:
+    """Set up or unlock the vault, which needs a passphrase typed in a terminal."""
     if stores.vault.exists():
-        if not stores.vault.agent_running():
-            credential_storage_unlock()
-        return "vault"
+        if stores.vault.agent_running():
+            return
+        if not _interactive_terminal_available():
+            output.fatal(
+                "The rvs vault is locked, and unlocking it needs a terminal. Run "
+                f"`rvs auth storage unlock` in a terminal, then `{command}`.",
+                exit_code=auth_mod.STORE_STATE_EXIT_CODE,
+                fields={"session_state": auth_mod.STORE_LOCKED, "credential_store": "vault"},
+            )
+        credential_storage_unlock()
+        return
     if not _interactive_terminal_available():
         output.fatal(
-            "The encrypted vault must be initialized in an interactive terminal. "
-            "Run `rvs auth storage setup --store vault`."
+            f"Setting up the rvs vault needs a terminal for its passphrase. Run `{command}` in a terminal."
         )
+    output.info(
+        "The rvs vault keeps your session encrypted with a passphrase. It must be unlocked "
+        "after each reboot or 8 idle hours, and agents cannot use rvs while it is locked."
+    )
     passphrase = typer.prompt(
-        "New Ravenstash vault passphrase (8 character minimum; 12+ recommended)",
+        "New rvs vault passphrase (8 character minimum; 12+ recommended)",
         hide_input=True,
     )
     confirmation = typer.prompt("Confirm vault passphrase", hide_input=True)
@@ -184,81 +201,29 @@ def _initialize_vault_interactively() -> str:
         stores.vault.initialize(passphrase)
     except stores.vault.VaultError as exc:
         output.fatal(str(exc))
-    output.success("Encrypted Ravenstash credential vault initialized and unlocked.")
-    return "vault"
+    output.success("rvs vault set up and unlocked.")
 
 
-def _initialize_plaintext(*, allow_insecure_storage: bool) -> str:
-    output.warn(
-        "PLAINTEXT STORAGE IS NOT ENCRYPTED. Any process or person able to read your "
-        "user account can copy the Ravenstash access and refresh tokens."
-    )
-    if stores.plaintext_store.exists():
-        output.warn(
-            f"Using existing plaintext credential storage at {stores.plaintext_store.path()}."
-        )
-        return "plaintext"
-    if not allow_insecure_storage:
-        if not _interactive_terminal_available():
-            output.fatal(
-                "Plaintext storage requires interactive acknowledgement or both "
-                "`--credential-store plaintext` and `--allow-insecure-storage`."
-            )
-        acknowledgement = typer.prompt("Type STORE PLAINTEXT to accept this risk")
-        if acknowledgement != "STORE PLAINTEXT":
-            output.fatal("Plaintext credential storage was not enabled.")
+def _ready_store(store: str, command: str) -> None:
+    """Make *store* usable for a write, then prove it with a disposable round trip."""
     try:
-        stores.plaintext_store.initialize()
-    except stores.plaintext_store.PlaintextStoreError as exc:
+        auth_mod.check_selectable_store(store)
+    except auth_mod.NoCredentialStoreError as exc:
         output.fatal(str(exc))
-    output.warn(f"Plaintext credential storage enabled at {stores.plaintext_store.path()}.")
-    return "plaintext"
+    if store == "vault":
+        _prepare_vault(command)
+    try:
+        auth_mod.preflight_store(store)
+    except auth_mod.NoCredentialStoreError as exc:
+        output.fatal(str(exc))
 
 
-def _configure_local_store(
-    requested: str | None,
-    *,
-    allow_insecure_storage: bool,
-    first_login: bool = False,
-) -> str:
-    normalized = (requested or "auto").strip().lower()
-    if normalized not in {"auto", "vault", "plaintext"}:
-        output.fatal(
-            f"Credential store '{normalized}' is unavailable. Configure it first or run "
-            "`rvs auth storage setup` to initialize the encrypted vault."
+def _warn_deprecated_insecure_storage_flag(allow_insecure_storage: bool) -> None:
+    if allow_insecure_storage:
+        output.warn(
+            "--allow-insecure-storage is no longer needed and will be removed in a future "
+            "release; the credential file needs no acknowledgement."
         )
-    if normalized == "auto":
-        if not _interactive_terminal_available():
-            output.fatal(
-                "No credential store is configured. Run `rvs auth storage setup` "
-                "interactively or use RVS_TOKEN for automation."
-            )
-        output.warn("No usable OS keyring or initialized pass store was detected.")
-        if first_login:
-            if not typer.confirm(_DEDICATED_STORE_PROMPT, default=True):
-                output.fatal(
-                    "Login requires credential storage. Configure a store with "
-                    "`rvs auth storage setup` and try again."
-                )
-            normalized = "vault"
-        else:
-            normalized = typer.prompt(
-                "Credential storage",
-                default="vault",
-                type=Choice(["vault", "plaintext", "cancel"], case_sensitive=False),
-                show_choices=True,
-            ).lower()
-            if normalized == "cancel":
-                output.fatal("Credential-storage setup was cancelled.")
-    selected = (
-        _initialize_vault_interactively()
-        if normalized == "vault"
-        else _initialize_plaintext(allow_insecure_storage=allow_insecure_storage)
-    )
-    cfg_mod.set_credential_store(selected)
-    if first_login and selected == "vault":
-        output.success(f"Installed dedicated credential store: {_DEDICATED_STORE_LABEL}.")
-    return selected
 
 
 @app.command("login")
@@ -280,63 +245,105 @@ def login(
     duration: str | None = typer.Option(
         None,
         "--duration",
-        help="Requested device session duration (12 hours to 180 days; default 180 days).",
+        help=(
+            "Sign-in ends after this long without use (12 hours to 180 days; "
+            "default 180 days). Each use extends it."
+        ),
     ),
     credential_store: str | None = typer.Option(
         None,
         "--credential-store",
-        help="Store for this login: auto, keyring, pass, vault, or plaintext.",
+        help=(
+            "Where to keep this session: auto (default: the OS keyring, or an obfuscated "
+            "file where there is none), keyring, file, or vault."
+        ),
     ),
     allow_insecure_storage: bool = typer.Option(
         False,
         "--allow-insecure-storage",
-        help="Acknowledge plaintext token storage for a non-interactive setup.",
+        hidden=True,
     ),
 ) -> None:
     """Authenticate through Ravenstash browser/device login."""
+    _warn_deprecated_insecure_storage_flag(allow_insecure_storage)
     cfg = cfg_mod.load()
     profile_name = _target_profile(profile, cfg)
     try:
-        selected_store = auth_mod.preflight_credential_store(profile_name, credential_store)
-    except auth_mod.NoCredentialStoreError:
-        selected_store = _configure_local_store(
-            auth_mod.credential_store_preference(profile_name, credential_store),
-            allow_insecure_storage=allow_insecure_storage,
-            first_login=True,
-        )
-        try:
-            selected_store = auth_mod.preflight_credential_store(profile_name, selected_store)
-        except RuntimeError as exc:
-            output.fatal(str(exc))
-    except RuntimeError as exc:
+        choice = auth_mod.choose_login_store(profile_name, credential_store)
+    except (auth_mod.NoCredentialStoreError, auth_mod.StoreConflictError) as exc:
         output.fatal(str(exc))
+    command = "rvs auth login" + (
+        f" --credential-store {choice.store}" if credential_store is not None else ""
+    )
+    _ready_store(choice.store, command)
+    if choice.automatic_file:
+        output.info(auth_mod.FILE_STORE_NOTICE)
     perform_device_login(
         profile=profile_name,
         api_url=api_url,
         no_browser=no_browser,
         duration=duration,
-        credential_store=selected_store,
+        credential_store=choice.store,
     )
+
+
+_TRADE_OFFS = {
+    "keyring": "Protects against a stolen disk or backup; unlocked whenever you are logged in.",
+    "file": "Obfuscation only: anything running as your user can read it.",
+    "vault": (
+        "A locked vault resists code running as you, but only while locked, and blocks "
+        "agents until it is unlocked."
+    ),
+    "pass": "Deprecated; move sessions with `rvs auth storage set`.",
+}
+
+
+def _automatic_choice(probe: os_keyring.Probe) -> tuple[str | None, str]:
+    """Return the store an automatic login would choose here, and how to describe it."""
+    if probe.presence == "available":
+        return "keyring", "keyring"
+    if probe.presence == "locked":
+        return "keyring", "keyring (locked: unlock it, or log in from a terminal)"
+    if probe.presence == "failed":
+        return None, f"none (keyring check failed: {probe.detail.rstrip('.')})"
+    if file_store.supported():
+        return "file", "file (no OS keyring here)"
+    return None, "none (use RVS_TOKEN)"
 
 
 @storage_app.command("doctor")
 def keyring_doctor(
     profile: str | None = typer.Option(
-        None, "--profile", "-p", help="Local profile whose store selection should be resolved."
+        None, "--profile", "-p", help="Local profile whose store should be checked."
     ),
 ) -> None:
-    """Diagnose supported credential stores without exposing credentials."""
+    """Show where the session is kept, what this machine offers, and each store's trade-off."""
     cfg = cfg_mod.load()
     profile_name = _target_profile(profile, cfg)
     statuses = auth_mod.credential_store_statuses()
     try:
-        selected = auth_mod.preflight_credential_store(profile_name)
-        selection_error = None
-        round_trip = "passed"
-    except RuntimeError as exc:
-        selected = None
-        selection_error = str(exc)
-        round_trip = "not available"
+        store = auth_mod.profile_store(profile_name)
+        state = auth_mod.session_state(profile_name)
+    except auth_mod.StoreConflictError as exc:
+        output.fatal(str(exc))
+    automatic_probe = os_keyring.probe(for_auto=True)
+    automatic_store, automatic_label = _automatic_choice(automatic_probe)
+    # A profile without a store is checked against what its next login would use.
+    check_store = store or automatic_store
+    round_trip = "not run"
+    round_trip_error: str | None = None
+    keyring_locked = store is None and automatic_probe.presence == "locked"
+    if (
+        check_store is not None
+        and not keyring_locked
+        and state not in {auth_mod.STORE_LOCKED, auth_mod.TOKEN_ENV}
+    ):
+        try:
+            auth_mod.preflight_store(check_store)
+            round_trip = f"passed ({check_store})"
+        except auth_mod.NoCredentialStoreError as exc:
+            round_trip = f"failed ({check_store})"
+            round_trip_error = str(exc)
 
     rows = [
         [
@@ -344,86 +351,134 @@ def keyring_doctor(
             "yes" if status.available else "no",
             status.backend,
             status.detail,
+            _TRADE_OFFS[status.name],
         ]
         for status in statuses
     ]
-    output.table(["Store", "Available", "Backend", "Detail"], rows, title="Credential stores")
-    output.kv(
-        {
-            "Profile": profile_name,
-            "Configured preference": os.environ.get("RVS_CREDENTIAL_STORE") or cfg.credential_store,
-            "Selected store": selected or "none",
-            "Write/read/delete check": round_trip,
-            "RVS_TOKEN set": "yes" if os.environ.get("RVS_TOKEN") else "no",
-            "Selection error": selection_error,
-        }
+    output.table(
+        ["Store", "Available", "Backend", "Detail", "Trade-off"],
+        rows,
+        title="Credential stores",
+        json_keys=["store", "available", "backend", "detail", "trade_off"],
     )
-    if selected is None:
+    pairs = {
+        "Profile": profile_name,
+        "Session state": state,
+        "Profile store": store or "none",
+        "Default for new logins": cfg.credential_store,
+        "Automatic choice here": automatic_label,
+        "RVS_CREDENTIAL_STORE": os.environ.get("RVS_CREDENTIAL_STORE"),
+        "RVS_TOKEN set": "yes" if os.environ.get("RVS_TOKEN") else "no",
+        "Write/read/delete check": round_trip,
+        "Check error": round_trip_error,
+    }
+    output.kv(
+        pairs,
+        json_values={
+            "profile": profile_name,
+            "session_state": state,
+            "credential_store": store,
+            "default_credential_store": cfg.credential_store,
+            "automatic_choice": automatic_store,
+            "keyring": automatic_probe.presence,
+            "write_read_delete_check": round_trip,
+            "check_error": round_trip_error,
+        },
+    )
+    if store == "pass":
+        output.warn(PASS_DEPRECATION)
+    elif store == "file":
+        output.info(FILE_STORE_STATUS_NOTE)
+    if state in {auth_mod.STORE_LOCKED, auth_mod.STORE_UNREACHABLE, auth_mod.STORE_READ_ONLY}:
+        error = auth_mod.store_state_error(profile_name)
+        if error is not None:
+            output.warn(error.fix)
+        raise typer.Exit(auth_mod.STORE_STATE_EXIT_CODE)
+    if round_trip.startswith("failed"):
         raise typer.Exit(1)
 
 
-@storage_app.command("setup")
+PASS_DEPRECATION = (
+    "The pass store is deprecated; a future release moves its sessions automatically. "
+    "Move this session now with `rvs auth storage set keyring` (or `file`, or `vault`)."
+)
+FILE_STORE_STATUS_NOTE = (
+    "Credentials are stored in an obfuscated file only your user can read; it is not "
+    "encryption. Run `rvs auth storage doctor` for options."
+)
+
+
+@storage_app.command("setup", hidden=True)
 def credential_storage_setup(
-    store: str | None = typer.Option(
-        None,
+    store: str = typer.Option(
+        "vault",
         "--store",
-        help="Local fallback to initialize: vault or plaintext (default: prompt).",
+        help="Store to prepare: vault or file.",
     ),
     allow_insecure_storage: bool = typer.Option(
         False,
         "--allow-insecure-storage",
-        help="Acknowledge plaintext token storage for a non-interactive setup.",
+        hidden=True,
     ),
 ) -> None:
-    """Initialize credential storage before the first device login."""
-    selected = _configure_local_store(
-        store,
-        allow_insecure_storage=allow_insecure_storage,
+    """Prepare a credential store (deprecated: use `rvs auth storage set`)."""
+    _warn_deprecated_insecure_storage_flag(allow_insecure_storage)
+    output.warn(
+        "`rvs auth storage setup` is deprecated. Use `rvs auth storage set STORE` to move a "
+        "session, or `rvs auth storage set STORE --default` for future logins."
     )
     try:
-        auth_mod.preflight_credential_store(cfg_mod.current_profile_name(cfg_mod.load()), selected)
-    except RuntimeError as exc:
+        normalized = auth_mod.normalize_store(store)
+    except ValueError as exc:
         output.fatal(str(exc))
-    output.success(f"Credential storage is ready using '{selected}'.")
+    _ready_store(normalized, f"rvs auth storage setup --store {normalized}")
+    output.success(f"Credential storage is ready using '{normalized}'.")
 
 
 @storage_app.command("unlock")
 def credential_storage_unlock() -> None:
-    """Unlock the encrypted vault for this Linux login session."""
+    """Unlock the rvs vault for this login session (needs a terminal)."""
     if not stores.vault.exists():
-        output.fatal("Encrypted Ravenstash vault is not initialized.")
+        output.fatal("The rvs vault is not set up. Run `rvs auth storage set vault` in a terminal.")
     if stores.vault.agent_running():
-        output.info("Encrypted Ravenstash vault is already unlocked.")
+        output.info("The rvs vault is already unlocked.")
         return
     if not _interactive_terminal_available():
-        output.fatal("Vault unlock requires an interactive terminal.")
-    passphrase = typer.prompt("Ravenstash vault passphrase", hide_input=True)
+        output.fatal(
+            "Unlocking the rvs vault needs a terminal. Run `rvs auth storage unlock` in one.",
+            exit_code=auth_mod.STORE_STATE_EXIT_CODE,
+            fields={"session_state": auth_mod.STORE_LOCKED, "credential_store": "vault"},
+        )
+    passphrase = typer.prompt("rvs vault passphrase", hide_input=True)
     try:
         stores.vault.unlock(passphrase)
     except stores.vault.VaultError as exc:
         output.fatal(str(exc))
-    output.success("Encrypted Ravenstash vault unlocked.")
+    output.success("rvs vault unlocked.")
 
 
 @storage_app.command("lock")
 def credential_storage_lock() -> None:
-    """Forget the encrypted vault key held by the session agent."""
+    """Forget the vault key held by the session agent."""
     if stores.vault.lock():
-        output.success("Encrypted Ravenstash vault locked.")
+        output.success("rvs vault locked.")
     else:
-        output.info("Encrypted Ravenstash vault is already locked.")
+        output.info("The rvs vault is already locked.")
 
 
 @storage_app.command("change-passphrase")
 def credential_storage_change_passphrase() -> None:
-    """Replace the encrypted vault passphrase."""
+    """Replace the rvs vault passphrase (needs a terminal)."""
     if not stores.vault.exists():
-        output.fatal("Encrypted Ravenstash vault is not initialized.")
+        output.fatal("The rvs vault is not set up. Run `rvs auth storage set vault` in a terminal.")
     if not _interactive_terminal_available():
-        output.fatal("Changing the vault passphrase requires an interactive terminal.")
-    old_passphrase = typer.prompt("Current Ravenstash vault passphrase", hide_input=True)
+        output.fatal(
+            "Changing the vault passphrase needs a terminal. Run "
+            "`rvs auth storage change-passphrase` in one."
+        )
+    old_passphrase = typer.prompt("Current rvs vault passphrase", hide_input=True)
     new_passphrase = typer.prompt(
-        "New Ravenstash vault passphrase (8 character minimum; 12+ recommended)",
+        "New rvs vault passphrase (8 character minimum; 12+ recommended)",
         hide_input=True,
     )
     confirmation = typer.prompt("Confirm new vault passphrase", hide_input=True)
@@ -434,31 +489,77 @@ def credential_storage_change_passphrase() -> None:
         stores.vault.change_passphrase(old_passphrase, new_passphrase)
     except stores.vault.VaultError as exc:
         output.fatal(str(exc))
-    output.success("Encrypted Ravenstash vault passphrase changed.")
+    output.success("rvs vault passphrase changed.")
 
 
 @storage_app.command("set")
-def keyring_set(
+def storage_set(
     store: str = typer.Argument(
         ...,
-        help="Preferred store: auto, keyring, pass, vault, or plaintext.",
+        help="keyring, file, or vault (with --default, also auto).",
+    ),
+    default: bool = typer.Option(
+        False,
+        "--default",
+        help="Set the store for future logins of new profiles instead of moving a session.",
+    ),
+    profile: str | None = typer.Option(
+        None, "--profile", "-p", help="Local profile to move (default: selected profile)."
     ),
 ) -> None:
-    """Set the preferred store for future device logins."""
-    normalized = store.strip().lower()
+    """Move the profile's session to another store, without signing in again."""
     try:
-        cfg_mod.set_credential_store(normalized)
+        normalized = auth_mod.normalize_store(store, allow_auto=default)
     except ValueError as exc:
         output.fatal(str(exc))
-    output.success(f"Credential-store preference set to '{normalized}'.")
-    if normalized == "plaintext":
-        output.warn("Plaintext credentials are not encrypted; prefer vault, keyring, or pass.")
-    if normalized != "auto":
-        status = next(
-            item for item in auth_mod.credential_store_statuses() if item.name == normalized
+    if default:
+        if profile:
+            output.fatal("Use either `--default` or `--profile`, not both.")
+        if normalized != "auto":
+            try:
+                auth_mod.check_selectable_store(normalized)
+            except auth_mod.NoCredentialStoreError as exc:
+                output.warn(str(exc))
+        cfg_mod.set_credential_store(normalized)
+        output.success(
+            f"New logins of new profiles will use '{normalized}'. Existing sessions keep "
+            "their store; move one with `rvs auth storage set STORE`."
         )
-        if not status.available:
-            output.warn(f"{status.detail} {status.guidance}")
+        return
+
+    cfg = cfg_mod.load()
+    profile_name = _target_profile(profile, cfg)
+    _require_profile(cfg, profile_name)
+    command = f"rvs auth storage set {normalized}" + (f" --profile {profile}" if profile else "")
+    _ready_store(normalized, command)
+    try:
+        result = auth_mod.move_session(profile_name, normalized)
+    except auth_mod.StoreStateError as exc:
+        _store_state_fatal(exc)
+    except (
+        auth_mod.NoCredentialStoreError,
+        auth_mod.StoreConflictError,
+        RuntimeError,
+        OSError,
+    ) as exc:
+        output.fatal(f"The session was not moved: {exc}")
+    if result.source == result.target:
+        output.info(f"Profile '{profile_name}' already keeps its session in '{normalized}'.")
+        return
+    if result.moved:
+        output.success(
+            f"Moved the session of profile '{profile_name}' from '{result.source}' to "
+            f"'{normalized}'."
+        )
+    else:
+        output.success(f"Profile '{profile_name}' will keep its next session in '{normalized}'.")
+    if result.leftover_error:
+        output.warn(
+            f"The copy in '{result.source}' could not be removed ({result.leftover_error}); "
+            "remove it there or run `rvs profile delete` later."
+        )
+    if normalized == "file":
+        output.info(FILE_STORE_STATUS_NOTE)
 
 
 @app.command("logout")
@@ -488,6 +589,15 @@ def logout(
             return
         retired = None
         for profile_name in profiles:
+            try:
+                state_error = auth_mod.store_state_error(profile_name)
+            except auth_mod.StoreConflictError:
+                state_error = None
+            if state_error is not None:
+                output.warn(
+                    f"Profile '{profile_name}': {state_error.detail}, so its session may stay "
+                    f"in the store. {state_error.fix}"
+                )
             retired = _revoke_server_session(profile_name) or retired
             auth_mod.delete_token(profile_name)
         output.success("Credentials removed for all profiles.")
@@ -495,6 +605,13 @@ def logout(
         return
 
     profile_name = _target_profile(profile, cfg)
+    try:
+        state_error = auth_mod.store_state_error(profile_name)
+    except auth_mod.StoreConflictError as exc:
+        output.fatal(str(exc))
+    if state_error is not None:
+        # Removing only the metadata would leave a working session in the store.
+        _store_state_fatal(state_error)
     retired = _revoke_server_session(profile_name)
     auth_mod.delete_token(profile_name)
     output.success(f"Credentials removed for profile '{profile_name}'.")
@@ -511,33 +628,46 @@ def status(
     cfg = cfg_mod.load()
     profile_name = _target_profile(profile, cfg)
     p = cfg.active_profile(profile_name)
+    try:
+        state = auth_mod.session_state(profile_name)
+        store = None if state == auth_mod.TOKEN_ENV else auth_mod.profile_store(profile_name)
+    except auth_mod.StoreConflictError as exc:
+        output.fatal(str(exc))
     origin_error = (
-        None
-        if os.environ.get("RVS_TOKEN") is not None
-        else auth_mod.credential_origin_error(profile_name)
+        None if state == auth_mod.TOKEN_ENV else auth_mod.credential_origin_error(profile_name)
     )
-    token = None if origin_error else auth_mod.get_token(profile_name)
-    source = None if origin_error else auth_mod.token_source(profile_name)
-    credential_store = (
-        "not used (RVS_TOKEN)"
-        if source == "RVS_TOKEN"
-        else p.credential_store or auth_mod.selected_credential_store(profile_name) or "none"
-    )
+    token: str | None = None
+    source: str | None = None
+    if state in {auth_mod.READY, auth_mod.TOKEN_ENV} and not origin_error:
+        try:
+            token = auth_mod.get_token(profile_name)
+            source = auth_mod.token_source(profile_name)
+        except auth_mod.StoreStateError as exc:
+            state = exc.state
+    if state == auth_mod.READY and not token:
+        state = auth_mod.SIGNED_OUT
 
-    output.kv(
-        {
-            "Local profile": profile_name,
-            "Authenticated": "yes" if token else "no",
-            "Credential source": source or "none",
-            "Credential store": credential_store,
-            "Credential type": auth_mod.display_credential_type(p.credential_type) or "unknown",
-            "Access expires at": p.expires_at or "unknown",
-            "Refresh expires at": p.refresh_expires_at or "unknown",
-        },
-        title="Authentication status",
-    )
+    pairs: dict[str, str | None] = {
+        "Local profile": profile_name,
+        "Authenticated": "yes" if token else "no",
+        "Session state": state,
+        "Credential source": source or "none",
+        "Credential store": "not used (RVS_TOKEN)" if source == "RVS_TOKEN" else store or "none",
+        "Credential type": auth_mod.display_credential_type(p.credential_type) or "unknown",
+        "Access expires at": p.expires_at or "unknown",
+        "Session ends if unused until": p.refresh_expires_at or "unknown",
+    }
+    output.kv(pairs, title="Authentication status", json_values={**pairs, "session_state": state})
     if origin_error:
         output.warn(origin_error)
+    if store == "pass":
+        output.warn(PASS_DEPRECATION)
+    elif store == "file" and state != auth_mod.SIGNED_OUT:
+        output.info(FILE_STORE_STATUS_NOTE)
+    if state in {auth_mod.STORE_LOCKED, auth_mod.STORE_UNREACHABLE, auth_mod.STORE_READ_ONLY}:
+        error = auth_mod.store_state_error(profile_name)
+        output.warn(error.fix if error is not None else "Run `rvs auth storage doctor`.")
+        raise typer.Exit(auth_mod.STORE_STATE_EXIT_CODE)
     if not token:
         raise typer.Exit(1)
 
@@ -614,7 +744,7 @@ def profile_current(
             ),
             "Ravenstash API": selected.api_url,
             **_repository_status_fields(selected.native_registries, verbose=verbose),
-            "Configured credential store": selected.credential_store or cfg.credential_store,
+            "Credential store": selected.credential_store or "none",
         },
         title="Current local Ravenstash profile",
     )

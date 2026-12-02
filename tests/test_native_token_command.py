@@ -275,7 +275,7 @@ def test_invalid_lifetime_is_rejected_before_issuance(issuer, duration):
 def test_invalid_environment_override_never_uses_the_stored_login(monkeypatch, token):
     monkeypatch.setenv("RVS_TOKEN", token)
     stored = Mock(side_effect=AssertionError("Stored session must not be consulted"))
-    monkeypatch.setattr(credentials, "selected_credential_store", stored)
+    monkeypatch.setattr(credentials, "profile_store", stored)
     with pytest.raises(SystemExit):
         credentials.get_token("fixture")
     assert credentials.token_source("fixture") == "RVS_TOKEN"

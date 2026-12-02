@@ -11,13 +11,27 @@ Run `rvs COMMAND --help` for every option accepted by an installed version.
 | `rvs auth logout --all` | Signs out of every local profile. |
 | `rvs auth status` | Shows whether local sign-in information is available. |
 | `rvs auth whoami` | Shows the signed-in Ravenstash user or automation token. |
-| `rvs auth storage doctor` | Checks whether sign-in information can be saved securely. |
-| `rvs auth storage setup` | Sets up secure local storage. |
+| `rvs auth storage doctor` | Shows where the profile's session is kept, what this machine offers, and each store's trade-off. |
+| `rvs auth storage set STORE` | Moves the profile's session to `keyring`, `file`, or `vault` without signing in again. |
+| `rvs auth storage set STORE --default` | Sets the store for future logins of new profiles (`auto`, `keyring`, `file`, or `vault`). |
+| `rvs auth storage unlock` | Unlocks the rvs vault in a terminal. |
 | `rvs profile list` | Lists local profiles. |
 | `rvs profile current` | Shows the selected profile. |
 | `rvs profile use NAME` | Selects a profile. |
 | `rvs profile rename OLD NEW` | Renames a profile. |
 | `rvs profile delete NAME` | Deletes a local profile. |
+
+### Where the session is kept
+
+Each profile keeps its session in one store, chosen when you sign in:
+
+- **keyring**: macOS Keychain, Windows Credential Manager, or a Linux Secret Service such as GNOME Keyring or KWallet. `rvs auth login` uses it whenever one exists.
+- **file**: an obfuscated file only your user can read, `~/.rvs/credentials.json` with its key in `~/.rvs/credentials.key`. `rvs auth login` uses it only where no keyring exists, such as WSL, SSH sessions, servers, and containers. This is obfuscation, not encryption: anything running as your user can read it. It is not used on Windows.
+- **vault**: the rvs vault, protected by its own passphrase. It must be unlocked after each reboot or 8 idle hours, and while it is locked, commands that need the session stop, including those started by an AI agent. It is never chosen automatically.
+
+`rvs auth login --credential-store STORE` chooses explicitly. `RVS_CREDENTIAL_STORE` chooses a store only for a profile that has none yet; for a profile that already has one, naming another is an error. A locked or unreachable store is never replaced by another one: the command stops, prints the fix, and exits with status 69. `rvs auth status` shows the profile's `Session state`: `ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, or `token_env`, also as `session_state` with `--json`.
+
+If your Linux keyring is locked, unlock it (log in to your desktop session) before starting an agent; agents never unlock a store. Claude Code's sandbox cannot reach the macOS Keychain, or the Linux Secret Service unless Unix sockets are allowed: exclude `rvs` from the sandbox or use the file store.
 
 `rvs auth logout`, `rvs profile delete`, and `rvs profile rename` also end the profile's device session on the Ravenstash server. If the server cannot be reached, local credentials are still removed and `rvs` warns that the session stays valid on the server until it expires. A saved profile keeps the Ravenstash API it was created for, and its stored sign-in is only ever sent to the API that issued it; to use another API, sign in with a new profile.
 

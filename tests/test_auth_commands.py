@@ -43,7 +43,7 @@ def test_auth_status_reports_env_token_for_builtin_staging_profile(
     monkeypatch.setenv("RVS_PROFILE_STAGING_API_URL", STAGING_API_URL)
     monkeypatch.setattr(
         auth_cmd.auth_mod,
-        "selected_credential_store",
+        "profile_store",
         lambda profile: (_ for _ in ()).throw(AssertionError("CI token must bypass stores")),
     )
 
@@ -205,9 +205,10 @@ api_url = "https://api.work.example"
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(
         auth_cmd.auth_mod,
-        "preflight_credential_store",
-        lambda profile, requested=None: "keyring",
+        "choose_login_store",
+        lambda profile, requested=None: auth_cmd.auth_mod.LoginStore("keyring"),
     )
+    monkeypatch.setattr(auth_cmd, "_ready_store", lambda store, command: None)
     monkeypatch.setattr(
         auth_cmd,
         "perform_device_login",
@@ -236,6 +237,7 @@ def test_auth_login_help_keeps_internal_api_override_hidden() -> None:
 
     assert result.exit_code == 0
     assert "--api-url" not in result.output
+    assert "--allow-insecure-storage" not in result.output
 
 
 def test_auth_login_stops_before_device_flow_when_store_preflight_fails(
@@ -251,8 +253,10 @@ def test_auth_login_stops_before_device_flow_when_store_preflight_fails(
 
     monkeypatch.setattr(
         auth_cmd.auth_mod,
-        "preflight_credential_store",
-        lambda profile, requested=None: (_ for _ in ()).throw(RuntimeError("store locked")),
+        "preflight_store",
+        lambda store: (_ for _ in ()).throw(
+            auth_cmd.auth_mod.NoCredentialStoreError("store locked")
+        ),
     )
     monkeypatch.setattr(auth_cmd, "perform_device_login", unexpected_device_login)
 
@@ -263,28 +267,33 @@ def test_auth_login_stops_before_device_flow_when_store_preflight_fails(
     assert called is False
 
 
-def test_auth_login_offers_and_installs_dedicated_store_before_device_flow(
+def test_auth_login_without_keyring_uses_the_file_without_prompting(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    _isolate_config(monkeypatch, tmp_path, 'default_profile = "default"')
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(auth_cmd.auth_mod.file_store, "supported", lambda: True)
+    monkeypatch.setattr(auth_cmd.auth_mod, "preflight_store", lambda store: None)
+    monkeypatch.setattr(auth_cmd, "perform_device_login", lambda **kwargs: calls.append(kwargs))
+
+    result = runner.invoke(auth_cmd.app, ["login", "--no-browser"], input="")
+
+    assert result.exit_code == 0, result.output
+    assert calls[0]["credential_store"] == "file"
+    assert "obfuscated file only your user can read" in " ".join(result.output.split())
+    assert "passphrase" not in result.output.lower()
+
+
+def test_auth_login_sets_up_a_chosen_vault_in_a_terminal(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
     _isolate_config(monkeypatch, tmp_path, 'default_profile = "default"')
     calls: list[dict[str, Any]] = []
     initialized: list[str] = []
-    preflights = iter(
-        [
-            auth_cmd.auth_mod.NoCredentialStoreError("no store"),
-            "vault",
-        ]
-    )
-
-    def preflight(profile: str, requested: str | None = None) -> str:
-        result = next(preflights)
-        if isinstance(result, Exception):
-            raise result
-        return result
-
     monkeypatch.setattr(auth_cmd, "_interactive_terminal_available", lambda: True)
-    monkeypatch.setattr(auth_cmd.auth_mod, "preflight_credential_store", preflight)
+    monkeypatch.setattr(auth_cmd.auth_mod, "preflight_store", lambda store: None)
     monkeypatch.setattr(auth_cmd.stores.vault, "exists", lambda: False)
     monkeypatch.setattr(
         auth_cmd.stores.vault,
@@ -295,190 +304,79 @@ def test_auth_login_offers_and_installs_dedicated_store_before_device_flow(
 
     result = runner.invoke(
         auth_cmd.app,
-        ["login", "--no-browser"],
-        input="y\na sufficiently long passphrase\na sufficiently long passphrase\n",
+        ["login", "--no-browser", "--credential-store", "vault"],
+        input="12345678\n12345678\n",
     )
 
-    assert result.exit_code == 0
-    assert initialized == ["a sufficiently long passphrase"]
+    assert result.exit_code == 0, result.output
+    assert initialized == ["12345678"]
     assert calls[0]["credential_store"] == "vault"
-    assert cfg_mod.load().credential_store == "vault"
-    assert "Install a dedicated credential store for rvs?" in result.output
-    assert "Installed dedicated credential store: Ravenstash encrypted vault." in result.output
-    assert "vault, plaintext" not in result.output
-    assert "before" not in result.output.lower()
+    assert "12+ characters" in result.output
+    # Choosing the vault for one login does not change the default for new profiles.
+    assert cfg_mod.load().credential_store == "auto"
 
 
-def test_auth_login_stops_when_dedicated_store_install_is_declined(
+def test_auth_login_vault_without_terminal_names_the_command(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
     _isolate_config(monkeypatch, tmp_path, 'default_profile = "default"')
-    initialized: list[str] = []
-    device_login_called = False
+    monkeypatch.setattr(auth_cmd, "_interactive_terminal_available", lambda: False)
+    monkeypatch.setattr(auth_cmd.stores.vault, "exists", lambda: False)
+    monkeypatch.setattr(auth_cmd, "perform_device_login", lambda **kwargs: None)
 
-    def unexpected_device_login(**_kwargs: Any) -> None:
-        nonlocal device_login_called
-        device_login_called = True
-
-    monkeypatch.setattr(auth_cmd, "_interactive_terminal_available", lambda: True)
-    monkeypatch.setattr(
-        auth_cmd.auth_mod,
-        "preflight_credential_store",
-        lambda profile, requested=None: (_ for _ in ()).throw(
-            auth_cmd.auth_mod.NoCredentialStoreError("no store")
-        ),
-    )
-    monkeypatch.setattr(
-        auth_cmd.stores.vault,
-        "initialize",
-        lambda passphrase: initialized.append(passphrase),
-    )
-    monkeypatch.setattr(auth_cmd, "perform_device_login", unexpected_device_login)
-
-    result = runner.invoke(auth_cmd.app, ["login", "--no-browser"], input="n\n")
+    result = runner.invoke(auth_cmd.app, ["login", "--credential-store", "vault"])
 
     assert result.exit_code == 1
-    assert initialized == []
-    assert device_login_called is False
-    assert "Install a dedicated credential store for rvs?" in result.output
-    assert "Login requires credential storage" in result.stderr
+    assert "needs a terminal" in result.stderr
+    assert "rvs auth login" in result.stderr
 
 
-def test_auth_login_warns_but_accepts_short_recommended_vault_passphrase(
+def test_auth_login_accepts_the_deprecated_insecure_storage_flag(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
     _isolate_config(monkeypatch, tmp_path, 'default_profile = "default"')
-    initialized: list[str] = []
-    preflights = iter(
-        [
-            auth_cmd.auth_mod.NoCredentialStoreError("no store"),
-            "vault",
-        ]
-    )
-
-    def preflight(profile: str, requested: str | None = None) -> str:
-        result = next(preflights)
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-    monkeypatch.setattr(auth_cmd, "_interactive_terminal_available", lambda: True)
-    monkeypatch.setattr(auth_cmd.auth_mod, "preflight_credential_store", preflight)
-    monkeypatch.setattr(auth_cmd.stores.vault, "exists", lambda: False)
-    monkeypatch.setattr(
-        auth_cmd.stores.vault,
-        "initialize",
-        lambda passphrase: initialized.append(passphrase),
-    )
+    monkeypatch.setattr(auth_cmd.auth_mod.file_store, "supported", lambda: True)
+    monkeypatch.setattr(auth_cmd.auth_mod, "preflight_store", lambda store: None)
     monkeypatch.setattr(auth_cmd, "perform_device_login", lambda **kwargs: None)
 
     result = runner.invoke(
         auth_cmd.app,
-        ["login", "--no-browser"],
-        input="y\n12345678\n12345678\n",
+        ["login", "--credential-store", "plaintext", "--allow-insecure-storage"],
     )
 
-    assert result.exit_code == 0
-    assert initialized == ["12345678"]
-    assert "accepted" in result.output
-    assert "12+ characters" in result.output
+    assert result.exit_code == 0, result.output
+    assert "no longer needed" in result.stderr
 
 
-def test_auth_storage_setup_plaintext_requires_exact_acknowledgement(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
+def test_auth_login_refuses_the_deprecated_pass_store(monkeypatch, tmp_path: Path) -> None:
     _isolate_config(monkeypatch, tmp_path, 'default_profile = "default"')
-    initialized: list[bool] = []
-    monkeypatch.setattr(auth_cmd, "_interactive_terminal_available", lambda: True)
-    monkeypatch.setattr(auth_cmd.stores.plaintext_store, "exists", lambda: False)
-    monkeypatch.setattr(
-        auth_cmd.stores.plaintext_store,
-        "initialize",
-        lambda: initialized.append(True),
-    )
-    monkeypatch.setattr(
-        auth_cmd.auth_mod,
-        "preflight_credential_store",
-        lambda profile, requested=None: "plaintext",
-    )
 
-    rejected = runner.invoke(
-        auth_cmd.app,
-        ["storage", "setup", "--store", "plaintext"],
-        input="yes\n",
-    )
-    accepted = runner.invoke(
-        auth_cmd.app,
-        ["storage", "setup", "--store", "plaintext"],
-        input="STORE PLAINTEXT\n",
-    )
+    result = runner.invoke(auth_cmd.app, ["login", "--credential-store", "pass"])
 
-    assert rejected.exit_code == 1
-    assert initialized == [True]
-    assert accepted.exit_code == 0
-    assert cfg_mod.load().credential_store == "plaintext"
-    assert "NOT ENCRYPTED" in accepted.stderr
-
-
-def test_auth_storage_setup_plaintext_allows_explicit_noninteractive_acknowledgement(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    _isolate_config(monkeypatch, tmp_path, 'default_profile = "default"')
-    initialized: list[bool] = []
-    monkeypatch.setattr(auth_cmd, "_interactive_terminal_available", lambda: False)
-    monkeypatch.setattr(auth_cmd.stores.plaintext_store, "exists", lambda: False)
-    monkeypatch.setattr(
-        auth_cmd.stores.plaintext_store,
-        "initialize",
-        lambda: initialized.append(True),
-    )
-    monkeypatch.setattr(
-        auth_cmd.auth_mod,
-        "preflight_credential_store",
-        lambda profile, requested=None: "plaintext",
-    )
-
-    result = runner.invoke(
-        auth_cmd.app,
-        [
-            "storage",
-            "setup",
-            "--store",
-            "plaintext",
-            "--allow-insecure-storage",
-        ],
-    )
-
-    assert result.exit_code == 0
-    assert initialized == [True]
+    assert result.exit_code == 1
+    assert "deprecated" in result.stderr
 
 
 def test_auth_storage_doctor_performs_disposable_round_trip(monkeypatch, tmp_path: Path) -> None:
     _isolate_config(monkeypatch, tmp_path, 'default_profile = "default"')
-    checked: list[tuple[str, str | None]] = []
-    status = auth_cmd.stores.StoreStatus(
-        "keyring",
-        True,
-        "SecretService",
-        "ready",
-        "",
-    )
+    checked: list[str] = []
+    status = auth_cmd.stores.StoreStatus("keyring", True, "SecretService", "ready", "")
     monkeypatch.setattr(auth_cmd.auth_mod, "credential_store_statuses", lambda: [status])
     monkeypatch.setattr(
-        auth_cmd.auth_mod,
-        "preflight_credential_store",
-        lambda profile, requested=None: checked.append((profile, requested)) or "keyring",
+        auth_cmd.os_keyring,
+        "probe",
+        lambda *, for_auto: auth_cmd.os_keyring.Probe("available", "SecretService", "ok"),
     )
+    monkeypatch.setattr(auth_cmd.auth_mod, "preflight_store", checked.append)
 
     result = runner.invoke(auth_cmd.app, ["storage", "doctor"])
 
-    assert result.exit_code == 0
-    assert checked == [("default", None)]
-    assert "passed" in result.output
+    assert result.exit_code == 0, result.output
+    assert checked == ["keyring"]
+    assert "passed (keyring)" in result.output
+    assert "Trade-off" in result.output
 
 
 def test_auth_profile_list_reports_no_profiles(monkeypatch, tmp_path: Path) -> None:

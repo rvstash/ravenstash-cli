@@ -22,15 +22,18 @@ The glibc artifacts are built on Ubuntu 20.04. Each glibc build installs the Deb
 
 ## Credential storage
 
-Interactive login selects an explicit store, a profile preference, the global preference, or automatic discovery in that order. Automatic discovery tests a disposable write/read/delete operation before browser authorization.
+`rvs auth login` keeps each profile's session in one store and saves the choice in the profile. Without `--credential-store`, it uses the OS keyring when one exists and an obfuscated credential file only where none exists.
 
 - macOS uses Keychain and Windows uses Credential Manager through Python Keyring.
-- Linux desktops use Secret Service providers such as GNOME Keyring or KWallet.
-- POSIX environments may use an initialized `pass` store or the encrypted Ravenstash vault. The vault's in-memory session agent uses a protected Unix socket and is not offered on Windows.
+- Linux desktops use Secret Service providers such as GNOME Keyring or KWallet. Every Secret Service call has a 3-second limit; the first one that runs out disables the keyring for the rest of the command, which then stops with `store_unreachable`. WSL never probes the Secret Service automatically.
+- A Linux keyring that exists but is locked is never treated as missing. In a terminal its own unlock dialog may appear; without one, `rvs` stops and asks you to unlock it, and never falls back to the file.
+- Without any keyring (no D-Bus session, WSL, SSH, servers, containers), the session goes to `~/.rvs/credentials.json`, encrypted with a random key kept next to it in `~/.rvs/credentials.key`. Both are readable only by your user, so this is obfuscation rather than protection. Every write holds a file lock, so parallel commands never lose a rotated sign-in.
+- The rvs vault is an opt-in, passphrase-protected store whose in-memory agent uses a protected Unix socket. It is not offered on Windows.
+- `pass` is deprecated. Existing sessions keep working until they are moved with `rvs auth storage set`.
 - `RVS_TOKEN` works without a credential store for CI and other headless use.
-- Plaintext storage remains an explicitly acknowledged fallback and is never selected automatically.
+- No command prompts without a terminal, and `rvs` refreshes a session only when its store can keep the new token.
 
-Platform certification runs `rvs auth storage doctor` against the real credential store on macOS and Windows runners and against an unlocked GNOME Keyring Secret Service session on Linux. It does not exercise a locked or absent desktop keyring on a real host. Unit tests own provider selection, credential-pair rollback, refresh locking, vault behavior, and plaintext acknowledgement, but do not replace that host-level certification.
+Platform certification runs `rvs auth storage doctor` against the real credential store on macOS and Windows runners and against an unlocked GNOME Keyring Secret Service session on Linux. It also certifies the automatic choice on every runner (keyring on macOS, Windows, and an unlocked Linux desktop session; the file without a session bus), that a locked Secret Service stops a login without a terminal instead of using the file, and the credential file under concurrent writers. Unit tests own store selection, moves between stores, refresh locking, vault behavior, and the upgrade from earlier releases, but do not replace that host-level certification.
 
 ## Managed runtimes and native clients
 

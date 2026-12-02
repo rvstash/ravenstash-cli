@@ -84,6 +84,19 @@ jobs:
           export RVS_HOME="$RUNNER_TEMP/rvs-keyring-certification"
           export RVS_CREDENTIAL_STORE=keyring
           "$bundle/rvs${{ runner.os == 'Windows' && '.exe' || '' }}" auth storage doctor
+      - name: Certify the default credential store and the credential file lock
+        shell: bash
+        env:
+          EXPECT_KEYRING: ${{ runner.os == 'Linux' && 'absent' || 'available' }}
+          EXPECT_CHOICE: ${{ runner.os == 'Linux' && 'file' || 'keyring' }}
+          FILE_LOCK: ${{ runner.os != 'Windows' && '--file-lock' || '' }}
+        run: |
+          bundle="$(find build/release -mindepth 1 -maxdepth 1 -type d -name "${RAVENSTASH_CLI_ASSET_STEM}-v*" -print -quit)"
+          # A Linux runner step has no desktop session, so no keyring exists there.
+          if [ "$RUNNER_OS" = Linux ]; then unset DBUS_SESSION_BUS_ADDRESS; fi
+          # shellcheck disable=SC2086
+          uv run python packaging/scripts/certify_credential_store.py "$bundle" \
+            --expect-keyring "$EXPECT_KEYRING" --expect-choice "$EXPECT_CHOICE" $FILE_LOCK
 
   alpine-runtimes:
     name: runtimes (Alpine musl ${{ matrix.arch }})
@@ -161,6 +174,28 @@ jobs:
           dbus-run-session -- bash -euc '
             printf "rvs-ci-keyring\n" | gnome-keyring-daemon --unlock
             export RVS_HOME="$RUNNER_TEMP/rvs-secret-service-certification"
-            export RVS_CREDENTIAL_STORE=keyring
-            "$RAVENSTASH_CLI_CERTIFICATION_BUNDLE" auth storage doctor
+            RVS_CREDENTIAL_STORE=keyring "$RAVENSTASH_CLI_CERTIFICATION_BUNDLE" auth storage doctor
+            uv run python packaging/scripts/certify_credential_store.py \
+              "$(dirname "$RAVENSTASH_CLI_CERTIFICATION_BUNDLE")" \
+              --expect-keyring available --expect-choice keyring
+          '
+      - name: Certify that a locked Secret Service is never replaced by the file
+        run: |
+          bundle="$(find build/release -mindepth 1 -maxdepth 1 -type d -name "${RAVENSTASH_CLI_ASSET_STEM}-v*" -print -quit)"
+          export RAVENSTASH_CLI_CERTIFICATION_BUNDLE="$PWD/$bundle/rvs"
+          # shellcheck disable=SC2016
+          dbus-run-session -- bash -euc '
+            gnome-keyring-daemon --start --components=secrets >/dev/null
+            export RVS_HOME="$RUNNER_TEMP/rvs-locked-secret-service-certification"
+            uv run python packaging/scripts/certify_credential_store.py \
+              "$(dirname "$RAVENSTASH_CLI_CERTIFICATION_BUNDLE")" \
+              --expect-keyring locked --expect-choice keyring
+            if "$RAVENSTASH_CLI_CERTIFICATION_BUNDLE" auth login --no-browser </dev/null; then
+              echo "login with a locked keyring and no terminal must stop" >&2
+              exit 1
+            fi
+            if [ -e "$RVS_HOME/credentials.json" ]; then
+              echo "a locked keyring must never fall back to the credential file" >&2
+              exit 1
+            fi
           '

@@ -144,7 +144,7 @@ def test_expired_stored_token_can_be_loaded_without_refresh(monkeypatch) -> None
 
     monkeypatch.delenv("RVS_TOKEN", raising=False)
     monkeypatch.setattr(auth_mod, "_stored_profile_expired", lambda profile: True)
-    monkeypatch.setattr(auth_mod, "selected_credential_store", lambda profile: "keyring")
+    monkeypatch.setattr(auth_mod, "profile_store", lambda profile: "keyring")
     monkeypatch.setattr(auth_mod, "_store_get", lambda store, profile: "expired-access")
     monkeypatch.setattr(
         auth_mod,
@@ -490,19 +490,19 @@ def test_device_login_handles_slow_down_and_stores_expiring_jwt(
     monkeypatch.setattr(
         login_mod.auth_mod,
         "set_token",
-        lambda profile, token: stored_tokens.append((profile, token)),
+        lambda profile, token, _store: stored_tokens.append((profile, token)),
     )
     monkeypatch.setattr(
         login_mod.auth_mod,
         "set_refresh_token",
-        lambda profile, token: stored_refresh_tokens.append((profile, token)),
+        lambda profile, token, _store: stored_refresh_tokens.append((profile, token)),
     )
     monkeypatch.setattr(
         login_mod.cfg_mod,
         "set_profile_metadata",
         lambda profile, **kwargs: metadata_writes.append({"profile": profile, **kwargs}),
     )
-    monkeypatch.setattr(login_mod.auth_mod, "has_active_expiring_session", lambda profile: False)
+    monkeypatch.setattr(login_mod.auth_mod, "replaced_session_refresh_token", lambda profile: None)
     monkeypatch.setattr(login_mod, "_rvs_version", lambda: "0.15.3")
     monkeypatch.setattr(login_mod, "_device_platform", lambda: "linux")
     monkeypatch.setattr(login_mod.time, "sleep", lambda seconds: sleeps.append(seconds))
@@ -512,6 +512,7 @@ def test_device_login_handles_slow_down_and_stores_expiring_jwt(
         api_url="https://api.ravenstash.com",
         no_browser=False,
         duration="12h",
+        credential_store="keyring",
     )
 
     assert stored_tokens == [("default", "jwt-token")]
@@ -594,10 +595,10 @@ def test_device_login_waits_for_retry_after_when_rate_limited(
     ]
     sleeps: list[int] = []
     monkeypatch.setattr(login_mod.httpx, "Client", _FakeClient)
-    monkeypatch.setattr(login_mod.auth_mod, "set_token", lambda profile, token: None)
-    monkeypatch.setattr(login_mod.auth_mod, "set_refresh_token", lambda profile, token: None)
+    monkeypatch.setattr(login_mod.auth_mod, "set_token", lambda *_args: None)
+    monkeypatch.setattr(login_mod.auth_mod, "set_refresh_token", lambda *_args: None)
     monkeypatch.setattr(login_mod.cfg_mod, "set_profile_metadata", lambda profile, **kwargs: None)
-    monkeypatch.setattr(login_mod.auth_mod, "has_active_expiring_session", lambda profile: False)
+    monkeypatch.setattr(login_mod.auth_mod, "replaced_session_refresh_token", lambda profile: None)
     monkeypatch.setattr(login_mod, "_rvs_version", lambda: "0.15.3")
     monkeypatch.setattr(login_mod, "_device_platform", lambda: "linux")
     monkeypatch.setattr(login_mod.time, "sleep", lambda seconds: sleeps.append(seconds))
@@ -607,6 +608,7 @@ def test_device_login_waits_for_retry_after_when_rate_limited(
         api_url="https://api.ravenstash.com",
         no_browser=False,
         duration="12h",
+        credential_store="keyring",
     )
 
     # Each backoff applies once: a 429 waits as asked, a 503 without Retry-After
@@ -625,8 +627,9 @@ def test_device_login_replaces_active_profile_and_revokes_previous_refresh(
     monkeypatch.setattr(cfg_mod, "CONFIG_DIR", config_dir)
     monkeypatch.setattr(cfg_mod, "CONFIG_FILE", config_dir / "config.toml")
     monkeypatch.setenv("RVS_API_URL", "https://api.redirect.example.test")
-    monkeypatch.setattr(login_mod.auth_mod, "has_active_expiring_session", lambda profile: True)
-    monkeypatch.setattr(login_mod.auth_mod, "get_refresh_token", lambda profile: "old-refresh")
+    monkeypatch.setattr(
+        login_mod.auth_mod, "replaced_session_refresh_token", lambda profile: "old-refresh"
+    )
     _FakeClient.requests = []
     _FakeClient.responses = [
         _FakeResponse(
@@ -664,12 +667,12 @@ def test_device_login_replaces_active_profile_and_revokes_previous_refresh(
     monkeypatch.setattr(
         login_mod.auth_mod,
         "set_token",
-        lambda profile, token: stored_tokens.append((profile, token)),
+        lambda profile, token, _store: stored_tokens.append((profile, token)),
     )
     monkeypatch.setattr(
         login_mod.auth_mod,
         "set_refresh_token",
-        lambda profile, token: stored_refresh_tokens.append((profile, token)),
+        lambda profile, token, _store: stored_refresh_tokens.append((profile, token)),
     )
     monkeypatch.setattr(
         login_mod.auth_mod,
@@ -684,6 +687,7 @@ def test_device_login_replaces_active_profile_and_revokes_previous_refresh(
         profile="default",
         api_url=None,
         no_browser=True,
+        credential_store="keyring",
     )
 
     assert stored_tokens == [("default", "jwt-token")]
@@ -713,7 +717,7 @@ def test_device_login_start_failure_does_not_replace_stored_api_origin(
     monkeypatch.setattr(cfg_mod, "CONFIG_DIR", config_dir)
     monkeypatch.setattr(cfg_mod, "CONFIG_FILE", config_dir / "config.toml")
     monkeypatch.setenv("RVS_API_URL", "https://api.redirect.example.test")
-    monkeypatch.setattr(login_mod.auth_mod, "has_active_expiring_session", lambda profile: False)
+    monkeypatch.setattr(login_mod.auth_mod, "replaced_session_refresh_token", lambda profile: None)
     _FakeClient.requests = []
     _FakeClient.responses = [_FakeResponse(503, {"error": "unavailable"})]
     monkeypatch.setattr(login_mod.httpx, "Client", _FakeClient)
@@ -723,6 +727,7 @@ def test_device_login_start_failure_does_not_replace_stored_api_origin(
             profile="default",
             api_url=None,
             no_browser=True,
+            credential_store="keyring",
         )
 
     assert cfg_mod.stored_profile_api_url("default") == "https://api.ravenstash.com"
@@ -739,7 +744,7 @@ def test_device_login_does_not_revoke_expired_previous_refresh(
     )
     monkeypatch.setattr(cfg_mod, "CONFIG_DIR", config_dir)
     monkeypatch.setattr(cfg_mod, "CONFIG_FILE", config_dir / "config.toml")
-    monkeypatch.setattr(login_mod.auth_mod, "has_active_expiring_session", lambda profile: False)
+    monkeypatch.setattr(login_mod.auth_mod, "replaced_session_refresh_token", lambda profile: None)
     _FakeClient.requests = []
     _FakeClient.responses = [
         _FakeResponse(
@@ -771,11 +776,11 @@ def test_device_login_does_not_revoke_expired_previous_refresh(
 
     monkeypatch.setattr(login_mod.httpx, "Client", _FakeClient)
     monkeypatch.setattr(login_mod.output, "warn", warnings.append)
-    monkeypatch.setattr(login_mod.auth_mod, "set_token", lambda _profile, _token: None)
+    monkeypatch.setattr(login_mod.auth_mod, "set_token", lambda *_args: None)
     monkeypatch.setattr(
         login_mod.auth_mod,
         "set_refresh_token",
-        lambda _profile, _token: None,
+        lambda *_args: None,
     )
     monkeypatch.setattr(
         login_mod.auth_mod,
@@ -790,6 +795,7 @@ def test_device_login_does_not_revoke_expired_previous_refresh(
         profile="default",
         api_url=None,
         no_browser=True,
+        credential_store="keyring",
     )
 
     assert revoked == []
@@ -1177,9 +1183,9 @@ def _isolated_login(monkeypatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(cfg_mod, "CONFIG_FILE", config_dir / "config.toml")
     monkeypatch.delenv("RVS_REPOSITORY_DOMAIN", raising=False)
     monkeypatch.delenv("RVS_API_URL", raising=False)
-    monkeypatch.setattr(login_mod.auth_mod, "has_active_expiring_session", lambda profile: False)
-    monkeypatch.setattr(login_mod.auth_mod, "set_token", lambda _profile, _token: None)
-    monkeypatch.setattr(login_mod.auth_mod, "set_refresh_token", lambda _profile, _token: None)
+    monkeypatch.setattr(login_mod.auth_mod, "replaced_session_refresh_token", lambda profile: None)
+    monkeypatch.setattr(login_mod.auth_mod, "set_token", lambda *_args: None)
+    monkeypatch.setattr(login_mod.auth_mod, "set_refresh_token", lambda *_args: None)
     monkeypatch.setattr(login_mod.httpx, "Client", _FakeClient)
     monkeypatch.setattr(login_mod, "_rvs_version", lambda: "0.15.8")
     monkeypatch.setattr(login_mod, "_device_platform", lambda: "linux")
@@ -1206,7 +1212,9 @@ def test_device_login_keeps_stored_registries_when_artifacts_discovery_fails(
         meta_response,
     ]
 
-    login_mod.perform_device_login(profile="default", api_url=None, no_browser=True)
+    login_mod.perform_device_login(
+        profile="default", api_url=None, no_browser=True, credential_store="keyring"
+    )
 
     profile = cfg_mod.load().profiles["default"]
     assert profile.credential_type == "expiring"
@@ -1222,7 +1230,9 @@ def test_device_login_surfaces_retired_route_message(monkeypatch, tmp_path: Path
     _FakeClient.responses = [_FakeResponse(410, _RETIRED)]
 
     with pytest.raises(SystemExit):
-        login_mod.perform_device_login(profile="default", api_url=None, no_browser=True)
+        login_mod.perform_device_login(
+            profile="default", api_url=None, no_browser=True, credential_store="keyring"
+        )
 
     err = " ".join(capsys.readouterr().err.split())
     assert "This rvs release is no longer supported by the Ravenstash API." in err
@@ -1236,7 +1246,9 @@ def test_device_token_poll_surfaces_retired_route_message(
     _FakeClient.responses = [_FakeResponse(200, _DEVICE_SESSION), _FakeResponse(410, _RETIRED)]
 
     with pytest.raises(SystemExit):
-        login_mod.perform_device_login(profile="default", api_url=None, no_browser=True)
+        login_mod.perform_device_login(
+            profile="default", api_url=None, no_browser=True, credential_store="keyring"
+        )
 
     err = " ".join(capsys.readouterr().err.split())
     assert "This rvs release is no longer supported by the Ravenstash API." in err
@@ -1254,7 +1266,9 @@ def test_device_login_reports_success_before_a_retired_post_login_route(
     ]
 
     with pytest.raises(SystemExit) as raised:
-        login_mod.perform_device_login(profile="default", api_url=None, no_browser=True)
+        login_mod.perform_device_login(
+            profile="default", api_url=None, no_browser=True, credential_store="keyring"
+        )
 
     assert raised.value.code == 1
     captured = capsys.readouterr()
@@ -1508,7 +1522,9 @@ def test_device_login_seeds_a_new_profile_from_environment_overrides(
         _FakeResponse(200, {"formats": ["pypi"], "native_registries": local_meta}),
     ]
 
-    login_mod.perform_device_login(profile="dev", api_url=None, no_browser=True)
+    login_mod.perform_device_login(
+        profile="dev", api_url=None, no_browser=True, credential_store="keyring"
+    )
 
     profile = cfg_mod.load().profiles["dev"]
     assert profile.api_url == "http://localhost:43100"

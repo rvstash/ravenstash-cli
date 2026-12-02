@@ -1,27 +1,30 @@
 """Credential storage for rvs.
 
-Device-login credentials are stored in a selected provider: an OS keyring,
-``pass``, the passphrase-encrypted Ravenstash vault, or an explicitly accepted
-plaintext file. Automation credentials must be supplied through ``RVS_TOKEN``.
+Each local profile keeps its device-login session in exactly one store, pinned
+in ``config.toml`` when the user logs in:
 
-Public API
-----------
-get_token(profile) -> str | None
-set_token(profile, token) -> None
-delete_token(profile) -> None
-token_source(profile) -> str | None
+- ``keyring``: the OS keyring (macOS Keychain, Windows Credential Manager,
+  Linux Secret Service);
+- ``file``: an obfuscated file readable only by the user, chosen automatically
+  only where no OS keyring exists;
+- ``vault``: the passphrase-protected rvs vault, never chosen automatically;
+- ``pass``: deprecated; existing sessions keep working until they are moved.
+
+A store that is locked or unreachable is never replaced by another one: the
+command stops with a session state (:class:`StoreStateError`) and the fix.
+Automation credentials are supplied through ``RVS_TOKEN`` and bypass stores.
 """
 
 import hashlib
-import importlib
 import importlib.metadata
 import logging
 import os
 import platform as platform_mod
 import secrets
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import IO, TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import httpx2 as httpx
 
@@ -34,23 +37,14 @@ from ..api import (
     api_url as endpoint_url,
 )
 from ..identity import PACKAGE_NAME
-from . import stores
+from . import file_store, locks, os_keyring, stores
 from .token_format import validate_public_token
-
-
-def _optional_module(name: str) -> Any:
-    try:
-        return importlib.import_module(name)
-    except ImportError:
-        return None
-
-
-fcntl = _optional_module("fcntl")
-msvcrt = _optional_module("msvcrt")
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    from ..config import RvsConfig
 
 
 logger = logging.getLogger(__name__)
@@ -59,11 +53,98 @@ _SERVICE = "rvs"
 _REFRESH_SUFFIX = ":refresh"
 _REFRESH_SKEW_SECONDS = 60
 EXPIRING_CREDENTIAL_TYPE = "expiring"
-_CREDENTIAL_STORES = {"auto", "keyring", "pass", "vault", "plaintext"}
+
+# Stores a login or `rvs auth storage set` may choose.
+SELECTABLE_STORES = ("keyring", "file", "vault")
+# Stores a profile may already be pinned to.
+PINNABLE_STORES = (*SELECTABLE_STORES, "pass")
+_STORE_ALIASES = {"plaintext": "file"}
+
+# Session states (`rvs auth status`, `--json`, and the exit-69 errors).
+READY = "ready"
+SIGNED_OUT = "signed_out"
+STORE_LOCKED = "store_locked"
+STORE_UNREACHABLE = "store_unreachable"
+STORE_READ_ONLY = "store_read_only"
+TOKEN_ENV = "token_env"
+STORE_STATE_EXIT_CODE = 69
+
+FILE_STORE_NOTICE = (
+    "No OS keyring is available, so credentials are stored in an obfuscated file only "
+    "your user can read. Run `rvs auth storage doctor` for options."
+)
 
 
 class NoCredentialStoreError(RuntimeError):
-    """No configured credential store can be used without first-time setup."""
+    """The requested or automatic store cannot be used for a login."""
+
+
+class StoreConflictError(RuntimeError):
+    """``RVS_CREDENTIAL_STORE`` names another store than the profile's pinned one."""
+
+
+class StoreStateError(Exception):
+    """A profile's store cannot be used right now; never replaced by another store.
+
+    Deliberately not a ``RuntimeError``: it must reach the entry point, which
+    prints the state and the fix and exits with :data:`STORE_STATE_EXIT_CODE`.
+    """
+
+    def __init__(self, state: str, store: str, detail: str, fix: str) -> None:
+        self.state = state
+        self.store = store
+        self.detail = detail.rstrip(".")
+        self.fix = fix
+        super().__init__(f"{state}: {self.detail}. {fix}")
+
+
+def _state_fix(state: str, store: str) -> str:
+    if state == STORE_LOCKED:
+        if store == "vault":
+            return "Run `rvs auth storage unlock` in a terminal, then run the command again."
+        if store == "pass":
+            return (
+                "Run `rvs auth storage set keyring` (or `file`) in a terminal to move your "
+                "session out of pass."
+            )
+        return (
+            "Unlock your keyring (log in to your desktop session) or run the command in a terminal."
+        )
+    if state == STORE_READ_ONLY:
+        return (
+            "Make ~/.rvs and the credential store writable for rvs (for example, exclude rvs "
+            "from the sandbox), then run the command again."
+        )
+    if store == "keyring":
+        return (
+            "Run `rvs auth storage doctor`. If no keyring can run here, switch with "
+            "`rvs auth storage set file` or sign in again with "
+            "`rvs auth login --credential-store file`."
+        )
+    return "Run `rvs auth storage doctor`."
+
+
+def _state_error(state: str, store: str, detail: str) -> StoreStateError:
+    return StoreStateError(state, store, detail, _state_fix(state, store))
+
+
+def normalize_store(value: str, *, allow_auto: bool = False, allow_pass: bool = False) -> str:
+    """Return a canonical store name; ``plaintext`` is accepted for ``file``."""
+    normalized = value.strip().lower()
+    normalized = _STORE_ALIASES.get(normalized, normalized)
+    allowed = [*SELECTABLE_STORES]
+    if allow_pass:
+        allowed.append("pass")
+    if allow_auto:
+        allowed.insert(0, "auto")
+    if normalized == "pass" and not allow_pass:
+        raise ValueError(
+            "The pass store is deprecated and cannot be chosen for new sessions; "
+            "choose keyring, file, or vault."
+        )
+    if normalized not in allowed:
+        raise ValueError(f"Credential store must be {', '.join(allowed[:-1])}, or {allowed[-1]}.")
+    return normalized
 
 
 def credential_origin_error(profile: str) -> str | None:
@@ -107,217 +188,396 @@ def _device_platform() -> str:
     return platform_mod.system().strip().lower() or "unknown"
 
 
-# ── keyring helpers ───────────────────────────────────────────────────────────
+# ── store adapters ────────────────────────────────────────────────────────────
 
 
 def _keyring_available() -> bool:
-    return stores.system_keyring_status().available
+    """Return whether a recommended keyring backend exists (no unlock check)."""
+    return os_keyring.backend_available()
 
 
-def _kr_get(profile: str) -> str | None:
-    try:
-        return stores.system_get(_SERVICE, profile)
-    except stores.StoreError:
-        return None
+def _kr_get(account: str) -> str | None:
+    return stores.system_get(_SERVICE, account)
 
 
-def _kr_set(profile: str, token: str) -> None:
-    try:
-        stores.system_set(_SERVICE, profile, token)
-    except stores.StoreError as exc:
-        msg = (
-            "No usable OS keyring is available. Use RVS_TOKEN for CI/headless "
-            "runs or configure a keyring before storing local credentials."
-        )
-        raise RuntimeError(msg) from exc
+def _kr_set(account: str, token: str) -> None:
+    stores.system_set(_SERVICE, account, token)
 
 
-def _kr_delete(profile: str) -> None:
-    stores.system_delete(_SERVICE, profile)
+def _kr_delete(account: str) -> None:
+    stores.system_delete(_SERVICE, account)
 
 
 def credential_store_statuses() -> list[stores.StoreStatus]:
     """Return non-secret diagnostics for supported local credential stores."""
     return [
         stores.system_keyring_status(),
-        stores.pass_status(),
+        stores.file_status(),
         stores.vault_status(),
-        stores.plaintext_status(),
+        stores.pass_status(),
     ]
 
 
-def _credential_store_preference(profile: str, requested: str | None = None) -> str:
-    from .. import config as cfg_mod
-
-    value = requested or os.environ.get("RVS_CREDENTIAL_STORE")
-    if value is None:
-        cfg = cfg_mod.load()
-        profile_config = cfg.profiles.get(profile)
-        value = (
-            profile_config.credential_store
-            if profile_config is not None and profile_config.credential_store
-            else cfg.credential_store
-        )
-    if not isinstance(value, str):
-        raise RuntimeError("Credential store must be auto, keyring, pass, vault, or plaintext.")
-    normalized = value.strip().lower()
-    if normalized not in _CREDENTIAL_STORES:
-        raise RuntimeError("Credential store must be auto, keyring, pass, vault, or plaintext.")
-    return normalized
-
-
-def credential_store_preference(profile: str, requested: str | None = None) -> str:
-    """Return the effective configured provider name without probing it."""
-    return _credential_store_preference(profile, requested)
-
-
-def _store_available(name: str) -> bool:
-    if name == "keyring":
-        return _keyring_available()
-    if name == "pass":
-        return stores.pass_status().available
-    if name == "vault":
-        return stores.vault_status().available
-    if name == "plaintext":
-        return stores.plaintext_status().available
-    return False
-
-
-def _store_candidates(preference: str) -> tuple[str, ...]:
-    if preference == "auto":
-        # Plaintext is never selected implicitly. It is usable only after the
-        # user explicitly configures it globally, per profile, or per login.
-        return ("keyring", "pass", "vault")
-    return (preference,)
-
-
-def selected_credential_store(
-    profile: str,
-    requested: str | None = None,
-    *,
-    required: bool = False,
-) -> str | None:
-    """Resolve the configured or automatically detected credential store."""
-    preference = _credential_store_preference(profile, requested)
-    candidates = _store_candidates(preference)
-    for candidate in candidates:
-        if _store_available(candidate):
-            return candidate
-    if not required:
-        return None
-
-    statuses = {status.name: status for status in credential_store_statuses()}
-    details = "; ".join(
-        f"{candidate}: {statuses[candidate].detail.rstrip('.')}" for candidate in candidates
-    )
-    raise NoCredentialStoreError(
-        "No usable credential store is available. "
-        f"{details}. Run `rvs auth storage setup` interactively, configure an existing "
-        "store, or use RVS_TOKEN for CI/headless runs."
-    )
-
-
-def _store_get(name: str, account: str, *, strict: bool = False) -> str | None:
-    if name == "keyring":
-        if strict:
-            try:
-                return stores.system_get(_SERVICE, account)
-            except stores.StoreError as exc:
-                raise RuntimeError(str(exc)) from exc
-        return _kr_get(account)
+@contextmanager
+def _store_states(store: str) -> Iterator[None]:
+    """Turn a locked or unreachable store into a session state."""
     try:
-        if name == "pass":
-            return stores.pass_get(account)
+        yield
+    except stores.StoreLockedError as exc:
+        raise _state_error(STORE_LOCKED, store, str(exc)) from exc
+    except stores.StoreUnreachableError as exc:
+        raise _state_error(STORE_UNREACHABLE, store, str(exc)) from exc
+
+
+def _store_get(name: str, account: str) -> str | None:
+    with _store_states(name):
+        if name == "keyring":
+            return _kr_get(account)
+        if name == "file":
+            return stores.file_get(account)
         if name == "vault":
             return stores.vault_get(account)
-        return stores.plaintext_get(account)
-    except stores.StoreError as exc:
-        if strict:
-            raise RuntimeError(str(exc)) from exc
-        return None
+        if name == "pass":
+            return stores.pass_get(account)
+    raise ValueError(f"Unknown credential store {name!r}")
 
 
 def _store_set(name: str, account: str, token: str) -> None:
-    if name == "keyring":
-        _kr_set(account, token)
-        return
-    try:
-        if name == "pass":
-            stores.pass_set(account, token)
+    with _store_states(name):
+        if name == "keyring":
+            _kr_set(account, token)
+        elif name == "file":
+            stores.file_set(account, token)
         elif name == "vault":
             stores.vault_set(account, token)
+        elif name == "pass":
+            stores.pass_set(account, token)
         else:
-            stores.plaintext_set(account, token)
-    except stores.StoreError as exc:
-        raise RuntimeError(f"Could not store credentials with {name}: {exc}") from exc
+            raise ValueError(f"Unknown credential store {name!r}")
 
 
 def _store_delete(name: str, account: str, *, strict: bool = False) -> None:
     try:
-        if name == "keyring":
-            _kr_delete(account)
-        elif name == "pass":
-            stores.pass_delete(account)
-        elif name == "vault":
-            stores.vault_delete(account)
-        else:
-            stores.plaintext_delete(account)
-    except (OSError, stores.StoreError) as exc:
+        with _store_states(name):
+            if name == "keyring":
+                _kr_delete(account)
+            elif name == "file":
+                stores.file_delete(account)
+            elif name == "vault":
+                stores.vault_delete(account)
+            elif name == "pass":
+                stores.pass_delete(account)
+            else:
+                raise ValueError(f"Unknown credential store {name!r}")
+    except OSError, stores.StoreError, StoreStateError:
         if strict:
-            raise RuntimeError(str(exc)) from exc
-        return
+            raise
 
 
-def preflight_credential_store(profile: str, requested: str | None = None) -> str:
-    """Verify candidate stores with a disposable round trip before device auth."""
-    preference = _credential_store_preference(profile, requested)
-    candidates = _store_candidates(preference)
-    failures: list[str] = []
-    available = False
-    for store in candidates:
-        if not _store_available(store):
-            continue
-        available = True
-        try:
-            _preflight_store(store)
-        except RuntimeError as exc:
-            failures.append(f"{store}: {exc}")
-            continue
-        return store
-    if not available:
-        selected_credential_store(profile, requested, required=True)
-    if preference == "auto":
-        raise NoCredentialStoreError(
-            "No automatically detected credential store passed its write/read/delete check. "
-            + "; ".join(failures)
-            + ". Run `rvs auth storage setup` interactively or use RVS_TOKEN for "
-            "CI/headless runs."
+# ── store selection ───────────────────────────────────────────────────────────
+
+
+def _env_store() -> str | None:
+    value = os.environ.get("RVS_CREDENTIAL_STORE")
+    if value is None or not value.strip() or value.strip().lower() == "auto":
+        return None
+    try:
+        return normalize_store(value, allow_pass=True)
+    except ValueError as exc:
+        raise StoreConflictError(f"RVS_CREDENTIAL_STORE is invalid: {exc}") from exc
+
+
+def _pinned(cfg: RvsConfig, profile: str) -> str | None:
+    p = cfg.profiles.get(profile)
+    if p is None or not p.credential_store or p.credential_store == "auto":
+        return None
+    try:
+        return normalize_store(p.credential_store, allow_pass=True)
+    except ValueError:
+        return None
+
+
+def _default_store(cfg: RvsConfig) -> str | None:
+    try:
+        value = normalize_store(cfg.credential_store or "auto", allow_auto=True, allow_pass=True)
+    except ValueError:
+        return None
+    return None if value == "auto" else value
+
+
+def pinned_store(profile: str) -> str | None:
+    """Return the store *profile* is pinned to, ignoring the environment."""
+    from .. import config as cfg_mod
+    from .migrations import ensure_migrated
+
+    ensure_migrated()
+    return _pinned(cfg_mod.load(), profile)
+
+
+def profile_store(profile: str) -> str | None:
+    """Return the one store *profile* reads and writes, without probing it.
+
+    A pinned profile always uses its store; ``RVS_CREDENTIAL_STORE`` may only
+    choose one for an unpinned profile, and naming another store for a pinned
+    profile is an error. An unpinned profile under ``auto`` has no session.
+    """
+    from .. import config as cfg_mod
+    from .migrations import ensure_migrated
+
+    ensure_migrated()
+    cfg = cfg_mod.load()
+    pinned = _pinned(cfg, profile)
+    env = _env_store()
+    if pinned is not None:
+        if env is not None and env != pinned:
+            raise StoreConflictError(
+                f"RVS_CREDENTIAL_STORE is '{env}', but profile '{profile}' keeps its session "
+                f"in '{pinned}'. Unset RVS_CREDENTIAL_STORE, move the session with "
+                f"`rvs auth storage set {env}`, or sign in again with "
+                f"`rvs auth login --credential-store {env}`."
+            )
+        return pinned
+    if env is not None:
+        return env
+    return _default_store(cfg)
+
+
+@dataclass(frozen=True)
+class LoginStore:
+    store: str
+    # The file was chosen automatically because no OS keyring exists.
+    automatic_file: bool = False
+
+
+def _check_keyring_for_login(*, automatic: bool) -> str | None:
+    """Return ``None`` when the keyring can take a login, else the refusal reason."""
+    probe = os_keyring.probe(for_auto=automatic)
+    if probe.presence == "available":
+        return None
+    if probe.presence == "locked":
+        if os_keyring.terminal_attached():
+            return None
+        return (
+            "Your keyring is locked. Unlock it (log in to your desktop session) or run "
+            "`rvs auth login` in a terminal."
         )
-    raise RuntimeError(
-        "No credential store passed its write/read/delete check. " + "; ".join(failures)
-    )
+    if probe.presence == "failed":
+        return f"The OS keyring check failed: {probe.detail.rstrip('.')}. Run `rvs auth storage doctor`."
+    return f"No OS keyring is available here: {probe.detail.rstrip('.')}."
+
+
+def check_selectable_store(store: str) -> None:
+    """Refuse an explicitly chosen store that cannot work on this machine."""
+    if store == "keyring":
+        reason = _check_keyring_for_login(automatic=False)
+        if reason is not None:
+            raise NoCredentialStoreError(reason)
+    elif store == "file":
+        if not file_store.supported():
+            raise NoCredentialStoreError(
+                "The credential file is not used on Windows; rvs uses Credential Manager."
+            )
+    elif store == "vault" and os.name == "nt":
+        raise NoCredentialStoreError(
+            "The rvs vault is unavailable on Windows; rvs uses Credential Manager."
+        )
+
+
+def choose_login_store(profile: str, requested: str | None = None) -> LoginStore:
+    """Choose the store a login writes to; the only place a store is chosen automatically.
+
+    Order: ``--credential-store``, ``RVS_CREDENTIAL_STORE``, the profile's pinned
+    store (except ``pass``), the global default, then automatic selection: the
+    OS keyring when one exists, otherwise the file. A locked keyring without a
+    terminal stops the login; it never falls back to the file.
+    """
+    from .. import config as cfg_mod
+    from .migrations import ensure_migrated
+
+    ensure_migrated()
+    cfg = cfg_mod.load()
+    explicit: str | None = None
+    if requested is not None and requested.strip().lower() != "auto":
+        try:
+            explicit = normalize_store(requested)
+        except ValueError as exc:
+            raise NoCredentialStoreError(str(exc)) from exc
+    if explicit is None:
+        env = _env_store()
+        if env == "pass":
+            raise NoCredentialStoreError(
+                "RVS_CREDENTIAL_STORE=pass is deprecated for new sessions; "
+                "choose keyring, file, or vault."
+            )
+        explicit = env
+    if explicit is None:
+        pinned = _pinned(cfg, profile)
+        explicit = pinned if pinned != "pass" else None
+    if explicit is None:
+        default = _default_store(cfg)
+        explicit = default if default != "pass" else None
+    if explicit is not None:
+        check_selectable_store(explicit)
+        return LoginStore(explicit)
+
+    probe = os_keyring.probe(for_auto=True)
+    if probe.presence == "available":
+        return LoginStore("keyring")
+    if probe.presence == "locked":
+        if os_keyring.terminal_attached():
+            return LoginStore("keyring")
+        raise NoCredentialStoreError(
+            "Your keyring is locked. Unlock it (log in to your desktop session) or run "
+            "`rvs auth login` in a terminal."
+        )
+    if probe.presence == "failed":
+        raise NoCredentialStoreError(
+            f"The OS keyring check failed: {probe.detail.rstrip('.')}. "
+            "Run `rvs auth storage doctor`, or choose a store with "
+            "`rvs auth login --credential-store file`."
+        )
+    if not file_store.supported():
+        raise NoCredentialStoreError(
+            f"No OS keyring is available: {probe.detail.rstrip('.')}. Use RVS_TOKEN for automation."
+        )
+    return LoginStore("file", automatic_file=True)
+
+
+def preflight_store(store: str) -> None:
+    """Prove *store* can write, read, and delete a disposable entry."""
+    try:
+        _preflight_store(store)
+    except StoreStateError as exc:
+        raise NoCredentialStoreError(f"{exc.detail}. {exc.fix}") from exc
+    except (OSError, RuntimeError) as exc:
+        raise NoCredentialStoreError(
+            f"The {store} store failed its write/read/delete check: {exc}"
+        ) from exc
 
 
 def _preflight_store(store: str) -> None:
     account = f"__probe__:{secrets.token_urlsafe(12)}"
     probe = secrets.token_urlsafe(24)
-    failure: RuntimeError | None = None
+    failure: Exception | None = None
     try:
         _store_set(store, account, probe)
-        if _store_get(store, account, strict=True) != probe:
+        if _store_get(store, account) != probe:
             raise RuntimeError("the credential store did not return the probe value")
-    except RuntimeError as exc:
+    except (OSError, RuntimeError, StoreStateError) as exc:
         failure = exc
     try:
         _store_delete(store, account, strict=True)
-    except RuntimeError as cleanup_error:
+    except (OSError, RuntimeError, StoreStateError) as cleanup_error:
         if failure is not None:
             raise RuntimeError(
                 f"{failure}; probe cleanup also failed: {cleanup_error}"
             ) from failure
         raise RuntimeError(f"probe cleanup failed: {cleanup_error}") from cleanup_error
     if failure is not None:
-        raise RuntimeError(str(failure)) from failure
+        raise failure
+
+
+_WRITABLE: dict[str, bool] = {}
+
+
+def _probe_store_writable(store: str) -> bool:
+    if store == "file" and not file_store.writable():
+        return False
+    try:
+        _preflight_store(store)
+    except StoreStateError as exc:
+        if exc.state == STORE_UNREACHABLE:
+            return False
+        raise
+    except OSError, RuntimeError:
+        return False
+    return True
+
+
+def _store_writable(store: str) -> bool:
+    """Return whether *store* can take a rotated token, checked once per process."""
+    if store not in _WRITABLE:
+        _WRITABLE[store] = _probe_store_writable(store)
+    return _WRITABLE[store]
+
+
+def reset_process_state() -> None:
+    """Forget per-process store checks (used between tests)."""
+    _WRITABLE.clear()
+
+
+# ── session state ─────────────────────────────────────────────────────────────
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def store_state(store: str) -> str:
+    """Return whether *store* is usable, without reading a secret or unlocking it."""
+    if store == "keyring":
+        probe = os_keyring.probe(for_auto=False)
+        if probe.presence == "available":
+            return READY
+        if probe.presence == "locked":
+            return STORE_LOCKED
+        return STORE_UNREACHABLE
+    if store == "file":
+        if not file_store.supported():
+            return STORE_UNREACHABLE
+        if not file_store.exists():
+            return SIGNED_OUT
+        return READY if file_store.writable() else STORE_READ_ONLY
+    if store == "vault":
+        if os.name == "nt":
+            return STORE_UNREACHABLE
+        if not stores.vault.exists():
+            return SIGNED_OUT
+        return READY if stores.vault.agent_running() else STORE_LOCKED
+    if store == "pass":
+        return READY if stores.pass_status().available else STORE_UNREACHABLE
+    return STORE_UNREACHABLE
+
+
+def session_state(profile: str) -> str:
+    """Return *profile*'s session state from metadata and store probes only."""
+    from .. import config as cfg_mod
+
+    if "RVS_TOKEN" in os.environ:
+        return TOKEN_ENV
+    p = cfg_mod.load().profiles.get(profile)
+    if p is None or not is_refreshable_credential_type(p.credential_type):
+        return SIGNED_OUT
+    refresh_expires_at = _parse_time(p.refresh_expires_at)
+    if refresh_expires_at is None or refresh_expires_at <= datetime.now(UTC):
+        return SIGNED_OUT
+    store = profile_store(profile)
+    if store is None:
+        return SIGNED_OUT
+    return store_state(store)
+
+
+def store_state_error(profile: str) -> StoreStateError | None:
+    """Return the error for *profile*'s store state, or ``None`` when it is usable."""
+    state = session_state(profile)
+    if state not in {STORE_LOCKED, STORE_UNREACHABLE, STORE_READ_ONLY}:
+        return None
+    store = profile_store(profile) or "unknown"
+    details = {
+        STORE_LOCKED: f"The {store} store is locked",
+        STORE_UNREACHABLE: f"The {store} store does not answer",
+        STORE_READ_ONLY: f"The {store} store cannot be written, so the session cannot refresh",
+    }
+    return _state_error(state, store, details[state])
+
+
+# ── refresh ───────────────────────────────────────────────────────────────────
 
 
 def _refresh_profile(profile: str) -> str:
@@ -326,39 +586,12 @@ def _refresh_profile(profile: str) -> str:
 
 @contextmanager
 def _profile_refresh_lock(profile: str) -> Iterator[None]:
-    """Serialize refresh-token rotation across processes for one profile."""
+    """Serialize refresh-token rotation (and store moves) across processes for one profile."""
     from .. import config as cfg_mod
 
-    cfg_mod.CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cfg_mod.CONFIG_DIR.chmod(0o700)
     digest = hashlib.sha256(profile.encode("utf-8")).hexdigest()[:24]
-    lock_path = cfg_mod.CONFIG_DIR / f".refresh-{digest}.lock"
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-    lock_file: IO[bytes] | None = None
-    try:
-        os.chmod(lock_path, 0o600)
-        lock_file = os.fdopen(descriptor, "rb", closefd=True)
-        descriptor = -1
-        if fcntl is not None:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        elif msvcrt is not None:
-            if lock_path.stat().st_size == 0:
-                lock_file.close()
-                with lock_path.open("wb") as seed:
-                    seed.write(b"\0")
-                lock_file = lock_path.open("rb")
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+    with locks.exclusive_lock(cfg_mod.CONFIG_DIR / f".refresh-{digest}.lock"):
         yield
-    finally:
-        if lock_file is not None:
-            if fcntl is not None:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-            elif msvcrt is not None:
-                lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-            lock_file.close()
-        elif descriptor >= 0:
-            os.close(descriptor)
 
 
 def _stored_profile_expired(profile: str) -> bool:
@@ -373,6 +606,14 @@ def _stored_profile_expired(profile: str) -> bool:
         return False
     now = datetime.now(expires_at.tzinfo or UTC)
     return expires_at <= now + timedelta(seconds=_REFRESH_SKEW_SECONDS)
+
+
+def _access_token_unexpired(profile: str) -> bool:
+    from .. import config as cfg_mod
+
+    p = cfg_mod.load().profiles.get(profile)
+    expires_at = _parse_time(p.expires_at if p else None)
+    return expires_at is not None and expires_at > datetime.now(UTC)
 
 
 def _stored_refresh_token_expired(profile: str) -> bool:
@@ -391,22 +632,34 @@ def _stored_refresh_token_expired(profile: str) -> bool:
 
 def get_refresh_token(profile: str) -> str | None:
     """Return the stored device refresh token for *profile*, if present."""
-    store = selected_credential_store(profile)
+    store = profile_store(profile)
     if store is None:
         return None
     return _store_get(store, _refresh_profile(profile))
 
 
-def has_active_expiring_session(profile: str) -> bool:
-    """Return whether *profile* appears to have a reusable expiring login."""
+def replaced_session_refresh_token(profile: str) -> str | None:
+    """Return the refresh token a new login replaces, read from the pinned store.
+
+    A login may choose another store than the pinned one, so this ignores
+    ``RVS_CREDENTIAL_STORE``. A store that cannot be read yields ``None``: the
+    old session is then left to expire on the server.
+    """
     from .. import config as cfg_mod
 
     p = cfg_mod.load().profiles.get(profile)
     if not p or not is_refreshable_credential_type(p.credential_type):
-        return False
+        return None
     if _stored_refresh_token_expired(profile):
-        return False
-    return get_refresh_token(profile) is not None
+        return None
+    store = pinned_store(profile)
+    if store is None:
+        return None
+    try:
+        return _store_get(store, _refresh_profile(profile))
+    except OSError, RuntimeError, StoreStateError:
+        logger.info("Cannot read the replaced session of profile %s", profile)
+        return None
 
 
 def revoke_stored_refresh_token(profile: str) -> bool | None:
@@ -424,7 +677,7 @@ def revoke_stored_refresh_token(profile: str) -> bool | None:
         if _stored_refresh_token_expired(profile):
             return None
         refresh_token = get_refresh_token(profile)
-    except OSError, RuntimeError, ValueError:
+    except OSError, RuntimeError, ValueError, StoreStateError:
         logger.info("Cannot read the stored refresh token for profile %s", profile)
         return False
     if not refresh_token:
@@ -477,18 +730,21 @@ def refresh_expiring_credential(
 ) -> str | None:
     """Refresh an expired expiring device credential for *profile*.
 
-    A retired refresh route raises :class:`~rvs.client.ApiRouteRetiredError`.
+    A store that cannot take the rotated token is never asked to: the current
+    access token is used while it is valid, then the command stops with
+    ``store_read_only``. A retired refresh route raises
+    :class:`~rvs.client.ApiRouteRetiredError`.
     """
     from .. import config as cfg_mod
     from ..client import check_route_lifecycle, retry_rate_limited
 
-    initial_store = selected_credential_store(profile)
+    initial_store = profile_store(profile)
     initial_refresh_token = (
         _store_get(initial_store, _refresh_profile(profile)) if initial_store else None
     )
 
     with _profile_refresh_lock(profile):
-        store = selected_credential_store(profile)
+        store = profile_store(profile)
         if store is None:
             return None
 
@@ -516,6 +772,15 @@ def refresh_expiring_credential(
         )
         if current_access_token is not None and (refresh_was_rotated or access_was_replaced):
             return current_access_token
+
+        if not _store_writable(store):
+            if current_access_token is not None and _access_token_unexpired(profile):
+                return current_access_token
+            raise _state_error(
+                STORE_READ_ONLY,
+                store,
+                f"The {store} store cannot be written, so the session cannot refresh",
+            )
 
         from .refresh_operation import pending_refresh_operation
 
@@ -586,13 +851,16 @@ def refresh_expiring_credential(
                 refresh_expires_at=refresh_expires_at.isoformat(),
             )
             pending_operation.unlink(missing_ok=True)
-        except OSError, RuntimeError, ValueError:
+        except (OSError, RuntimeError, ValueError, StoreStateError) as exc:
             # A rotated pair is useful only when both secrets and its metadata are
-            # durable. Revoke and remove a partial pair rather than leaving an
-            # access token whose refresh state is ambiguous.
+            # durable. The old refresh token is already rotated on the server, so
+            # revoke and remove a partial pair rather than leaving an access token
+            # whose refresh state is ambiguous.
             discard_device_refresh_token(issuer_api_url, new_refresh_token)
             delete_token_from_store(profile, store)
             cfg_mod.clear_profile_credential_metadata(profile)
+            if isinstance(exc, StoreStateError):
+                raise
             return None
         refreshed_api_url = issuer_api_url
 
@@ -623,16 +891,21 @@ def get_token(profile: str, *, refresh: bool = True) -> str | None:
             output.fatal(
                 "RVS_TOKEN must contain a current rvs_ust, rvs_uot, or rvs_oat automation credential. Clear it to use your stored login session."
             )
+    store = profile_store(profile)
+    if store is None:
+        return None
+    if store == "pass":
+        from .migrations import move_pass_session_if_due
+
+        store = move_pass_session_if_due(profile) or store
     expired = _stored_profile_expired(profile)
     if expired and refresh:
         return refresh_expiring_credential(profile)
-    store = selected_credential_store(profile)
-    if store is not None:
-        token = _store_get(store, profile)
-        if token:
-            return token
-        if refresh:
-            return refresh_expiring_credential(profile)
+    token = _store_get(store, profile)
+    if token:
+        return token
+    if refresh:
+        return refresh_expiring_credential(profile)
     return None
 
 
@@ -647,46 +920,115 @@ def token_source(profile: str) -> str | None:
         return "RVS_TOKEN"
     if _stored_profile_expired(profile):
         return None
-    store = selected_credential_store(profile)
+    store = profile_store(profile)
     if store is not None and _store_get(store, profile):
         return store
     return None
 
 
-def set_token(profile: str, token: str, credential_store: str | None = None) -> None:
-    """Persist *token* for *profile* in the selected secure store."""
-    store = selected_credential_store(profile, credential_store, required=True)
-    assert store is not None
-    _store_set(store, profile, token)
+def set_token(profile: str, token: str, credential_store: str) -> None:
+    """Persist the access token for *profile* in *credential_store*."""
+    _store_set(normalize_store(credential_store, allow_pass=True), profile, token)
 
 
-def set_refresh_token(profile: str, token: str, credential_store: str | None = None) -> None:
-    """Persist the device refresh token for *profile*."""
-    store = selected_credential_store(profile, credential_store, required=True)
-    assert store is not None
-    _store_set(store, _refresh_profile(profile), token)
+def set_refresh_token(profile: str, token: str, credential_store: str) -> None:
+    """Persist the device refresh token for *profile* in *credential_store*."""
+    _store_set(normalize_store(credential_store, allow_pass=True), _refresh_profile(profile), token)
 
 
 def delete_token_from_store(profile: str, credential_store: str) -> None:
-    """Remove both device credentials from one explicitly selected store."""
-    if credential_store not in _CREDENTIAL_STORES - {"auto"}:
-        raise ValueError("Credential store is invalid")
-    _store_delete(credential_store, profile)
-    _store_delete(credential_store, _refresh_profile(profile))
+    """Remove both device credentials from one explicitly selected store (best effort)."""
+    store = normalize_store(credential_store, allow_pass=True)
+    _store_delete(store, profile)
+    _store_delete(store, _refresh_profile(profile))
 
 
 def delete_token_from_all_stores(profile: str) -> None:
-    """Remove a profile's credentials without consulting local config."""
-    for credential_store in sorted(_CREDENTIAL_STORES - {"auto"}):
+    """Remove a profile's credentials from every store without consulting local config."""
+    for credential_store in PINNABLE_STORES:
+        if credential_store == "pass" and not stores.pass_status().available:
+            continue
         delete_token_from_store(profile, credential_store)
 
 
 def delete_token(profile: str) -> None:
-    """Remove stored credentials for *profile*."""
-    preference = _credential_store_preference(profile)
-    candidates = _store_candidates(preference)
-    for store in candidates:
-        delete_token_from_store(profile, store)
+    """Remove stored credentials for *profile* from its store and clear its metadata."""
     from .. import config as cfg_mod
 
+    try:
+        store = pinned_store(profile) or profile_store(profile)
+    except StoreConflictError:
+        store = pinned_store(profile)
+    if store is not None:
+        delete_token_from_store(profile, store)
+    if store != "file":
+        # The file holds nothing for a profile in another store; this removes
+        # what an interrupted move or an older release may have left there.
+        _store_delete("file", profile)
+        _store_delete("file", _refresh_profile(profile))
     cfg_mod.clear_profile_credential_metadata(profile)
+
+
+# ── switching stores ──────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class MoveResult:
+    source: str | None
+    target: str
+    moved: bool
+    # The old copy could not be removed; it holds a session that still works.
+    leftover_error: str | None = None
+
+
+def move_session(profile: str, target: str) -> MoveResult:
+    """Move *profile*'s session to *target* without signing in again.
+
+    The profile's refresh lock is held throughout, so no refresh rotates the
+    token mid-move. The new copy is written and read back before the profile
+    points to it, and the old copy is deleted last: an interruption leaves one
+    valid copy that the profile's saved store name points to.
+    """
+    from .. import config as cfg_mod
+
+    target = normalize_store(target)
+    with _profile_refresh_lock(profile):
+        cfg = cfg_mod.load()
+        if profile not in cfg.profiles:
+            raise NoCredentialStoreError(
+                f"Profile '{profile}' is not configured. Run "
+                f"`rvs auth login --profile {profile} --credential-store {target}`, or set "
+                f"the store for future logins with `rvs auth storage set {target} --default`."
+            )
+        source = profile_store(profile)
+        if source == target:
+            cfg_mod.set_profile_metadata(profile, credential_store=target)
+            return MoveResult(source, target, moved=False)
+        secrets_to_move: dict[str, str] = {}
+        if source is not None:
+            for account in (profile, _refresh_profile(profile)):
+                value = _store_get(source, account)
+                if value is not None:
+                    secrets_to_move[account] = value
+        try:
+            for account, value in secrets_to_move.items():
+                _store_set(target, account, value)
+            for account, value in secrets_to_move.items():
+                if _store_get(target, account) != value:
+                    raise RuntimeError(f"the {target} store did not return the moved credential")
+        except OSError, RuntimeError, StoreStateError:
+            for account in secrets_to_move:
+                _store_delete(target, account)
+            raise
+        cfg_mod.set_profile_metadata(profile, credential_store=target)
+        _WRITABLE.pop(target, None)
+        leftover_error: str | None = None
+        if source is not None:
+            for account in secrets_to_move:
+                try:
+                    _store_delete(source, account, strict=True)
+                except (OSError, RuntimeError, StoreStateError) as exc:
+                    leftover_error = str(exc)
+        return MoveResult(
+            source, target, moved=bool(secrets_to_move), leftover_error=leftover_error
+        )

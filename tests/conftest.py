@@ -3,6 +3,7 @@
 import pytest
 from rvs import output
 from rvs.account import commands as account_cmd
+from rvs.auth import credentials, migrations, os_keyring
 
 
 @pytest.fixture(autouse=True)
@@ -22,3 +23,44 @@ def _wide_console(monkeypatch):
     """
     for console in (output.console, output.err_console):
         monkeypatch.setattr(console, "width", 200)
+
+
+_REAL_KEYRING_PROBE = os_keyring.probe
+_REAL_KEYRING_BACKEND_AVAILABLE = os_keyring.backend_available
+_REAL_STORE_WRITABLE = credentials._store_writable
+
+
+@pytest.fixture(autouse=True)
+def _isolated_credential_stores(monkeypatch):
+    """Keep tests away from the host's keyring and per-process store state.
+
+    By default no OS keyring exists and every store can be written; tests that
+    exercise those checks use the ``real_keyring_probe`` and
+    ``real_store_writable`` fixtures.
+    """
+    migrations.reset()
+    credentials.reset_process_state()
+    os_keyring.reset()
+    monkeypatch.delenv("RVS_CREDENTIAL_STORE", raising=False)
+    monkeypatch.setattr(
+        os_keyring,
+        "probe",
+        lambda *, for_auto: os_keyring.Probe("absent", "none", "No OS keyring in tests."),
+    )
+    monkeypatch.setattr(os_keyring, "backend_available", lambda: False)
+    monkeypatch.setattr(credentials, "_store_writable", lambda store: True)
+    yield
+    migrations.reset()
+    credentials.reset_process_state()
+    os_keyring.reset()
+
+
+@pytest.fixture
+def real_keyring_probe(monkeypatch):
+    monkeypatch.setattr(os_keyring, "probe", _REAL_KEYRING_PROBE)
+    monkeypatch.setattr(os_keyring, "backend_available", _REAL_KEYRING_BACKEND_AVAILABLE)
+
+
+@pytest.fixture
+def real_store_writable(monkeypatch):
+    monkeypatch.setattr(credentials, "_store_writable", _REAL_STORE_WRITABLE)

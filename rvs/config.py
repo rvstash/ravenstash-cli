@@ -12,6 +12,9 @@ Config file shape
 
     schema_version = 2
     default_profile = "default"
+    # Default store for new logins: auto, keyring, file, or vault.
+    credential_store = "auto"
+    credential_storage_version = 2
 
     [profiles.default]
     api_url = "https://api.ravenstash.com"
@@ -306,10 +309,16 @@ class SessionContext:
     account_ref: str | None = None
 
 
+# Version of local credential storage that ``rvs.auth.migrations`` brings a
+# configuration to. A file without the key predates it.
+CREDENTIAL_STORAGE_VERSION = 2
+
+
 @dataclass
 class RvsConfig:
     default_profile: str = "default"
     credential_store: str = "auto"
+    credential_storage_version: int = CREDENTIAL_STORAGE_VERSION
     profiles: dict[str, ProfileConfig] = field(default_factory=dict)
 
     def active_profile(self, profile_name: str | None = None) -> ProfileConfig:
@@ -1043,9 +1052,15 @@ def _optional_service_url(value: object, *, label: str) -> str | None:
 def _load_validated() -> RvsConfig:
     raw = _load_current_raw()
     _validate_raw_config(raw)
+    storage_version = raw.get(
+        "credential_storage_version", 1 if raw else CREDENTIAL_STORAGE_VERSION
+    )
+    if isinstance(storage_version, bool) or not isinstance(storage_version, int):
+        raise ValueError("credential_storage_version must be an integer")
     cfg = RvsConfig(
         default_profile=raw.get("default_profile", "default"),
         credential_store=raw.get("credential_store", "auto"),
+        credential_storage_version=storage_version,
     )
 
     for name, vals in raw.get("profiles", {}).items():
@@ -1099,6 +1114,10 @@ def save(cfg: RvsConfig) -> None:
         "default_profile": cfg.default_profile,
         "credential_store": cfg.credential_store,
     }
+    # A configuration that predates credential-storage versions stays without
+    # the key until rvs.auth.migrations upgrades it.
+    if cfg.credential_storage_version != 1:
+        raw["credential_storage_version"] = cfg.credential_storage_version
 
     if cfg.profiles:
         raw["profiles"] = {
@@ -1195,9 +1214,9 @@ def set_profile_metadata(
 
 
 def set_credential_store(store: str) -> None:
-    """Set the preferred credential store for future device logins."""
-    if store not in {"auto", "keyring", "pass", "vault", "plaintext"}:
-        raise ValueError("Credential store must be auto, keyring, pass, vault, or plaintext")
+    """Set the default credential store for future logins of new profiles."""
+    if store not in {"auto", "keyring", "file", "vault"}:
+        raise ValueError("Credential store must be auto, keyring, file, or vault")
     cfg = load()
     cfg.credential_store = store
     save(cfg)

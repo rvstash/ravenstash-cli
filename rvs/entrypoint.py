@@ -28,12 +28,27 @@ def main() -> None:
         print(f"{PRODUCT_NAME} {release}")
         return
 
+    from .auth import STORE_STATE_EXIT_CODE, StoreConflictError, StoreStateError
+    from .auth.stores import StoreError
     from .cli import app
     from .client import ApiRouteRetiredError
     from .config import ConfigError
 
     try:
         app()
+    except StoreStateError as exc:
+        from . import output
+
+        # A locked, unreachable, or read-only store is never replaced by another.
+        output.fatal(
+            str(exc),
+            exit_code=STORE_STATE_EXIT_CODE,
+            fields={"session_state": exc.state, "credential_store": exc.store},
+        )
+    except (StoreConflictError, StoreError) as exc:
+        from . import output
+
+        output.fatal(str(exc))
     except ConfigError as exc:
         from . import output
 

@@ -6,12 +6,31 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Added
+
+- `rvs auth status` and its `--json` output show the profile's session state: `ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, or `token_env`. A command stopped by its credential store prints the state and the fix and exits with status 69; with `--json`, the error includes `session_state` and `credential_store`.
+- `rvs auth storage set keyring|file|vault` moves the current profile's session (or the one named with `--profile`) to another store without signing in again.
+
 ### Changed
 
+- **`rvs auth storage set STORE` now moves the current profile's session.** It used to set the store for future logins, which is now `rvs auth storage set STORE --default`. Update scripts that relied on the old meaning.
+- `rvs auth login` keeps the session in the OS keyring whenever one exists, and otherwise in an obfuscated file only your user can read (`~/.rvs/credentials.json`, with its key in `~/.rvs/credentials.key`), with no prompt. It no longer offers to set up the rvs vault or asks you to type `STORE PLAINTEXT`. The vault stays available with `--credential-store vault` or `rvs auth storage set vault`.
+- A locked or unreachable credential store is never replaced by another store, during a refresh or any other command. A locked Linux keyring stops a login without a terminal instead of falling back to the file.
+- `RVS_CREDENTIAL_STORE` chooses a store only for a profile that has none yet; naming another store for a profile that has one is an error. `plaintext` is accepted as another name for `file`.
+- Secret Service calls on Linux are limited to 3 seconds, and no command prompts without a terminal.
+- `rvs auth storage doctor` shows the profile's store and session state, the store a new login would choose, and each store's trade-off.
+- `rvs auth login --duration` help and `rvs auth status` describe the session as ending after that long without use.
+- The first command of this release upgrades local credential storage. Each profile keeps its store, including the vault; profiles that followed the global default are pinned to the store their session is in first. A global default of `vault` or `pass` becomes `auto`, and `plaintext` becomes `file`, with a one-line notice; this only affects future logins of new profiles. `credentials.plaintext.json` is converted to the credential file and removed after a verified read; on Windows, its sessions move to Credential Manager. Vault and pass profiles get a one-time notice. Earlier releases cannot use a session in the credential file and stop with their unknown-store error without changing it; after going back to one, sign in again with `rvs auth login --credential-store keyring` (or `vault`).
 - Updated the bundled httpx2 to 2.17.0 and cryptography to 51.0.0. No command, option, or output changes.
+
+### Deprecated
+
+- The `pass` store: existing sessions keep working, and `rvs auth status` and `rvs auth storage doctor` recommend moving them with `rvs auth storage set`. A later release moves them automatically.
+- `rvs auth storage setup` and `--allow-insecure-storage`, which are no longer needed; both still work in this release.
 
 ### Fixed
 
+- Two profiles refreshing at the same time can no longer lose a rotated sign-in in the credential file, which used to make the server end that session.
 - The native bundles include the license files of the bundled packaging and typing_extensions libraries, like those of every other bundled library.
 
 ## [0.17.0] - 2026-11-25

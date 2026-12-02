@@ -1,0 +1,240 @@
+"""Bounded access to the OS keyring.
+
+On Linux the keyring is the Secret Service on the D-Bus session bus. Every call
+there has a 3-second limit, and the first call that runs out disables the
+keyring for the rest of the process. A locked collection is unlocked only when
+a terminal is attached, because unlocking shows a desktop dialog; without one
+the call fails with :class:`~rvs.auth.stores.StoreLockedError`.
+
+macOS Keychain and Windows Credential Manager calls are not bounded: macOS may
+show an "allow access" dialog that must not be cut off.
+"""
+
+import os
+import sys
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+CALL_TIMEOUT_SECONDS = 3.0
+# Unlocking in a terminal waits for the user to answer the desktop dialog.
+UNLOCK_TIMEOUT_SECONDS = 120.0
+_SECRET_SERVICE_BACKENDS = {"keyring.backends.SecretService", "keyring.backends.libsecret"}
+
+Presence = Literal["available", "locked", "absent", "failed"]
+
+
+class KeyringUnreachableError(RuntimeError):
+    """The keyring did not answer, or answered with an error."""
+
+
+class KeyringLockedError(RuntimeError):
+    """The keyring is locked and no terminal is attached to unlock it."""
+
+
+@dataclass(frozen=True)
+class Probe:
+    presence: Presence
+    backend: str
+    detail: str
+
+
+_disabled_reason: str | None = None
+_unlocked_checked = False
+
+
+def reset() -> None:
+    """Forget per-process keyring state (used between tests)."""
+    global _disabled_reason, _unlocked_checked
+    _disabled_reason = None
+    _unlocked_checked = False
+
+
+def is_linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
+def is_wsl() -> bool:
+    if not is_linux():
+        return False
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+    try:
+        release = Path("/proc/sys/kernel/osrelease").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "microsoft" in release.lower()
+
+
+def terminal_attached() -> bool:
+    return bool(getattr(sys.stdin, "isatty", lambda: False)())
+
+
+def _session_bus_configured() -> bool:
+    if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return True
+    getuid = getattr(os, "getuid", None)
+    return getuid is not None and Path(f"/run/user/{getuid()}/bus").exists()
+
+
+def bounded[T](call: Callable[[], T], *, what: str, timeout: float | None = None) -> T:
+    """Run *call*, limited to *timeout* seconds (default 3) on Linux."""
+    global _disabled_reason
+    if not is_linux():
+        return call()
+    if timeout is None:
+        timeout = CALL_TIMEOUT_SECONDS
+    if _disabled_reason is not None:
+        raise KeyringUnreachableError(_disabled_reason)
+    outcome: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = call()
+        except BaseException as exc:  # Reported to the caller's thread.
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, name="rvs-keyring", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        _disabled_reason = (
+            f"The Secret Service did not answer {what} within {timeout:g} seconds; "
+            "rvs stops using the keyring for the rest of this command."
+        )
+        raise KeyringUnreachableError(_disabled_reason)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
+def _backend() -> Any:
+    import keyring
+
+    return keyring.get_keyring()
+
+
+def _backend_name(backend: Any) -> str:
+    return f"{type(backend).__module__}.{type(backend).__name__}"
+
+
+def _uses_secret_service(backend: Any) -> bool:
+    backends = getattr(backend, "backends", None)
+    members = list(backends) if backends is not None else [backend]
+    return any(type(member).__module__ in _SECRET_SERVICE_BACKENDS for member in members)
+
+
+def _secret_service_locked() -> bool:
+    """Read the default collection's ``Locked`` property without unlocking it."""
+    import secretstorage  # pyright: ignore[reportMissingImports]
+    from secretstorage.exceptions import (  # pyright: ignore[reportMissingImports]
+        ItemNotFoundException,
+    )
+
+    connection = secretstorage.dbus_init()
+    try:
+        try:
+            collection = secretstorage.get_default_collection(connection)
+        except ItemNotFoundException:
+            # Creating the default collection shows a desktop dialog too.
+            return True
+        return bool(collection.is_locked())
+    finally:
+        connection.close()
+
+
+def backend_available() -> bool:
+    """Return whether a recommended keyring backend is installed (no unlock check)."""
+    try:
+        return bounded(lambda: _backend().priority >= 1, what="the backend check")
+    except Exception:
+        return False
+
+
+def probe(*, for_auto: bool) -> Probe:
+    """Describe the keyring without reading a secret or unlocking anything.
+
+    ``for_auto`` applies the automatic-selection rules: WSL never probes the
+    Secret Service. An explicitly chosen or already pinned keyring is probed
+    on WSL too.
+    """
+    if is_linux() and for_auto and is_wsl():
+        return Probe("absent", "none", "WSL: rvs does not use the Secret Service automatically.")
+    if is_linux() and not _session_bus_configured():
+        return Probe("absent", "none", "No D-Bus session bus is available.")
+    try:
+        backend = bounded(_backend, what="the backend check")
+        priority = bounded(lambda: backend.priority, what="the backend check")
+    except KeyringUnreachableError as exc:
+        return Probe("failed", "unknown", str(exc))
+    except Exception as exc:
+        return Probe("failed", "unknown", str(exc) or type(exc).__name__)
+    name = _backend_name(backend)
+    if priority < 1:
+        return Probe("absent", name, "No OS keyring backend is available.")
+    if is_linux() and _uses_secret_service(backend):
+        try:
+            locked = bounded(_secret_service_locked, what="the lock check")
+        except KeyringUnreachableError as exc:
+            return Probe("failed", name, str(exc))
+        except Exception as exc:
+            return Probe("failed", name, str(exc) or type(exc).__name__)
+        if locked:
+            return Probe("locked", name, "The Secret Service keyring is locked.")
+    return Probe("available", name, "The OS keyring is available.")
+
+
+def _ensure_unlocked(what: str) -> float:
+    """Refuse a locked Secret Service without a terminal; return the call timeout."""
+    global _unlocked_checked
+    if not is_linux() or _unlocked_checked:
+        return CALL_TIMEOUT_SECONDS
+    backend = bounded(_backend, what=what)
+    if not _uses_secret_service(backend):
+        _unlocked_checked = True
+        return CALL_TIMEOUT_SECONDS
+    if bounded(_secret_service_locked, what="the lock check"):
+        if not terminal_attached():
+            raise KeyringLockedError(
+                "Your keyring is locked. Unlock it (log in to your desktop session) "
+                "or run the command in a terminal."
+            )
+        from .. import output
+
+        output.note("Your keyring is locked; unlock it in the desktop dialog to continue.")
+        return UNLOCK_TIMEOUT_SECONDS
+    _unlocked_checked = True
+    return CALL_TIMEOUT_SECONDS
+
+
+def get_password(service: str, account: str) -> str | None:
+    import keyring
+
+    timeout = _ensure_unlocked("a read")
+    return bounded(lambda: keyring.get_password(service, account), what="a read", timeout=timeout)
+
+
+def set_password(service: str, account: str, secret: str) -> None:
+    import keyring
+
+    timeout = _ensure_unlocked("a write")
+    bounded(lambda: keyring.set_password(service, account, secret), what="a write", timeout=timeout)
+
+
+def delete_password(service: str, account: str) -> None:
+    import keyring
+
+    timeout = _ensure_unlocked("a delete")
+
+    def delete() -> None:
+        if keyring.get_password(service, account) is None:
+            return
+        keyring.delete_password(service, account)
+
+    bounded(delete, what="a delete", timeout=timeout)

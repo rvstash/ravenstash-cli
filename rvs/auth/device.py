@@ -109,17 +109,13 @@ def _store_expiring_credential(
     account_ref: str | None,
     expires_in: int,
     refresh_expires_in: int,
-    credential_store: str | None = None,
+    credential_store: str,
 ) -> None:
     expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
     refresh_expires_at = datetime.now(UTC) + timedelta(seconds=refresh_expires_in)
     try:
-        if credential_store is None:
-            auth_mod.set_token(profile, token)
-            auth_mod.set_refresh_token(profile, refresh_token)
-        else:
-            auth_mod.set_token(profile, token, credential_store)
-            auth_mod.set_refresh_token(profile, refresh_token, credential_store)
+        auth_mod.set_token(profile, token, credential_store)
+        auth_mod.set_refresh_token(profile, refresh_token, credential_store)
         cfg_mod.set_profile_metadata(
             profile,
             api_url=api_url,
@@ -130,9 +126,8 @@ def _store_expiring_credential(
             expires_at=expires_at.isoformat(),
             refresh_expires_at=refresh_expires_at.isoformat(),
         )
-    except (OSError, RuntimeError, ValueError) as exc:
-        if credential_store is not None:
-            auth_mod.delete_token_from_store(profile, credential_store)
+    except (OSError, RuntimeError, ValueError, auth_mod.StoreStateError) as exc:
+        auth_mod.delete_token_from_store(profile, credential_store)
         raise RuntimeError(str(exc)) from exc
 
 
@@ -199,7 +194,7 @@ def perform_device_login(
     api_url: str | None,
     no_browser: bool,
     duration: str | None = None,
-    credential_store: str | None = None,
+    credential_store: str,
 ) -> None:
     resolved_api_url = _resolve_api_url(profile, api_url)
     if api_url is None and (ignored := cfg_mod.ignored_endpoint_overrides(profile)):
@@ -209,11 +204,12 @@ def perform_device_login(
             f"saved and uses {resolved_api_url}. Log in with a new profile name, or delete "
             "this profile first, to use another Ravenstash API."
         )
-    previous_refresh_token: str | None = None
-    # A replaced session is revoked where it was issued.
+    # A replaced session is revoked where it was issued, and its copy is removed
+    # from its store when the new login uses another one.
     previous_refresh_api_url = cfg_mod.stored_credential_api_url(profile) or resolved_api_url
-    if auth_mod.has_active_expiring_session(profile):
-        previous_refresh_token = auth_mod.get_refresh_token(profile)
+    previous_store = auth_mod.pinned_store(profile)
+    previous_refresh_token = auth_mod.replaced_session_refresh_token(profile)
+    if previous_refresh_token:
         output.info(f"Profile '{profile}' is already authenticated; replacing it.")
 
     requested_duration_seconds: int | None = None
@@ -284,6 +280,8 @@ def perform_device_login(
                             payload["refresh_token"],
                         )
                         output.fatal(f"Login approved, but credentials could not be stored: {exc}")
+                    if previous_store is not None and previous_store != credential_store:
+                        auth_mod.delete_token_from_store(profile, previous_store)
                     try:
                         if previous_refresh_token:
                             auth_mod.revoke_device_refresh_token(
