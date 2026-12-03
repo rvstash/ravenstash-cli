@@ -189,6 +189,8 @@ Each wrapper uses the target selected for its format: pypi for `pip`, `uv`, `twi
 
 These are native-tool passthroughs rather than a second package-management API. For example, use `rvs pip install PACKAGE`, `rvs twine upload dist/*`, `rvs npm publish`, or `rvs mvn deploy`. Publishing commands ask for confirmation unless `--rvs-yes` is supplied.
 
+A `--` separator reaches the tool where you put it, and `rvs` reads its own `--rvs-*` options only before it. Everything after it is passed unchanged: `rvs npm exec -- eslint --fix` runs `npm exec --registry ADDRESS -- eslint --fix`, so `--fix` goes to eslint, not npm.
+
 `rvs pip` runs the first `pip` on `PATH`. To install into a particular environment, name its interpreter with `--rvs-python`: `rvs pip --rvs-python .venv/bin/python install requests` runs `.venv/bin/python -m pip install requests`. The value is a path, relative to the current directory, or a command such as `python3` that `rvs` looks up on `PATH` as a shell would. It only chooses which pip runs; the target, credential, and source warnings are the same as without it, and the warnings read the `pip.conf` of that interpreter's environment instead of the active virtual environment's.
 
 `rvs python` runs only `python -m build` (pypa/build). Its arguments are passed unchanged; the build requirements that pip, or uv with `--installer uv`, installs come from the selected repository with read-only access. `rvs` uses the active virtual environment's Python when one is set. `--no-isolation` installs nothing, so it runs without a selected repository. Other Python commands are refused because `rvs` does not pass access to arbitrary Python code.
