@@ -264,10 +264,8 @@ def _ensure_unlocked(what: str) -> None:
         return
     if bounded(_secret_service_locked, what="the lock check"):
         if not can_prompt_unlock():
-            raise KeyringLockedError(
-                "Your keyring is locked. Unlock it (log in to your desktop session) "
-                "or run the command in a terminal on your desktop."
-            )
+            # The state error that reports this adds how to unlock it.
+            raise KeyringLockedError("Your keyring is locked.")
         from .. import output
 
         output.note("Your keyring is locked; unlock it in the desktop dialog to continue.")

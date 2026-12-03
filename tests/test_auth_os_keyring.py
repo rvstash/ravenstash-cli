@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from rvs.auth import os_keyring, stores
+from rvs.auth import credentials, os_keyring, stores
 
 
 class _SecretServiceBackend:
@@ -147,10 +147,13 @@ def test_locked_collection_without_terminal_is_never_unlocked(monkeypatch, linux
     monkeypatch.setattr(os_keyring, "_secret_service_locked", lambda: True)
     monkeypatch.setattr(os_keyring, "terminal_attached", lambda: False)
 
-    with pytest.raises(stores.StoreLockedError, match="keyring is locked"):
+    with pytest.raises(stores.StoreLockedError, match="keyring is locked") as raised:
         stores.system_get("rvs", "default")
 
     assert calls == []
+    # The state error adds how to unlock it, once.
+    message = str(credentials._state_error(credentials.STORE_LOCKED, "keyring", str(raised.value)))
+    assert message.lower().count("unlock") == 1
 
 
 class _DBusError(Exception):
