@@ -14,6 +14,7 @@ from .common import (
     nearest_named_files,
     positionals,
     remove_value_options,
+    separator_index,
     write_netrc,
 )
 
@@ -61,7 +62,7 @@ def _pip_config_files(env: Mapping[str, str], interpreter: str | None = None) ->
     # interpreter's environment, or else the active virtual environment.
     site = _interpreter_prefix(interpreter) if interpreter else env.get("VIRTUAL_ENV")
     if site:
-        candidates.append(Path(site) / "pip.conf")
+        candidates.append(Path(site) / ("pip.ini" if os.name == "nt" else "pip.conf"))
     candidates.extend(
         [
             Path.cwd() / "pip.conf",
@@ -91,6 +92,15 @@ _UV_GLOBAL_VALUE_OPTIONS = frozenset(
 )
 
 
+# uv's top-level commands. A first positional that is none of them means a
+# global option this release does not know took a value.
+_UV_COMMANDS = frozenset(
+    {"add", "auth", "build", "cache", "export", "format", "generate-shell-completion", "help"}
+    | {"init", "lock", "pip", "publish", "python", "remove", "run", "self", "sync", "tool"}
+    | {"tree", "venv", "version", "workspace"}
+)
+
+
 def uv_command(argv: list[str]) -> list[str]:
     """Return uv's subcommand words: `["run", ...]`, `["tool", "run", ...]`.
 
@@ -98,8 +108,7 @@ def uv_command(argv: list[str]) -> list[str]:
     and its subcommand, so the first positionals are the command path. Nothing
     after `--` is uv's.
     """
-    end = argv.index("--") if "--" in argv else len(argv)
-    return positionals(argv[:end], _UV_GLOBAL_VALUE_OPTIONS)
+    return positionals(argv[: separator_index(argv, 0)], _UV_GLOBAL_VALUE_OPTIONS)
 
 
 def _uv_config_files(env: Mapping[str, str]) -> list[Path]:
@@ -168,7 +177,12 @@ class Uv(NativeAdapter):
 
     def is_publishing(self, argv: list[str]) -> bool:
         # The subcommand only: `uv run -- twine publish` and `uv add publish` read.
-        return uv_command(argv)[:1] == ["publish"]
+        command = uv_command(argv)
+        if command[:1] and command[0] not in _UV_COMMANDS:
+            # An unknown global option took a value: treat any `publish` as one,
+            # so the upload never goes to uv's default index.
+            return "publish" in command
+        return command[:1] == ["publish"]
 
     def runs_code(self, argv: list[str]) -> bool:
         # `uv tool uvx` is the hidden spelling of `uv tool run` that `uvx` uses.

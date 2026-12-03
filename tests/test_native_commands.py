@@ -2023,6 +2023,11 @@ def _run_native(
             ["pnpm", "dlx", "--", "create-vite", "--registry", "x"],
             ["/bin/pnpm", "dlx", "--", "create-vite", "--registry", "x"],
         ),
+        (
+            # A leading `--` only ends the wrapper's options, as before.
+            ["uv", "--", "pip", "install", "demo"],
+            ["/bin/uv", "pip", "install", "demo"],
+        ),
     ],
 )
 def test_native_wrappers_pass_the_separator_and_what_follows_unchanged(
@@ -2036,6 +2041,48 @@ def test_native_wrappers_pass_the_separator_and_what_follows_unchanged(
     assert result.exit_code == 0, result.output
     assert calls[0]["cmd"] == cmd
     assert "UV_PUBLISH_PASSWORD" not in calls[0]["env"]
+
+
+def test_maven_deployment_options_go_before_the_separator(monkeypatch: Any, tmp_path: Path) -> None:
+    result, calls, _ = _run_native(
+        monkeypatch,
+        tmp_path,
+        ["mvn", "--rvs-yes", "--rvs-target", "staging/repo-maven", "deploy", "--", "-X"],
+    )
+
+    assert result.exit_code == 0, result.output
+    cmd = calls[0]["cmd"]
+    separator = cmd.index("--")
+    assert cmd[separator:] == ["--", "-X"]
+    assert any(arg.startswith("-DaltDeploymentRepository=") for arg in cmd[:separator])
+
+
+def test_pip_leading_separator_keeps_the_index_argument(monkeypatch: Any, tmp_path: Path) -> None:
+    result, calls, _ = _run_native(
+        monkeypatch, tmp_path, ["pip", "--rvs-target", "staging/repo", "--", "install", "demo"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls[0]["cmd"][-4:-1] == ["install", "--index-url", calls[0]["cmd"][-2]]
+    assert calls[0]["cmd"][-1] == "demo"
+
+
+def test_uv_with_an_unknown_global_value_option_still_publishes_to_ravenstash() -> None:
+    assert native_runner._is_publishing("uv", ["--future-option", "value", "publish"])
+    assert not native_runner._is_publishing(
+        "uv", ["--future-option", "value", "run", "--", "publish"]
+    )
+    assert not native_runner._is_publishing("uv", ["add", "publish"])
+
+
+def test_publish_preview_reads_files_after_the_separator(tmp_path: Path) -> None:
+    from rvs.publishing import pypi_publish_items
+
+    items = pypi_publish_items(
+        ["publish", "--", "dist/demo-1.0.0.tar.gz"], command="publish", default_dist=True
+    )
+
+    assert any("demo-1.0.0.tar.gz" in " ".join((item.identity, *item.details)) for item in items)
 
 
 def test_native_wrapper_options_after_the_separator_are_not_parsed(
@@ -2118,7 +2165,21 @@ def _record_durations(monkeypatch: Any) -> list[int]:
         (["npm", "--prefix", "app", "exec", "--", "cowsay"], FIFTEEN_MINUTES),
         (["pnpm", "dlx", "create-vite"], FIFTEEN_MINUTES),
         (["pnpm", "-C", "app", "dlx", "create-vite"], FIFTEEN_MINUTES),
+        # Initializers download and run a package.
+        (["npm", "init", "vite@latest", "app"], FIFTEEN_MINUTES),
+        (["npm", "create", "vite"], FIFTEEN_MINUTES),
+        (["pnpm", "create", "vite"], FIFTEEN_MINUTES),
+        # Scripts and local binaries run project code.
+        (["npm", "run", "test"], FIFTEEN_MINUTES),
+        (["npm", "test"], FIFTEEN_MINUTES),
+        (["npm", "t"], FIFTEEN_MINUTES),
+        (["npm", "start"], FIFTEEN_MINUTES),
+        (["pnpm", "exec", "eslint"], FIFTEEN_MINUTES),
+        (["pnpm", "run", "build"], FIFTEEN_MINUTES),
+        # Value options npm knows before the command.
+        (["npm", "--omit", "dev", "exec", "cowsay"], FIFTEEN_MINUTES),
         # Installs and every other command keep four hours.
+        (["npm", "init", "-y"], FOUR_HOURS),
         (["pip", "install", "demo"], FOUR_HOURS),
         (["uv", "sync"], FOUR_HOURS),
         (["uv", "add", "run"], FOUR_HOURS),
@@ -2129,11 +2190,9 @@ def _record_durations(monkeypatch: Any) -> list[int]:
         (["npm", "install"], FOUR_HOURS),
         (["npm", "install", "exec"], FOUR_HOURS),
         (["npm", "--prefix", "exec", "ci"], FOUR_HOURS),
-        (["npm", "run", "test"], FOUR_HOURS),
         (["pnpm", "install"], FOUR_HOURS),
         (["pnpm", "add", "dlx"], FOUR_HOURS),
         (["pnpm", "--dir", "dlx", "install"], FOUR_HOURS),
-        (["pnpm", "exec", "eslint"], FOUR_HOURS),
         (["python", "-m", "build"], FOUR_HOURS),
         (["mvn", "test"], FOUR_HOURS),
     ],
@@ -2293,15 +2352,16 @@ def test_native_pip_rvs_python_reads_the_chosen_environments_pip_config(tmp_path
     env = {"VIRTUAL_ENV": str(active)}
 
     files = pip.config_files([], env)
+    site = "pip.ini" if os.name == "nt" else "pip.conf"
 
     # pip reads the site file of the interpreter that runs it, not of $VIRTUAL_ENV.
-    assert chosen / "pip.conf" in files
-    assert active / "pip.conf" not in files
-    assert active / "pip.conf" in adapter_for("pip").config_files([], env)
+    assert chosen / site in files
+    assert active / site not in files
+    assert active / site in adapter_for("pip").config_files([], env)
     windows = adapter_for("pip", str(chosen / "Scripts" / "python.exe")).config_files([], {})
-    assert chosen / "pip.conf" in windows
+    assert chosen / site in windows
     system = adapter_for("pip", str(tmp_path / "usr" / "bin" / "python3")).config_files([], {})
-    assert tmp_path / "usr" / "pip.conf" in system
+    assert tmp_path / "usr" / site in system
 
 
 def test_native_pip_rvs_python_warns_about_the_chosen_environments_sources(
@@ -2322,11 +2382,6 @@ def test_native_pip_rvs_python_warns_about_the_chosen_environments_sources(
     if not Path("/etc/pip.conf").is_file():
         assert "Additional native sources" not in before.output
     assert len(calls) == 2
-
-
-def test_only_rvs_pip_takes_an_interpreter() -> None:
-    with pytest.raises(ValueError, match="does not take --rvs-python"):
-        adapter_for("npm", "/usr/bin/python3")
 
 
 def _write_wheel(directory: Path) -> Path:

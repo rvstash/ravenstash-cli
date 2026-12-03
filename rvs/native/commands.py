@@ -37,7 +37,12 @@ class PassthroughCommand(TyperCommand):
             return super().parse_args(ctx, args)
         split = args.index("--")
         super().parse_args(ctx, args[:split])
-        ctx.args = [*ctx.args, *args[split:]]
+        if not ctx.args:
+            # `rvs uv --rvs-target X -- pip install y`: the `--` only ends the
+            # wrapper's options, as it did before, and is not the tool's.
+            ctx.args = args[split + 1 :]
+        else:
+            ctx.args = [*ctx.args, *args[split:]]
         return ctx.args
 
 
@@ -48,6 +53,8 @@ def _options(
     account_ref: str | None,
     native_config: str,
     yes: bool = False,
+    *,
+    python: str | None = None,
 ) -> runner.NativeOptions:
     from . import runner
 
@@ -58,6 +65,7 @@ def _options(
         account=account,
         account_ref=account_ref,
         native_config=runner.normalize_policy(native_config),
+        python=python,
     )
 
 
@@ -96,13 +104,12 @@ def pip(
         "instead of the first pip on PATH.",
     ),
 ) -> None:
-    from dataclasses import replace
-
     from ..runtime import tools
 
-    options = _options(rvs_profile, rvs_target, rvs_account, rvs_account_ref, rvs_native_config)
-    if rvs_python is not None:
-        options = replace(options, python=tools.interpreter(rvs_python))
+    python = tools.interpreter(rvs_python) if rvs_python is not None else None
+    options = _options(
+        rvs_profile, rvs_target, rvs_account, rvs_account_ref, rvs_native_config, python=python
+    )
     _run("pip", ctx, options)
 
 

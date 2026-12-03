@@ -7,8 +7,17 @@ shell can find other ways. It reads only the command text.
 import os
 from dataclasses import dataclass
 
-from .detect import basename, prefix_assignments, tool_index
-from .shell import Command, Word, assignment_name, is_assignment
+from .detect import (
+    _NPM_VALUE_OPTIONS,
+    _PNPM_VALUE_OPTIONS,
+    _SHELLS,
+    _UV_VALUE_OPTIONS,
+    basename,
+    prefix_assignments,
+    subcommand_index,
+    tool_index,
+)
+from .shell import Command, ShellSyntaxError, Word, assignment_name, is_assignment, split
 
 
 GUARDED_VARIABLES = frozenset({"RVS_TOKEN", "RVS_CREDENTIAL_STORE", "RVS_HOME"})
@@ -28,7 +37,7 @@ _EXPORTERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 _ENVIRONMENT_PROGRAMS = frozenset({"printenv", "env"})
 _ENVIRONMENT_BUILTINS = frozenset(
     {"set", "export", "export -p", "declare", "declare -p", "declare -x", "compgen -e"}
-    | {"compgen -v", "typeset -x", "Get-ChildItem Env:", "gci env:"}
+    | {"compgen -v", "typeset -x", "typeset -p"}
 )
 # Text that reads the wrapper's environment or its netrc file from a child process.
 _ENVIRONMENT_READS = (
@@ -121,13 +130,66 @@ def _check_rvs(texts: list[str]) -> str | None:
     ):
         return "`rvs auth login --credential-store` chooses how the sign-in is stored"
     if path[:1] and path[0] in _RVS_WRAPPERS:
-        tool_at = texts.index(path[0])
-        for text in texts[tool_at + 1 :]:
-            if basename(text) in _ENVIRONMENT_PROGRAMS or text.strip() in _ENVIRONMENT_BUILTINS:
-                return "it prints the environment that holds the wrapper's credential"
-            if any(marker in text for marker in _ENVIRONMENT_READS):
-                return "it reads the wrapper's credential from the environment or netrc file"
+        args = texts[texts.index(path[0]) + 1 :]
+        if any(marker in text for text in args for marker in _ENVIRONMENT_READS):
+            return "it reads the wrapper's credential from the environment or netrc file"
+        if _prints_environment(path[0], args):
+            return "it prints the environment that holds the wrapper's credential"
     return None
+
+
+# Where the program a wrapper runs starts: after `uv run`, `npm exec`, ...
+_RUNNERS = {
+    "uv": ((("run",), _UV_VALUE_OPTIONS), (("tool", "run"), _UV_VALUE_OPTIONS)),
+    "npm": ((("exec",), _NPM_VALUE_OPTIONS), (("x",), _NPM_VALUE_OPTIONS)),
+    "pnpm": ((("dlx",), _PNPM_VALUE_OPTIONS), (("exec",), _PNPM_VALUE_OPTIONS)),
+}
+_CALL_OPTIONS = frozenset({"-c", "--call"})
+
+
+def _prints_environment(tool: str, args: list[str]) -> bool:
+    """Whether `rvs TOOL ARGS` starts a program that prints its environment."""
+    if tool == "npm" and args[:2] in (["run", "env"], ["run-script", "env"]):
+        return True  # npm's built-in `run env` lists the environment.
+    for prefix, value_options in _RUNNERS.get(tool, ()):
+        if tuple(args[: len(prefix)]) != prefix:
+            continue
+        rest = args[len(prefix) :]
+        for index, text in enumerate(rest[:-1]):
+            if text in _CALL_OPTIONS or text.startswith("--call="):
+                call = text.split("=", 1)[1] if "=" in text else rest[index + 1]
+                return _script_prints_environment(call)
+        words = [Word(text, text) for text in rest]
+        start = subcommand_index(words, value_options)
+        if start is not None:
+            return _command_prints_environment(Command(words=words[start:]))
+    return False
+
+
+def _command_prints_environment(command: Command, depth: int = 0) -> bool:
+    position = tool_index(command)
+    if position is None or position >= len(command.words):
+        # `env` or `env -i` with no program lists the environment.
+        return any(basename(word.text) == "env" for word in command.words)
+    words = command.words[position:]
+    name = basename(words[0].text)
+    if name in _ENVIRONMENT_PROGRAMS:
+        return True
+    if " ".join(word.text for word in words) in _ENVIRONMENT_BUILTINS:
+        return True
+    if name in _SHELLS and depth < 2:
+        for index, word in enumerate(words[1:-1], start=1):
+            if word.text.startswith("-") and not word.text.startswith("--") and "c" in word.text:
+                return _script_prints_environment(words[index + 1].text, depth + 1)
+    return False
+
+
+def _script_prints_environment(text: str, depth: int = 0) -> bool:
+    try:
+        commands = split(text).commands
+    except ShellSyntaxError:
+        return False
+    return any(_command_prints_environment(command, depth) for command in commands)
 
 
 def _attribute(texts: list[str], key: str) -> bool:

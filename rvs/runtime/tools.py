@@ -96,6 +96,12 @@ def interpreter(value: str) -> str:
             output.fatal(f"--rvs-python: '{value}' was not found on PATH.")
         return str(Path(found).absolute())
     path = Path(value).expanduser().absolute()
+    if os.name == "nt" and not path.is_file():
+        # As in cmd and PowerShell, `.venv\Scripts\python` names python.exe.
+        for suffix in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";"):
+            if suffix and path.with_name(path.name + suffix.lower()).is_file():
+                path = path.with_name(path.name + suffix.lower())
+                break
     if not path.is_file() or not os.access(path, os.X_OK):
         output.fatal(f"--rvs-python: '{value}' is not an executable file.")
     return str(path)

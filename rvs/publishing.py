@@ -325,9 +325,14 @@ def pypi_publish_items(argv: list[str], *, command: str, default_dist: bool) -> 
         "--trusted-publishing=never",
     }
     skip = False
+    after_separator = False
     for arg in remaining:
-        if skip:
+        if after_separator:
+            files.append(arg)
+        elif skip:
             skip = False
+        elif arg == "--":
+            after_separator = True
         elif arg in value_options:
             skip = True
         elif arg in switches or any(arg.startswith(option + "=") for option in value_options):

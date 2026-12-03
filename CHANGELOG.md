@@ -13,11 +13,11 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Changed
 
-- `rvs uv run`, `rvs uv tool run`, `rvs npm exec` (and `npm x`), and `rvs pnpm dlx` get a 15-minute credential instead of a four-hour one, because the program they start keeps it in its environment for the whole run. A run that lasts longer than 15 minutes and then tries to download again gets a 401 from Ravenstash. Installs and every other command keep four hours.
+- Commands that run code get a 15-minute credential instead of a four-hour one, because the program they start keeps it in its environment for the whole run: `rvs uv run`, `rvs uv tool run`, `rvs npm exec` (and `npm x`), `rvs npm init PACKAGE` (and `npm create`), `rvs pnpm dlx`, `rvs pnpm create`, `rvs pnpm exec`, and the `run`, `test`, `start`, `restart`, and `stop` script commands of `rvs npm` and `rvs pnpm`. A run that lasts longer than 15 minutes and then tries to download again gets a 401 from Ravenstash. Installs and every other command keep four hours.
 
 ### Fixed
 
-- A `--` separator after the wrapper's options now reaches the native tool unchanged in `rvs pip`, `uv`, `twine`, `python`, `npm`, `pnpm`, and `mvn`. `rvs npm exec -- eslint --fix` used to run `npm exec eslint --fix`, so npm read `--fix` as its own option. The wrapper adds its options before the `--` and leaves everything after it alone, including `--rvs-*` options and the program's own `--registry` or `--index-url`.
+- A `--` separator now reaches the native tool where you put it in `rvs pip`, `uv`, `twine`, `python`, `npm`, `pnpm`, and `mvn` (not yet in `rvs docker`, `helm`, or `oras`), as in `rvs uv run pytest -- -k foo`. A `--` right after the wrapper's options still only ends them. `rvs npm exec -- eslint --fix` used to run `npm exec eslint --fix`, so npm read `--fix` as its own option. The wrapper adds its options before the `--` and leaves everything after it alone, including `--rvs-*` options and the program's own `--registry` or `--index-url`.
 - `rvs uv` asks for publishing access only for `uv publish`. A package or program named `publish`, as in `rvs uv add publish` or `rvs uv run -- twine publish`, used to make the command ask for a publishing confirmation and publishing access.
 
 ## [0.18.0] - 2026-12-03

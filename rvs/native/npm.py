@@ -171,10 +171,31 @@ NPM_GRAMMAR = RegistryCommandGrammar(
             "--access",
             "--scope",
             "--auth-type",
+            "--omit",
+            "--include",
+            "--before",
+            "--install-strategy",
+            "--node-options",
+            "--script-shell",
+            "--os",
+            "--cpu",
+            "--libc",
         }
     ),
-    # npm also accepts `x` and the unique prefix `exe` for `exec`.
-    aliases={"dist-tags": "dist-tag", "x": "exec", "exe": "exec"},
+    # npm's own spellings: `x` and the unique prefix `exe` for `exec`, and the
+    # aliases of `init`, `run`, and `test`.
+    aliases={
+        "dist-tags": "dist-tag",
+        "x": "exec",
+        "exe": "exec",
+        "create": "init",
+        "innit": "init",
+        "run-script": "run",
+        "rum": "run",
+        "urn": "run",
+        "tst": "test",
+        "t": "test",
+    },
     tag_env=("NPM_CONFIG_TAG", "npm_config_tag"),
     honors_tag_option=True,
     # A spec without a version is not a usage error: npm (npm-package-arg) reads
@@ -182,6 +203,25 @@ NPM_GRAMMAR = RegistryCommandGrammar(
     # tag's version, so the change is confirmed like any other.
     unversioned_spec_note="no version given; npm sends '*'",
 )
+
+
+# Commands that run code with the wrapper's credential in its environment:
+# downloaded tools (`exec`, `dlx`, `init PACKAGE`, `create PACKAGE`), local
+# binaries (`pnpm exec`), and project scripts (`run`, `test`, `start`, ...).
+_NPM_CODE_COMMANDS = frozenset({"exec", "dlx", "run", "test", "start", "restart", "stop"})
+_INITIALIZERS = frozenset({"init", "create"})
+
+
+def npm_runs_code(grammar: RegistryCommandGrammar, argv: list[str]) -> bool:
+    """Whether an npm or pnpm command runs code, so it gets the short credential.
+
+    `init PACKAGE` (npm) and `create PACKAGE` (pnpm) download and run an
+    initializer; a bare `npm init` only writes `package.json`.
+    """
+    command = grammar.command(argv)
+    if command in _INITIALIZERS:
+        return len(grammar.positionals(argv)) > 1
+    return command in _NPM_CODE_COMMANDS
 
 
 def npmrc_files(env: Mapping[str, str], start: Path | None = None) -> list[Path]:
@@ -223,7 +263,7 @@ class Npm(NativeAdapter):
         return self.grammar.is_publish(argv)
 
     def runs_code(self, argv: list[str]) -> bool:
-        return self.grammar.command(argv) == "exec"
+        return npm_runs_code(self.grammar, argv)
 
     def publish_items(self, argv: list[str]) -> list[PublishItem]:
         return npm_publish_items(argv)

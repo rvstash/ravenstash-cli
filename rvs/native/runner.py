@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import typer
 
@@ -29,6 +29,10 @@ from ..subprocesses import child_environment
 from ..tool_advisories import warn_if_old
 from .adapters import NativeTool, adapter_for
 from .common import PackageOperation, RegistryRoute
+
+
+if TYPE_CHECKING:
+    from .adapter import NativeAdapter
 
 
 ConfigPolicy = Literal["respect", "override", "isolate"]
@@ -67,7 +71,7 @@ def run(tool: NativeTool, argv: list[str], options: NativeOptions) -> None:
     """Run *tool* with ephemeral Ravenstash credential injection."""
     adapter = adapter_for(tool, options.python)
     with tempfile.TemporaryDirectory(prefix="rvs-native-") as temp_dir:
-        plan = _build_plan(tool, argv, options, Path(temp_dir))
+        plan = _build_plan(adapter, argv, options, Path(temp_dir))
         targeted = bool(plan.native_command)
         if targeted:
             warn_if_old(adapter.advisory, list(plan.native_command))
@@ -81,12 +85,11 @@ def run(tool: NativeTool, argv: list[str], options: NativeOptions) -> None:
 
 
 def _build_plan(
-    tool: NativeTool,
+    adapter: NativeAdapter,
     argv: list[str],
     options: NativeOptions,
     temp_dir: Path,
 ) -> ExecutionPlan:
-    adapter = adapter_for(tool, options.python)
     env = child_environment()
     native_args = adapter.native_args(argv)
     command_prefix = adapter.command_prefix()
@@ -108,8 +111,8 @@ def _build_plan(
                 "repository: run `rvs art select NAMESPACE/REPOSITORY` or pass --rvs-target."
             )
         output.fatal(
-            f"No Ravenstash target is selected for {adapter.kind}. Run `rvs art select` or pass "
-            "--rvs-target. Use the native tool directly for its default registries."
+            f"No Ravenstash target is selected for {adapter.kind}. Choose a mirror or repository "
+            "with `rvs art select`, or pass --rvs-target."
         )
     adapter.preflight(argv, command_prefix)
     # Never infer a target from native defaults or run an unconfigured client. A

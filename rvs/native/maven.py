@@ -10,7 +10,7 @@ from .. import output
 from ..publishing import maven_publish_items
 from ..runtime import tools
 from .adapter import NativeAdapter
-from .common import arg_value, nearest_named_files
+from .common import append_native_options, arg_value, nearest_named_files
 
 
 if TYPE_CHECKING:
@@ -64,13 +64,16 @@ class Maven(NativeAdapter):
         _replace_maven_settings_arg(cmd, settings_path, native_arg_start)
         server_id = route.maven_server_id
         if maven_has_goal(maven_args, "deploy"):
-            cmd.append(f"-DaltDeploymentRepository={server_id}::default::{route.maven_upload_url}")
+            append_native_options(
+                cmd,
+                [f"-DaltDeploymentRepository={server_id}::default::{route.maven_upload_url}"],
+                native_arg_start,
+            )
         if maven_has_goal(maven_args, "deploy-file"):
-            cmd.extend(
-                [
-                    f"-DrepositoryId={server_id}",
-                    f"-Durl={route.maven_upload_url}",
-                ]
+            append_native_options(
+                cmd,
+                [f"-DrepositoryId={server_id}", f"-Durl={route.maven_upload_url}"],
+                native_arg_start,
             )
 
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:

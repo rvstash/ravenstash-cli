@@ -29,7 +29,7 @@ from ..runtime import tools
 from ..tool_advisories import detected_version
 from .adapter import NativeAdapter
 from .common import arg_value, inject_npm_auth, nearest_named_files, remove_value_options
-from .npm import RegistryCommandGrammar, npmrc_files
+from .npm import RegistryCommandGrammar, npm_runs_code, npmrc_files
 
 
 if TYPE_CHECKING:
@@ -64,7 +64,7 @@ PNPM_GRAMMAR = RegistryCommandGrammar(
             "--global-dir",
         }
     ),
-    aliases={"dist-tags": "dist-tag"},
+    aliases={"dist-tags": "dist-tag", "t": "test", "run-script": "run"},
     # pnpm 11 and later implement `dist-tag` natively and always default to
     # `latest`; only an explicit tag argument is trusted to name another tag.
     tag_env=(),
@@ -93,8 +93,7 @@ class Pnpm(NativeAdapter):
         return self.grammar.is_publish(argv)
 
     def runs_code(self, argv: list[str]) -> bool:
-        # `pnpm exec` runs local binaries only and fetches nothing.
-        return self.grammar.command(argv) == "dlx"
+        return npm_runs_code(self.grammar, argv)
 
     def publish_items(self, argv: list[str]) -> list[PublishItem]:
         found = self.grammar.positionals(argv)
