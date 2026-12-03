@@ -923,7 +923,7 @@ wheels = [
 
 [[package]]
 name = "ravenstash-cli"
-version = "0.18.0rc1"
+version = "0.18.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

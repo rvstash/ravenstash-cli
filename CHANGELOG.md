@@ -6,14 +6,7 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
-### Fixed
-
-- On macOS, a command without a terminal no longer waits forever when the Keychain asks whether a newly updated `rvs` may use its entries: it stops with `store_locked` and says to run `rvs auth status` in a terminal and choose Always Allow. In a terminal, `rvs` says what the dialog is for. macOS asks after every update because `rvs` builds are not signed yet.
-- From a terminal on the desktop, a locked Linux keyring shows its unlock dialog once per command. If the dialog fails or is dismissed, the command stops with `store_locked` instead of reporting an unreachable keyring and an error from cleaning up its store check.
-- `rvs auth login` stopped by a locked or unreachable keyring exits with status 69 and reports `session_state` with `--json`, like any other command a store stops.
-- A locked rvs vault or Linux keyring no longer gives the unlock instruction twice.
-
-## [0.18.0rc1] - 2026-12-03
+## [0.18.0] - 2026-12-03
 
 ### Added
 
@@ -39,11 +32,15 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Fixed
 
+- On macOS, a command without a terminal no longer waits forever when the Keychain asks whether a newly updated `rvs` may use its entries: it stops with `store_locked` and says to run `rvs auth status` in a terminal and choose Always Allow. In a terminal, `rvs` says what the dialog is for. macOS asks after every update because `rvs` builds are not signed yet.
+- From a terminal on the desktop, a locked Linux keyring shows its unlock dialog once per command. If the dialog fails or is dismissed, the command stops with `store_locked` instead of reporting an unreachable keyring and an error from cleaning up its store check.
+- `rvs auth login` stopped by a locked or unreachable keyring exits with status 69 and reports `session_state` with `--json`, like any other command a store stops.
+- A locked rvs vault or Linux keyring no longer gives the unlock instruction twice.
 - `rvs profile rename` removes the old profile's session from the store it was in; the renamed profile keeps that store for its next login.
 - Two profiles refreshing at the same time can no longer lose a rotated sign-in in the credential file, which used to make the server end that session.
 - The native bundles include the license files of the bundled packaging and typing_extensions libraries, like those of every other bundled library.
 
-Detailed release notes: [Ravenstash CLI 0.18.0rc1](docs/releases/0.18.0rc1.md).
+Detailed release notes: [Ravenstash CLI 0.18.0](docs/releases/0.18.0.md).
 
 ## [0.17.0] - 2026-11-25
 
@@ -121,8 +118,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.18.0rc1...HEAD
-[0.18.0rc1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.18.0rc1
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.18.0
 [0.17.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.17.0
 [0.16.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.16.1
 [0.16.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.16.0
