@@ -216,7 +216,7 @@ _NPM_INSTALLS = frozenset(
     | {"isntall-clean", "cit", "install-ci-test", "clean-install-test", "sit", "update"}
     | {"up", "upgrade", "udpate", "dedupe", "ddp"}
 )
-_NPM_EXECS = frozenset({"exec", "x"})
+_NPM_EXECS = frozenset({"exec", "x", "exe"})
 _NPM_INITS = frozenset({"init", "create", "innit"})
 _NPM_NO_FETCH = frozenset({"--offline", "--no", "--no-install", "--yes=false"})
 
@@ -505,7 +505,8 @@ def _npm(context: _Context) -> Invocation | None:
         initializer = subcommand_index(args[sub + 1 :], _NPM_VALUE_OPTIONS)
         if initializer is None or _npm_offline(context, options):
             return None
-        return context.redirect("npm", ["rvs", "npm", *context.raw_args()], runs_code=True)
+        # The wrapper keeps four hours for `npm init`; only exec forms get 15 minutes.
+        return context.redirect("npm", ["rvs", "npm", *context.raw_args()])
     return None
 
 
@@ -554,7 +555,9 @@ def _pnpm(context: _Context) -> Invocation | None:
     if name in _PNPM_RUNS:
         if subcommand_index(args[sub + 1 :], _PNPM_VALUE_OPTIONS) is None:
             return None
-        return context.redirect("pnpm", ["rvs", "pnpm", *context.raw_args()], runs_code=True)
+        return context.redirect(
+            "pnpm", ["rvs", "pnpm", *context.raw_args()], runs_code=name == "dlx"
+        )
     return None
 
 

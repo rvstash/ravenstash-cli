@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -143,6 +144,41 @@ def _decision(result: dict | None) -> str | None:
 )
 def test_detection_table_redirects(command: str, suggestion: str) -> None:
     assert _suggestions(command) == [suggestion]
+
+
+@pytest.mark.parametrize(
+    ("command", "runs_code"),
+    [
+        ("uv run pytest", True),
+        ("uvx ruff check", True),
+        ("uv tool run ruff", True),
+        ("npx -- eslint --fix .", True),
+        ("npx -y cowsay hi", True),
+        ("npm exec -- eslint .", True),
+        ("npm x cowsay", True),
+        ("npm exe cowsay", True),
+        ("pnpm dlx create-vite", True),
+        ("pnpx create-vite", True),
+        ("npm init vite", False),
+        ("pnpm create vite", False),
+        ("uv add requests", False),
+        ("npm ci", False),
+        ("pnpm install", False),
+        ("pip install x", False),
+    ],
+)
+def test_rvs_forms_get_the_credential_lifetime_the_wrapper_gives(
+    command: str, runs_code: bool
+) -> None:
+    from rvs.native.adapters import ADAPTERS
+
+    (found,) = analyze(command).invocations
+    assert found.runs_code is runs_code
+    assert found.suggestion is not None
+    words = shlex.split(found.suggestion)
+    assert words[0] == "rvs"
+    # The wrapper's own parsing decides the lifetime; it must agree with the hook.
+    assert ADAPTERS[words[1]].runs_code(words[2:]) is runs_code
 
 
 @pytest.mark.parametrize(
