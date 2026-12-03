@@ -151,6 +151,11 @@ class Uv(NativeAdapter):
         # The subcommand only: `uv run -- twine publish` and `uv add publish` read.
         return uv_command(argv)[:1] == ["publish"]
 
+    def runs_code(self, argv: list[str]) -> bool:
+        # `uv tool uvx` is the hidden spelling of `uv tool run` that `uvx` uses.
+        command = uv_command(argv)
+        return command[:1] == ["run"] or command[:2] in (["tool", "run"], ["tool", "uvx"])
+
     def publish_items(self, argv: list[str]) -> list[PublishItem]:
         return pypi_publish_items(argv, command="publish", default_dist=True)
 

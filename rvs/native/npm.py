@@ -173,7 +173,8 @@ NPM_GRAMMAR = RegistryCommandGrammar(
             "--auth-type",
         }
     ),
-    aliases={"dist-tags": "dist-tag"},
+    # npm also accepts `x` and the unique prefix `exe` for `exec`.
+    aliases={"dist-tags": "dist-tag", "x": "exec", "exe": "exec"},
     tag_env=("NPM_CONFIG_TAG", "npm_config_tag"),
     honors_tag_option=True,
     # A spec without a version is not a usage error: npm (npm-package-arg) reads
@@ -220,6 +221,9 @@ class Npm(NativeAdapter):
 
     def is_publishing(self, argv: list[str]) -> bool:
         return self.grammar.is_publish(argv)
+
+    def runs_code(self, argv: list[str]) -> bool:
+        return self.grammar.command(argv) == "exec"
 
     def publish_items(self, argv: list[str]) -> list[PublishItem]:
         return npm_publish_items(argv)

@@ -7,6 +7,10 @@ import re
 # Static native clients cannot reread rotated process environments, so each
 # invocation issues one bounded four-hour token.
 STATIC_NATIVE_DURATION_SECONDS = 4 * 60 * 60
+# A command that runs code after fetching packages (`uv run`, `npm exec`, ...)
+# keeps the credential in that code's environment for the whole run, so it gets
+# the shortest duration the server issues.
+CODE_RUN_NATIVE_DURATION_SECONDS = 15 * 60
 
 
 # Personal-account PAT, organization-account PAT, and organization automation token.

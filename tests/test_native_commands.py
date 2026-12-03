@@ -123,12 +123,15 @@ class _FakeApi:
         )
 
     def issue_native(self, path: str, payload: dict):
+        # Installs and every other command get four hours; tests of commands
+        # that run code record the duration instead (see `_record_durations`).
         assert payload["duration_seconds"] == 14400
         return self.post(path, json=payload)
 
     def post(self, path: str, json: dict[str, Any] | None = None) -> _JsonResponse:
         if path.startswith(REMOTE_CACHE_MINT_PREFIX):
-            assert json == {"duration_seconds": 14400}
+            assert json is not None
+            assert set(json) == {"duration_seconds"}
             remote_cache_ref = path.removeprefix(REMOTE_CACHE_MINT_PREFIX).removesuffix(
                 "/mint-token"
             )
@@ -1960,13 +1963,15 @@ def test_pnpm_source_warning_reads_pnpm_settings_and_lockfile(
 
 def _run_native(
     monkeypatch: Any, tmp_path: Path, argv: list[str]
-) -> tuple[Any, list[dict[str, Any]]]:
+) -> tuple[Any, list[dict[str, Any]], list[int]]:
+    """Run a wrapper; return its result, child commands, and credential durations."""
     _isolate_config(monkeypatch, tmp_path)
     _mock_native_tools(monkeypatch)
     _pnpm_home(monkeypatch, tmp_path)
+    durations = _record_durations(monkeypatch)
     calls: list[dict[str, Any]] = []
     _capture_run(monkeypatch, calls)
-    return runner.invoke(app, argv), calls
+    return runner.invoke(app, argv), calls, durations
 
 
 @pytest.mark.parametrize(
@@ -2021,7 +2026,7 @@ def test_native_wrappers_pass_the_separator_and_what_follows_unchanged(
     monkeypatch: Any, tmp_path: Path, argv: list[str], cmd: list[str]
 ) -> None:
     tool, *native = argv
-    result, calls = _run_native(
+    result, calls, _ = _run_native(
         monkeypatch, tmp_path, [tool, "--rvs-target", "staging/repo", *native]
     )
 
@@ -2033,7 +2038,7 @@ def test_native_wrappers_pass_the_separator_and_what_follows_unchanged(
 def test_native_wrapper_options_after_the_separator_are_not_parsed(
     monkeypatch: Any, tmp_path: Path
 ) -> None:
-    result, calls = _run_native(
+    result, calls, _ = _run_native(
         monkeypatch, tmp_path, ["uv", "run", "--", "tool", "--rvs-profile", "missing"]
     )
 
@@ -2063,7 +2068,7 @@ def test_uv_publish_url_goes_before_the_separator(monkeypatch: Any, tmp_path: Pa
     wheel = tmp_path / "dist" / "demo-1.0.0-py3-none-any.whl"
     wheel.write_bytes(b"wheel")
 
-    result, calls = _run_native(
+    result, calls, _ = _run_native(
         monkeypatch,
         tmp_path,
         ["uv", "--rvs-target", "staging/repo", "--rvs-yes", "publish", "--", str(wheel)],
@@ -2072,3 +2077,99 @@ def test_uv_publish_url_goes_before_the_separator(monkeypatch: Any, tmp_path: Pa
     assert result.exit_code == 0, result.output
     upload_url = calls[0]["env"]["UV_PUBLISH_URL"]
     assert calls[0]["cmd"] == ["/bin/uv", "publish", "--publish-url", upload_url, "--", str(wheel)]
+
+
+# --- Credential duration -----------------------------------------------------
+
+
+FIFTEEN_MINUTES = 900
+FOUR_HOURS = 14400
+
+
+def _record_durations(monkeypatch: Any) -> list[int]:
+    durations: list[int] = []
+
+    def issue_native(self, path: str, payload: dict):
+        durations.append(payload["duration_seconds"])
+        return self.post(path, json=payload)
+
+    monkeypatch.setattr(_FakeApi, "issue_native", issue_native)
+    return durations
+
+
+@pytest.mark.parametrize(
+    ("argv", "seconds"),
+    [
+        # Commands that fetch packages and then run code get 15 minutes.
+        (["uv", "run", "pytest"], FIFTEEN_MINUTES),
+        (["uv", "run", "--", "pytest", "-x"], FIFTEEN_MINUTES),
+        (["uv", "--directory", "app", "run", "pytest"], FIFTEEN_MINUTES),
+        (["uv", "-q", "--color", "never", "run", "--with", "rich", "app.py"], FIFTEEN_MINUTES),
+        (["uv", "tool", "run", "ruff", "check"], FIFTEEN_MINUTES),
+        (["uv", "tool", "uvx", "ruff"], FIFTEEN_MINUTES),
+        (["uv", "--cache-dir", "cache", "tool", "-q", "run", "ruff"], FIFTEEN_MINUTES),
+        (["npm", "exec", "--", "cowsay", "hi"], FIFTEEN_MINUTES),
+        (["npm", "exec", "--yes", "cowsay"], FIFTEEN_MINUTES),
+        (["npm", "x", "cowsay"], FIFTEEN_MINUTES),
+        (["npm", "exe", "cowsay"], FIFTEEN_MINUTES),
+        (["npm", "--prefix", "app", "exec", "--", "cowsay"], FIFTEEN_MINUTES),
+        (["pnpm", "dlx", "create-vite"], FIFTEEN_MINUTES),
+        (["pnpm", "-C", "app", "dlx", "create-vite"], FIFTEEN_MINUTES),
+        # Installs and every other command keep four hours.
+        (["pip", "install", "demo"], FOUR_HOURS),
+        (["uv", "sync"], FOUR_HOURS),
+        (["uv", "add", "run"], FOUR_HOURS),
+        (["uv", "--directory", "run", "sync"], FOUR_HOURS),
+        (["uv", "pip", "install", "run"], FOUR_HOURS),
+        (["uv", "tool", "install", "ruff"], FOUR_HOURS),
+        (["uv", "lock", "--", "run"], FOUR_HOURS),
+        (["npm", "install"], FOUR_HOURS),
+        (["npm", "install", "exec"], FOUR_HOURS),
+        (["npm", "--prefix", "exec", "ci"], FOUR_HOURS),
+        (["npm", "run", "test"], FOUR_HOURS),
+        (["pnpm", "install"], FOUR_HOURS),
+        (["pnpm", "add", "dlx"], FOUR_HOURS),
+        (["pnpm", "--dir", "dlx", "install"], FOUR_HOURS),
+        (["pnpm", "exec", "eslint"], FOUR_HOURS),
+        (["python", "-m", "build"], FOUR_HOURS),
+        (["mvn", "test"], FOUR_HOURS),
+    ],
+)
+def test_native_credential_lasts_15_minutes_only_for_commands_that_run_code(
+    monkeypatch: Any, tmp_path: Path, argv: list[str], seconds: int
+) -> None:
+    tool, *native = argv
+
+    result, calls, durations = _run_native(
+        monkeypatch, tmp_path, [tool, "--rvs-target", "staging/repo", *native]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1
+    assert durations == [seconds]
+
+
+def test_private_mirror_credential_for_code_runs_lasts_15_minutes(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    from rvs.artifacts import targets
+
+    _isolate_config(monkeypatch, tmp_path)
+    durations = _record_durations(monkeypatch)
+    mirror = cfg_mod.ArtifactTarget(
+        target_type="official_cache",
+        account_ref="ac_23456789",
+        stable_selector="mirror:pypiorg",
+        display_selector="mirror:pypi",
+        format="pypi",
+        remote_cache_ref="pypiorg",
+        remote_name_cache="pypi",
+    )
+    account = cfg_mod.AccountContext(account_ref="ac_23456789", account_type="personal")
+    monkeypatch.setattr(targets, "effective_target", lambda **_: ("staging", account, mirror))
+
+    context = targets.registry_context(kind="pypi", duration_seconds=FIFTEEN_MINUTES)
+
+    assert durations == [FIFTEEN_MINUTES]
+    assert context.native_path == "o/pypiorg"
+    assert context.read_base_url == PYPI_MIRROR_URL

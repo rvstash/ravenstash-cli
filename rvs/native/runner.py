@@ -23,6 +23,7 @@ from ..artifacts.targets import (
     interactive_session,
     registry_context,
 )
+from ..auth.token_format import CODE_RUN_NATIVE_DURATION_SECONDS, STATIC_NATIVE_DURATION_SECONDS
 from ..publishing import PublishItem, confirm_change, confirm_context
 from ..subprocesses import child_environment
 from ..tool_advisories import warn_if_old
@@ -117,6 +118,11 @@ def _build_plan(
         operations,
         artifacts=adapter.publish_items(argv) if adapter.is_publishing(argv) else None,
         confirmation=adapter.confirmation(argv, env),
+        duration_seconds=(
+            CODE_RUN_NATIVE_DURATION_SECONDS
+            if adapter.runs_code(argv)
+            else STATIC_NATIVE_DURATION_SECONDS
+        ),
     )
     adapter.inject(
         cmd,
@@ -138,6 +144,7 @@ def _resolve_route(
     operations: tuple[PackageOperation, ...],
     artifacts: list[PublishItem] | None = None,
     confirmation: str | None = None,
+    duration_seconds: int = STATIC_NATIVE_DURATION_SECONDS,
 ) -> RegistryRoute:
     context = registry_context(
         kind=kind,
@@ -147,6 +154,7 @@ def _resolve_route(
         profile=options.profile,
         account_ref=_selected_account_ref(options),
         operations=operations,
+        duration_seconds=duration_seconds,
     )
     if artifacts is not None:
         confirm_context(context, artifacts, yes=options.yes)

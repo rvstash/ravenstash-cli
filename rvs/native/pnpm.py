@@ -92,6 +92,10 @@ class Pnpm(NativeAdapter):
     def is_publishing(self, argv: list[str]) -> bool:
         return self.grammar.is_publish(argv)
 
+    def runs_code(self, argv: list[str]) -> bool:
+        # `pnpm exec` runs local binaries only and fetches nothing.
+        return self.grammar.command(argv) == "dlx"
+
     def publish_items(self, argv: list[str]) -> list[PublishItem]:
         found = self.grammar.positionals(argv)
         publish_index = argv.index(found[0]) if found else len(argv)

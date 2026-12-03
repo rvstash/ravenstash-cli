@@ -51,6 +51,15 @@ class NativeAdapter:
         del argv
         return False
 
+    def runs_code(self, argv: list[str]) -> bool:
+        """Whether the command fetches packages and then runs code (`uv run`, `npm exec`).
+
+        That code keeps the credential in its environment for the whole run, so
+        the launcher asks for the shortest one.
+        """
+        del argv
+        return False
+
     def publish_items(self, argv: list[str]) -> list[PublishItem]:
         raise NotImplementedError
 

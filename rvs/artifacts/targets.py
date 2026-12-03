@@ -525,6 +525,7 @@ def registry_context(
     require_private: bool = False,
     operations: tuple[PackageOperation, ...] = ("read",),
     target_flag: str = "--target",
+    duration_seconds: int = STATIC_NATIVE_DURATION_SECONDS,
 ) -> RegistryContext:
     profile_name, account, selected = effective_target(
         kind=kind,
@@ -548,7 +549,7 @@ def registry_context(
                 {
                     "formats": [kind],
                     "operations": list(operations),
-                    "duration_seconds": STATIC_NATIVE_DURATION_SECONDS,
+                    "duration_seconds": duration_seconds,
                     "expected_target": expected_repository_target(selected),
                 },
             ).json()
@@ -558,7 +559,7 @@ def registry_context(
                 raise ValueError("Selected private mirror has no permanent ID")
             credential = client.issue_native(
                 remote_cache_mint_token_path(selected.remote_cache_ref),
-                {"duration_seconds": STATIC_NATIVE_DURATION_SECONDS},
+                {"duration_seconds": duration_seconds},
             ).json()
             route_path = remote_cache_native_path(credential, selected.remote_cache_ref, kind)
         native_token = validate_public_token(credential["access_token"], native=True)

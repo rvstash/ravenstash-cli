@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Changed
+
+- `rvs uv run`, `rvs uv tool run`, `rvs npm exec` (and `npm x`), and `rvs pnpm dlx` get a 15-minute credential instead of a four-hour one, because the program they start keeps it in its environment for the whole run. A run that lasts longer than 15 minutes and then tries to download again gets a 401 from Ravenstash. Installs and every other command keep four hours.
+
 ### Fixed
 
 - A `--` separator after the wrapper's options now reaches the native tool unchanged in `rvs pip`, `uv`, `twine`, `python`, `npm`, `pnpm`, and `mvn`. `rvs npm exec -- eslint --fix` used to run `npm exec eslint --fix`, so npm read `--fix` as its own option. The wrapper adds its options before the `--` and leaves everything after it alone, including `--rvs-*` options and the program's own `--registry` or `--index-url`.
