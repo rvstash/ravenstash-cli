@@ -8,7 +8,7 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Added
 
-- `rvs art usage` shows the account's artifact reads this period against its monthly allowance, when reads reset, and its storage against the storage limit, in decimal units. Packages cached through private mirrors count toward storage. When a limit is reached it adds the billing link. `rvs --json art usage` returns the summary.
+- `rvs art usage` shows the account's artifact reads this period against its monthly allowance, when reads reset, and its storage against the storage limit, in decimal units. When Ravenstash reports it, storage is split into private packages and images and mirror caches, with a note on whether the plan counts mirror caches toward storage. When a limit is reached it adds the billing link. `rvs --json art usage` returns the summary.
 - When `rvs pip`, `uv`, `twine`, `python`, `npm`, `pnpm`, or `mvn` fails, `rvs` checks once, with a short timeout, whether the target account has used its read allowance (or, for publishing, filled its storage) and then prints one line on standard error with the reset date and billing link. The tool's exit status never changes.
 
 ### Changed

@@ -493,3 +493,75 @@ def test_hint_is_silent_when_no_session_is_available(monkeypatch, capsys) -> Non
     usage_mod.print_limit_hint("default", "ac_23456789", publishing=False)
 
     assert capsys.readouterr().err == ""
+
+
+# ── storage split: private content and mirror caches ─────────────────────────
+
+
+def _split_usage(*, counted: bool, storage_reached: bool = False) -> dict[str, Any]:
+    usage = _usage(used_bytes=1_000_000_000 if storage_reached else 312_000_000)
+    usage["storage"].update(
+        {
+            "private_bytes": 1_000_000_000 if storage_reached else 312_000_000,
+            "mirror_cache_bytes": 2_100_000_000,
+            "mirror_cache_counted": counted,
+            "limit_reached": storage_reached,
+        }
+    )
+    return usage
+
+
+def test_usage_shows_mirror_caches_that_do_not_count(fake_api: _FakeApi) -> None:
+    fake_api.payload = _split_usage(counted=False)
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    assert result.exit_code == 0, result.output
+    text = _flat(result.stdout)
+    assert "Storage 312 MB of 1 GB" in text
+    assert "Private packages and images 312 MB" in text
+    assert "Mirror caches 2.1 GB (not counted toward storage)" in text
+    assert "count toward storage." not in text
+
+
+def test_usage_shows_mirror_caches_that_count(fake_api: _FakeApi) -> None:
+    fake_api.payload = _split_usage(counted=True)
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    assert result.exit_code == 0, result.output
+    text = _flat(result.stdout)
+    assert "Mirror caches 2.1 GB (counted)" in text
+    assert "Packages cached through private mirrors count toward storage." in text
+
+
+def test_usage_from_older_servers_has_no_breakdown(fake_api: _FakeApi) -> None:
+    result = runner.invoke(app, ["art", "usage"])
+
+    text = _flat(result.stdout)
+    assert "Private packages" not in text
+    assert "Mirror caches" not in text
+    assert "Packages cached through private mirrors count toward storage." in text
+
+
+def test_full_storage_without_counted_mirrors_names_private_content(fake_api: _FakeApi) -> None:
+    fake_api.payload = _split_usage(counted=False, storage_reached=True)
+
+    result = runner.invoke(app, ["art", "usage"])
+    hint = usage_mod.limit_hint(fake_api.payload, publishing=True)
+
+    text = _flat(result.stdout)
+    expected = (
+        "This account has reached its storage limit for private packages and images. "
+        "Free space by deleting packages or images"
+    )
+    assert f"{expected}." in text
+    assert "mirror" not in text.replace("Mirror caches 2.1 GB", "")
+    assert hint == f"{expected}, or choose a paid plan: {BILLING_URL}"
+
+
+def test_full_storage_with_counted_mirrors_keeps_the_mirror_wording() -> None:
+    hint = usage_mod.limit_hint(_split_usage(counted=True, storage_reached=True), publishing=True)
+
+    assert hint is not None
+    assert "packages cached through private mirrors count toward it" in hint

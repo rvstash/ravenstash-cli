@@ -80,6 +80,31 @@ def _storage_row(storage: dict[str, Any]) -> str:
     return f"{used} of {output.decimal_bytes(limit)}{reached}"
 
 
+def mirror_cache_counted(storage: dict[str, Any]) -> bool:
+    """Whether mirror caches count toward storage; servers that do not say count them."""
+    return storage.get("mirror_cache_counted") is not False
+
+
+def _breakdown_rows(storage: dict[str, Any]) -> dict[str, str | None]:
+    """Split storage into private content and mirror caches when the server reports it."""
+    rows: dict[str, str | None] = {}
+    private = _count(storage.get("private_bytes"))
+    if private is not None:
+        rows["Private packages and images"] = output.decimal_bytes(private)
+    mirror = _count(storage.get("mirror_cache_bytes"))
+    if mirror is not None:
+        counted = storage.get("mirror_cache_counted")
+        note = (
+            " (counted)"
+            if counted is True
+            else " (not counted toward storage)"
+            if counted is False
+            else ""
+        )
+        rows["Mirror caches"] = f"{output.decimal_bytes(mirror)}{note}"
+    return rows
+
+
 def render_usage(usage: dict[str, Any], account: str) -> None:
     """Print the usage summary, or the summary as returned in JSON mode."""
     if output.is_json():
@@ -97,13 +122,14 @@ def render_usage(usage: dict[str, Any], account: str) -> None:
     if reads.get("available") is not False:
         rows["Reads reset"] = output.utc_time(reads.get("reset_at"))
     rows["Storage"] = _storage_row(storage)
+    rows.update(_breakdown_rows(storage))
     output.kv(rows, title="Usage")
-    if _count(storage.get("limit_bytes")) is not None:
+    if _count(storage.get("limit_bytes")) is not None and mirror_cache_counted(storage):
         output.info("Packages cached through private mirrors count toward storage.")
     if blocked:
         output.info(_reads_message(reads, None))
     if full:
-        output.info(_storage_message(None))
+        output.info(_storage_message(storage, None))
     if (blocked or full) and billing_url:
         output.info(f"To continue now, choose a paid plan: {billing_url}")
 
@@ -118,11 +144,17 @@ def _reads_message(reads: dict[str, Any], billing_url: str | None) -> str:
     return message
 
 
-def _storage_message(billing_url: str | None) -> str:
-    message = (
-        "This account has reached its storage limit; packages cached through private "
-        "mirrors count toward it. Free space by clearing a mirror cache or deleting packages"
-    )
+def _storage_message(storage: dict[str, Any], billing_url: str | None) -> str:
+    if mirror_cache_counted(storage):
+        message = (
+            "This account has reached its storage limit; packages cached through private "
+            "mirrors count toward it. Free space by clearing a mirror cache or deleting packages"
+        )
+    else:
+        message = (
+            "This account has reached its storage limit for private packages and images. "
+            "Free space by deleting packages or images"
+        )
     if billing_url:
         return f"{message}, or choose a paid plan: {billing_url}"
     return f"{message}."
@@ -133,7 +165,7 @@ def limit_hint(usage: dict[str, Any], *, publishing: bool) -> str | None:
     billing_url = _billing_url(usage)
     message = None
     if publishing and storage_full(usage):
-        message = _storage_message(billing_url)
+        message = _storage_message(usage["storage"], billing_url)
     elif reads_blocked(usage):
         message = _reads_message(usage["artifact_reads"], billing_url)
     if message is None:
