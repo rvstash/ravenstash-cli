@@ -42,6 +42,9 @@ def _isolated_credential_stores(monkeypatch):
     credentials.reset_process_state()
     os_keyring.reset()
     monkeypatch.delenv("RVS_CREDENTIAL_STORE", raising=False)
+    # Keyring unlock dialogs need a desktop session; tests opt in explicitly.
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.setattr(
         os_keyring,
         "probe",

@@ -130,6 +130,7 @@ def test_locked_keyring_in_a_terminal_is_still_chosen(
     _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
     keyring_presence("locked")
     monkeypatch.setattr(os_keyring, "terminal_attached", lambda: True)
+    monkeypatch.setenv("DISPLAY", ":0")
 
     assert auth_mod.choose_login_store("default").store == "keyring"
 
@@ -165,6 +166,7 @@ def test_explicit_keyring_is_refused_where_none_exists(
         auth_mod.choose_login_store("default", "keyring")
 
 
+@posix_only
 def test_relogin_keeps_the_pinned_vault_and_leaves_pass(
     keyring_presence, monkeypatch, tmp_path: Path
 ) -> None:
@@ -176,6 +178,7 @@ def test_relogin_keeps_the_pinned_vault_and_leaves_pass(
     assert auth_mod.choose_login_store("default").store == "keyring"
 
 
+@posix_only
 def test_global_default_applies_to_new_logins(
     keyring_presence, monkeypatch, tmp_path: Path
 ) -> None:

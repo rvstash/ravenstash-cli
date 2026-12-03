@@ -1,5 +1,7 @@
+import os
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from rvs import config as cfg_mod
 from rvs.auth import commands as auth_cmd
 from typer.testing import CliRunner
@@ -10,6 +12,7 @@ if TYPE_CHECKING:
 
 
 runner = CliRunner()
+posix_only = pytest.mark.skipif(os.name == "nt", reason="the rvs vault is POSIX-only")
 STAGING_API_URL = "https://staging.example.test"
 
 
@@ -251,6 +254,7 @@ def test_auth_login_stops_before_device_flow_when_store_preflight_fails(
         nonlocal called
         called = True
 
+    monkeypatch.setattr(auth_cmd.auth_mod.file_store, "supported", lambda: True)
     monkeypatch.setattr(
         auth_cmd.auth_mod,
         "preflight_store",
@@ -285,6 +289,7 @@ def test_auth_login_without_keyring_uses_the_file_without_prompting(
     assert "passphrase" not in result.output.lower()
 
 
+@posix_only
 def test_auth_login_sets_up_a_chosen_vault_in_a_terminal(
     monkeypatch,
     tmp_path: Path,
@@ -316,6 +321,7 @@ def test_auth_login_sets_up_a_chosen_vault_in_a_terminal(
     assert cfg_mod.load().credential_store == "auto"
 
 
+@posix_only
 def test_auth_login_vault_without_terminal_names_the_command(
     monkeypatch,
     tmp_path: Path,

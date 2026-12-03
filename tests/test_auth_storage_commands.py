@@ -151,6 +151,7 @@ def test_storage_set_moves_the_current_profile(
     assert cfg_mod.load().credential_store == "auto"
 
 
+@posix_only
 def test_storage_set_default_changes_only_future_logins(
     monkeypatch, tmp_path: Path, keyring: dict[str, str]
 ) -> None:
@@ -368,6 +369,7 @@ def test_status_in_a_terminal_reads_a_locked_store(
     _isolate(monkeypatch, tmp_path, "keyring")
     keyring_presence("locked")
     monkeypatch.setattr(os_keyring, "terminal_attached", lambda: True)
+    monkeypatch.setenv("DISPLAY", ":0")
     keyring["default"] = "access"
 
     result = runner.invoke(auth_cmd.app, ["status"])
@@ -382,6 +384,7 @@ def test_logout_in_a_terminal_unlocks_instead_of_stopping(
     _isolate(monkeypatch, tmp_path, "keyring")
     keyring_presence("locked")
     monkeypatch.setattr(os_keyring, "terminal_attached", lambda: True)
+    monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setattr(auth_cmd, "_revoke_server_session", lambda profile: None)
     keyring.update({"default": "access", "default:refresh": "refresh"})
 

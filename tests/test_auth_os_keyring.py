@@ -159,6 +159,7 @@ def test_locked_collection_in_a_terminal_waits_for_the_desktop_dialog(monkeypatc
     _use_backend(monkeypatch, backend)
     monkeypatch.setattr(os_keyring, "_secret_service_locked", lambda: True)
     monkeypatch.setattr(os_keyring, "terminal_attached", lambda: True)
+    monkeypatch.setenv("DISPLAY", ":0")
     timeouts: list[float] = []
     original = os_keyring.bounded
 
