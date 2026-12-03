@@ -125,8 +125,10 @@ def test_locked_keyring_without_terminal_stops_login_and_never_chooses_the_file(
     keyring_presence("locked")
     monkeypatch.setattr(os_keyring, "terminal_attached", lambda: False)
 
-    with pytest.raises(auth_mod.NoCredentialStoreError, match="Your keyring is locked"):
+    with pytest.raises(auth_mod.NoCredentialStoreError, match="Your keyring is locked") as raised:
         auth_mod.choose_login_store("default")
+
+    assert raised.value.state == auth_mod.STORE_LOCKED
 
 
 def test_locked_keyring_in_a_terminal_is_still_chosen(
@@ -326,6 +328,23 @@ def test_locked_store_stops_commands_with_a_state_instead_of_another_store(
 
     assert raised.value.state == auth_mod.STORE_LOCKED
     assert "Unlock your keyring" in raised.value.fix
+
+
+def test_preflight_stops_at_a_locked_write_without_cleaning_up(monkeypatch, tmp_path: Path) -> None:
+    _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
+
+    def locked(_account: str, _value: str) -> None:
+        raise stores.StoreLockedError("Your keyring is still locked: its unlock dialog failed")
+
+    monkeypatch.setattr(auth_mod, "_kr_set", locked)
+    monkeypatch.setattr(auth_mod, "_kr_delete", lambda *_: pytest.fail("cleaned up"))
+
+    with pytest.raises(auth_mod.NoCredentialStoreError) as raised:
+        auth_mod.preflight_store("keyring")
+
+    assert raised.value.state == auth_mod.STORE_LOCKED
+    assert "unlock dialog failed" in str(raised.value)
+    assert "cleanup" not in str(raised.value)
 
 
 # ── moving a session ──────────────────────────────────────────────────────────

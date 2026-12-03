@@ -177,6 +177,17 @@ def _store_state_fatal(exc: auth_mod.StoreStateError) -> NoReturn:
     )
 
 
+def _store_refusal_fatal(exc: auth_mod.NoCredentialStoreError, store: str) -> NoReturn:
+    """Stop a command whose store cannot be used; a locked or unreachable one exits 69."""
+    if exc.state is None:
+        output.fatal(str(exc))
+    output.fatal(
+        f"{exc.state}: {exc}",
+        exit_code=auth_mod.STORE_STATE_EXIT_CODE,
+        fields={"session_state": exc.state, "credential_store": store},
+    )
+
+
 def _warn_if_short_vault_passphrase(passphrase: str) -> None:
     if (
         stores.vault.MIN_PASSPHRASE_LENGTH
@@ -231,13 +242,13 @@ def _ready_store(store: str, command: str) -> None:
     try:
         auth_mod.check_selectable_store(store)
     except auth_mod.NoCredentialStoreError as exc:
-        output.fatal(str(exc))
+        _store_refusal_fatal(exc, store)
     if store == "vault":
         _prepare_vault(command)
     try:
         auth_mod.preflight_store(store)
     except auth_mod.NoCredentialStoreError as exc:
-        output.fatal(str(exc))
+        _store_refusal_fatal(exc, store)
 
 
 def _warn_deprecated_insecure_storage_flag(allow_insecure_storage: bool) -> None:
@@ -292,7 +303,9 @@ def login(
     profile_name = _target_profile(profile, cfg)
     try:
         choice = auth_mod.choose_login_store(profile_name, credential_store)
-    except (auth_mod.NoCredentialStoreError, auth_mod.StoreConflictError) as exc:
+    except auth_mod.NoCredentialStoreError as exc:
+        _store_refusal_fatal(exc, credential_store or "keyring")
+    except auth_mod.StoreConflictError as exc:
         output.fatal(str(exc))
     command = "rvs auth login" + (
         f" --credential-store {choice.store}" if credential_store is not None else ""

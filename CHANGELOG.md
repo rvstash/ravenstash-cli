@@ -6,6 +6,12 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Fixed
+
+- From a terminal on the desktop, a locked Linux keyring shows its unlock dialog once per command. If the dialog fails or is dismissed, the command stops with `store_locked` instead of reporting an unreachable keyring and an error from cleaning up its store check.
+- `rvs auth login` stopped by a locked or unreachable keyring exits with status 69 and reports `session_state` with `--json`, like any other command a store stops.
+- A locked rvs vault no longer gives the unlock instruction twice.
+
 ## [0.18.0rc1] - 2026-12-03
 
 ### Added

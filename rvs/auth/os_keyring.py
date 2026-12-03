@@ -2,9 +2,10 @@
 
 On Linux the keyring is the Secret Service on the D-Bus session bus. Every call
 there has a 3-second limit, and the first call that runs out disables the
-keyring for the rest of the process. A locked collection is unlocked only when
-a terminal is attached, because unlocking shows a desktop dialog; without one
-the call fails with :class:`~rvs.auth.stores.StoreLockedError`.
+keyring for the rest of the process. A locked collection is unlocked, once per
+process, only from a terminal on the desktop, because unlocking shows a desktop
+dialog; otherwise, or when that dialog fails or is dismissed, the call fails
+with :class:`~rvs.auth.stores.StoreLockedError`.
 
 macOS Keychain and Windows Credential Manager calls are not bounded: macOS may
 show an "allow access" dialog that must not be cut off.
@@ -38,7 +39,7 @@ class KeyringUnreachableError(RuntimeError):
 
 
 class KeyringLockedError(RuntimeError):
-    """The keyring is locked and no terminal is attached to unlock it."""
+    """The keyring is locked and cannot be unlocked now."""
 
 
 @dataclass(frozen=True)
@@ -50,13 +51,16 @@ class Probe:
 
 _disabled_reason: str | None = None
 _unlocked_checked = False
+# Why the one unlock attempt of this process failed; later calls reuse it.
+_unlock_failure: str | None = None
 
 
 def reset() -> None:
     """Forget per-process keyring state (used between tests)."""
-    global _disabled_reason, _unlocked_checked
+    global _disabled_reason, _unlocked_checked, _unlock_failure
     _disabled_reason = None
     _unlocked_checked = False
+    _unlock_failure = None
 
 
 def is_linux() -> bool:
@@ -222,15 +226,42 @@ def probe(*, for_auto: bool) -> Probe:
     return Probe("available", name, "The OS keyring is available.")
 
 
-def _ensure_unlocked(what: str) -> float:
-    """Refuse a locked Secret Service without a terminal; return the call timeout."""
-    global _unlocked_checked
+def _unlock_secret_service() -> bool:
+    """Ask the Secret Service to unlock the default collection; return whether it is."""
+    import secretstorage  # pyright: ignore[reportMissingImports]
+
+    connection = secretstorage.dbus_init()
+    try:
+        collection = secretstorage.Collection(connection)
+        dismissed = collection.unlock()
+        return not dismissed and not collection.is_locked()
+    finally:
+        connection.close()
+
+
+def _describe(exc: BaseException) -> str:
+    """Return a D-Bus error's message without jeepney's ``[name] (args,)`` wrapping."""
+    data = getattr(exc, "data", None)
+    if isinstance(data, tuple) and data and isinstance(data[0], str) and data[0]:
+        return data[0]
+    return str(exc) or type(exc).__name__
+
+
+def _ensure_unlocked(what: str) -> None:
+    """Unlock a locked Secret Service once, through its desktop dialog, or refuse.
+
+    Without a terminal on the desktop the keyring is never unlocked. A dialog
+    that fails or is dismissed is not shown again in the same process.
+    """
+    global _unlocked_checked, _unlock_failure
     if not is_linux() or _unlocked_checked:
-        return CALL_TIMEOUT_SECONDS
+        return
+    if _unlock_failure is not None:
+        raise KeyringLockedError(_unlock_failure)
     backend = bounded(_backend, what=what)
     if not _uses_secret_service(backend):
         _unlocked_checked = True
-        return CALL_TIMEOUT_SECONDS
+        return
     if bounded(_secret_service_locked, what="the lock check"):
         if not can_prompt_unlock():
             raise KeyringLockedError(
@@ -240,33 +271,45 @@ def _ensure_unlocked(what: str) -> float:
         from .. import output
 
         output.note("Your keyring is locked; unlock it in the desktop dialog to continue.")
-        return UNLOCK_TIMEOUT_SECONDS
+        try:
+            unlocked = bounded(
+                _unlock_secret_service, what="the unlock", timeout=UNLOCK_TIMEOUT_SECONDS
+            )
+        except KeyringUnreachableError:
+            raise
+        except Exception as exc:
+            _unlock_failure = (
+                f"Your keyring is still locked: its unlock dialog failed ({_describe(exc)})"
+            )
+            raise KeyringLockedError(_unlock_failure) from exc
+        if not unlocked:
+            _unlock_failure = "Your keyring is still locked: its unlock dialog was dismissed"
+            raise KeyringLockedError(_unlock_failure)
     _unlocked_checked = True
-    return CALL_TIMEOUT_SECONDS
 
 
 def get_password(service: str, account: str) -> str | None:
     import keyring
 
-    timeout = _ensure_unlocked("a read")
-    return bounded(lambda: keyring.get_password(service, account), what="a read", timeout=timeout)
+    _ensure_unlocked("a read")
+    return bounded(lambda: keyring.get_password(service, account), what="a read")
 
 
 def set_password(service: str, account: str, secret: str) -> None:
     import keyring
 
-    timeout = _ensure_unlocked("a write")
-    bounded(lambda: keyring.set_password(service, account, secret), what="a write", timeout=timeout)
+    _ensure_unlocked("a write")
+    bounded(lambda: keyring.set_password(service, account, secret), what="a write")
 
 
 def delete_password(service: str, account: str) -> None:
     import keyring
 
-    timeout = _ensure_unlocked("a delete")
+    _ensure_unlocked("a delete")
 
     def delete() -> None:
         if keyring.get_password(service, account) is None:
             return
         keyring.delete_password(service, account)
 
-    bounded(delete, what="a delete", timeout=timeout)
+    bounded(delete, what="a delete")

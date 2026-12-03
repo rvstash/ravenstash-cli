@@ -71,6 +71,25 @@ def _json_lines(text: str) -> list[dict]:
     return [json.loads(line) for line in text.splitlines() if line.startswith("{")]
 
 
+# ── login ─────────────────────────────────────────────────────────────────────
+
+
+def test_login_with_a_locked_keyring_exits_like_a_stopped_command(
+    keyring_presence, json_output, monkeypatch, tmp_path: Path
+) -> None:
+    _isolate(monkeypatch, tmp_path, None)
+    keyring_presence("locked")
+    monkeypatch.setattr(os_keyring, "terminal_attached", lambda: False)
+
+    result = runner.invoke(auth_cmd.app, ["login"])
+
+    assert result.exit_code == 69
+    error = _json_lines(result.output)[-1]
+    assert error["session_state"] == "store_locked"
+    assert error["credential_store"] == "keyring"
+    assert "Your keyring is locked" in error["message"]
+
+
 # ── status ────────────────────────────────────────────────────────────────────
 
 

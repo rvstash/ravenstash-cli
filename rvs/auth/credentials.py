@@ -76,7 +76,15 @@ FILE_STORE_NOTICE = (
 
 
 class NoCredentialStoreError(RuntimeError):
-    """The requested or automatic store cannot be used for a login."""
+    """The requested or automatic store cannot be used for a login.
+
+    ``state`` is set when the store is locked or unreachable rather than
+    unusable here, so the command can exit like any command that store stopped.
+    """
+
+    def __init__(self, message: str, *, state: str | None = None) -> None:
+        super().__init__(message)
+        self.state = state
 
 
 class StoreConflictError(RuntimeError):
@@ -378,6 +386,13 @@ def automatic_login_store(probe: os_keyring.Probe) -> str | None:
     return None
 
 
+def _refuse_keyring(probe: os_keyring.Probe) -> None:
+    reason = _keyring_refusal(probe)
+    if reason is not None:
+        state = {"locked": STORE_LOCKED, "failed": STORE_UNREACHABLE}.get(probe.presence)
+        raise NoCredentialStoreError(reason, state=state)
+
+
 def _keyring_refusal(probe: os_keyring.Probe) -> str | None:
     """Return why a login cannot write to the keyring now, or ``None`` when it can."""
     if probe.presence == "available":
@@ -396,9 +411,7 @@ def _keyring_refusal(probe: os_keyring.Probe) -> str | None:
 def check_selectable_store(store: str) -> None:
     """Refuse an explicitly chosen store that cannot work on this machine."""
     if store == "keyring":
-        reason = _keyring_refusal(os_keyring.probe(for_auto=False))
-        if reason is not None:
-            raise NoCredentialStoreError(reason)
+        _refuse_keyring(os_keyring.probe(for_auto=False))
     elif store == "file":
         if not file_store.supported():
             raise NoCredentialStoreError(
@@ -452,12 +465,10 @@ def choose_login_store(profile: str, requested: str | None = None) -> LoginStore
     if store == "file":
         return LoginStore("file", automatic_file=True)
     if store == "keyring":
-        reason = _keyring_refusal(probe)
-        if reason is not None:
-            raise NoCredentialStoreError(reason)
+        _refuse_keyring(probe)
         return LoginStore("keyring")
     if probe.presence == "failed":
-        raise NoCredentialStoreError(_keyring_refusal(probe) or probe.detail)
+        _refuse_keyring(probe)
     raise NoCredentialStoreError(
         f"No OS keyring is available: {probe.detail.rstrip('.')}. Use RVS_TOKEN for automation."
     )
@@ -468,7 +479,7 @@ def preflight_store(store: str) -> None:
     try:
         _preflight_store(store)
     except StoreStateError as exc:
-        raise NoCredentialStoreError(f"{exc.detail}. {exc.fix}") from exc
+        raise NoCredentialStoreError(f"{exc.detail}. {exc.fix}", state=exc.state) from exc
     except (OSError, RuntimeError) as exc:
         raise NoCredentialStoreError(
             f"The {store} store failed its write/read/delete check: {exc}"
@@ -481,7 +492,13 @@ def _preflight_store(store: str) -> None:
     failure: Exception | None = None
     try:
         _store_set(store, account, probe)
-        if _store_get(store, account) != probe:
+    except StoreStateError:
+        # A locked or unreachable store wrote nothing, and cleaning up would fail too.
+        raise
+    except (OSError, RuntimeError) as exc:
+        failure = exc
+    try:
+        if failure is None and _store_get(store, account) != probe:
             raise RuntimeError("the credential store did not return the probe value")
     except (OSError, RuntimeError, StoreStateError) as exc:
         failure = exc

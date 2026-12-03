@@ -153,14 +153,24 @@ def test_locked_collection_without_terminal_is_never_unlocked(monkeypatch, linux
     assert calls == []
 
 
-def test_locked_collection_in_a_terminal_waits_for_the_desktop_dialog(monkeypatch, linux) -> None:
+class _DBusError(Exception):
+    """Shaped like jeepney's DBusErrorResponse: ``[name] (args,)`` as its text."""
+
+    def __init__(self, name: str, data: tuple[str, ...]) -> None:
+        super().__init__(f"[{name}] {data}")
+        self.name = name
+        self.data = data
+
+
+def _locked_in_a_desktop_terminal(monkeypatch, unlock: Any) -> list[float | None]:
     backend = _SecretServiceBackend()
     backend.secrets["rvs", "default"] = "secret"
     _use_backend(monkeypatch, backend)
     monkeypatch.setattr(os_keyring, "_secret_service_locked", lambda: True)
+    monkeypatch.setattr(os_keyring, "_unlock_secret_service", unlock)
     monkeypatch.setattr(os_keyring, "terminal_attached", lambda: True)
     monkeypatch.setenv("DISPLAY", ":0")
-    timeouts: list[float] = []
+    timeouts: list[float | None] = []
     original = os_keyring.bounded
 
     def tracked(call: Any, *, what: str, timeout: float | None = None) -> Any:
@@ -168,9 +178,58 @@ def test_locked_collection_in_a_terminal_waits_for_the_desktop_dialog(monkeypatc
         return original(call, what=what, timeout=timeout)
 
     monkeypatch.setattr(os_keyring, "bounded", tracked)
+    return timeouts
+
+
+def test_locked_collection_in_a_terminal_waits_for_the_desktop_dialog(
+    monkeypatch, linux, capsys
+) -> None:
+    unlocks: list[int] = []
+
+    def unlock() -> bool:
+        unlocks.append(1)
+        return True
+
+    timeouts = _locked_in_a_desktop_terminal(monkeypatch, unlock)
 
     assert stores.system_get("rvs", "default") == "secret"
-    assert timeouts[-1] == os_keyring.UNLOCK_TIMEOUT_SECONDS
+    assert stores.system_get("rvs", "default") == "secret"
+    assert unlocks == [1]
+    assert os_keyring.UNLOCK_TIMEOUT_SECONDS in timeouts
+    assert capsys.readouterr().err.count("unlock it in the desktop dialog") == 1
+
+
+@pytest.mark.parametrize(
+    ("unlock_result", "message"),
+    [
+        (False, "unlock dialog was dismissed"),
+        (RuntimeError("CLI prompter failed"), r"unlock dialog failed \(CLI prompter failed\)"),
+        (
+            _DBusError("org.freedesktop.zbus.Error", ("CLI prompter failed",)),
+            r"failed \(CLI prompter failed\)$",
+        ),
+    ],
+)
+def test_failed_unlock_dialog_is_store_locked_and_never_shown_again(
+    monkeypatch, linux, capsys, unlock_result: Any, message: str
+) -> None:
+    unlocks: list[int] = []
+
+    def unlock() -> bool:
+        unlocks.append(1)
+        if isinstance(unlock_result, Exception):
+            raise unlock_result
+        return unlock_result
+
+    _locked_in_a_desktop_terminal(monkeypatch, unlock)
+
+    with pytest.raises(stores.StoreLockedError, match=message):
+        stores.system_set("rvs", "default", "secret")
+    with pytest.raises(stores.StoreLockedError, match=message):
+        stores.system_delete("rvs", "default")
+
+    assert unlocks == [1]
+    assert capsys.readouterr().err.count("unlock it in the desktop dialog") == 1
 
 
 def test_non_linux_calls_are_not_bounded(monkeypatch, real_keyring_probe) -> None:
