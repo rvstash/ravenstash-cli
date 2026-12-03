@@ -1,10 +1,12 @@
 import hashlib
 import io
 import os
+import shutil
 import subprocess
 import tarfile
 import zipfile
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 from rvs.runtime import _install
@@ -12,10 +14,6 @@ from rvs.runtime import java as java_rt
 from rvs.runtime import node as node_rt
 from rvs.runtime import python as python_rt
 from rvs.runtime._install import RuntimePlatform
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 LINUX = RuntimePlatform("linux", "x64", "glibc")
@@ -462,95 +460,81 @@ def test_node_reports_unresolvable_version(
     assert _error(capsys) == f"Error: {message}"
 
 
-def _serve_node_checksums(httpx2_mock: Any, checksums: bytes) -> None:
-    root = "https://nodejs.org/dist/v22.11.0"
-    httpx2_mock.add_response(url=f"{root}/SHASUMS256.txt", content=checksums)
-    httpx2_mock.add_response(url=f"{root}/SHASUMS256.txt.sig", content=b"signature")
+NODE_FIXTURES = Path(__file__).parent / "fixtures" / "nodejs"
+NODE_VERSION = "24.23.0"
+NODE_ARCHIVE = f"node-v{NODE_VERSION}-win-x64.zip"
+
+
+def _serve_signed_node_release(httpx2_mock: Any, manifest: bytes | None = None) -> bytes:
+    """Serve a real signed Node.js manifest, optionally with changed contents."""
+    root = f"https://nodejs.org/dist/v{NODE_VERSION}"
+    stem = NODE_FIXTURES / f"v{NODE_VERSION}-SHASUMS256.txt"
+    signed = stem.read_bytes()
+    httpx2_mock.add_response(
+        url=f"{root}/SHASUMS256.txt", content=signed if manifest is None else manifest
+    )
+    httpx2_mock.add_response(
+        url=f"{root}/SHASUMS256.txt.sig", content=stem.with_name(f"{stem.name}.sig").read_bytes()
+    )
+    return signed
+
+
+def _pinned_node_keyring(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    downloads: list[tuple[str, str]] = []
+
+    def download(url: str, dest: Path, *, expected_sha256: str) -> None:
+        downloads.append((url, expected_sha256))
+        shutil.copyfile(NODE_FIXTURES / "release-keys-pubring.kbx", dest)
+
+    monkeypatch.setattr(node_rt, "download", download)
+    return downloads
 
 
 def test_node_archive_digest_comes_from_signature_verified_manifest(
     httpx2_mock: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    archive = "node-v22.11.0-linux-x64.tar.xz"
-    _serve_node_checksums(httpx2_mock, f"{'cd' * 32}  other.tar.xz\n{DIGEST}  {archive}\n".encode())
-    keyring_downloads: list[tuple[str, str]] = []
-    verifications: list[list[str]] = []
-    monkeypatch.setattr(node_rt.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(
-        node_rt,
-        "download",
-        lambda url, dest, *, expected_sha256: keyring_downloads.append((url, expected_sha256)),
-    )
-    monkeypatch.setattr(
-        node_rt.subprocess,
-        "run",
-        lambda command, **_kwargs: (
-            verifications.append(command) or subprocess.CompletedProcess(command, 0, "", "")
-        ),
+    signed = _serve_signed_node_release(httpx2_mock)
+    keyring_downloads = _pinned_node_keyring(monkeypatch)
+    expected = next(
+        line.split()[0]
+        for line in signed.decode().splitlines()
+        if line.endswith(f"  {NODE_ARCHIVE}")
     )
 
-    assert node_rt._verified_archive_digest("22.11.0", archive, tmp_path) == DIGEST
+    assert node_rt._verified_archive_digest(NODE_VERSION, NODE_ARCHIVE, tmp_path) == expected
     assert keyring_downloads == [(node_rt._RELEASE_KEYRING_URL, node_rt._RELEASE_KEYRING_SHA256)]
-    assert verifications == [
-        [
-            "/usr/bin/gpgv",
-            f"--keyring={tmp_path / 'nodejs-release-keyring.kbx'}",
-            str(tmp_path / "SHASUMS256.txt.sig"),
-            str(tmp_path / "SHASUMS256.txt"),
-        ]
-    ]
 
 
-@pytest.mark.parametrize(
-    ("gpgv_exit", "checksums", "message"),
-    [
-        (
-            1,
-            f"{DIGEST}  node-v22.11.0-linux-x64.tar.xz\n",
-            "Node.js release signature verification failed.",
-        ),
-        (
-            0,
-            f"{DIGEST}  node-v22.11.0-darwin-arm64.tar.gz\n",
-            "Node.js signed manifest does not contain node-v22.11.0-linux-x64.tar.xz.",
-        ),
-    ],
-)
-def test_node_archive_digest_rejects_unverified_or_incomplete_manifest(
+def test_node_archive_digest_rejects_a_manifest_the_signature_does_not_cover(
     httpx2_mock: Any,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
-    gpgv_exit: int,
-    checksums: str,
-    message: str,
 ) -> None:
-    _serve_node_checksums(httpx2_mock, checksums.encode())
-    monkeypatch.setattr(node_rt.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(node_rt, "download", lambda url, dest, *, expected_sha256: None)
-    monkeypatch.setattr(
-        node_rt.subprocess,
-        "run",
-        lambda command, **_kwargs: subprocess.CompletedProcess(command, gpgv_exit, "", "BAD"),
-    )
+    signed = (NODE_FIXTURES / f"v{NODE_VERSION}-SHASUMS256.txt").read_bytes()
+    _serve_signed_node_release(httpx2_mock, f"{DIGEST}  {NODE_ARCHIVE}\n".encode() + signed)
+    _pinned_node_keyring(monkeypatch)
 
     with pytest.raises(SystemExit):
-        node_rt._verified_archive_digest("22.11.0", "node-v22.11.0-linux-x64.tar.xz", tmp_path)
+        node_rt._verified_archive_digest(NODE_VERSION, NODE_ARCHIVE, tmp_path)
 
-    assert _error(capsys) == f"Error: {message}"
+    assert _error(capsys).startswith("Error: Node.js release signature verification failed: ")
 
 
-def test_node_archive_digest_requires_gpgv(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+def test_node_archive_digest_requires_the_archive_in_the_signed_manifest(
+    httpx2_mock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(node_rt.shutil, "which", lambda name: None)
+    _serve_signed_node_release(httpx2_mock)
+    _pinned_node_keyring(monkeypatch)
+    archive = f"node-v{NODE_VERSION}-aix-mips.tar.xz"
 
     with pytest.raises(SystemExit):
-        node_rt._verified_archive_digest("22.11.0", "node-v22.11.0-linux-x64.tar.xz", tmp_path)
+        node_rt._verified_archive_digest(NODE_VERSION, archive, tmp_path)
 
-    assert _error(capsys) == (
-        "Error: Node.js installation requires gpgv to verify the signed release manifest."
-    )
+    assert _error(capsys) == f"Error: Node.js signed manifest does not contain {archive}."
 
 
 @pytest.mark.parametrize(

@@ -15,6 +15,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 - A refusal by the account's plan prints Ravenstash's explanation followed by its code, such as `(ArtifactReadLimitExceeded)`, instead of `HTTP 403 Code: message`. An error whose message only repeats its code no longer prints the code twice. With root `--json`, API errors also carry `http_status`, `code`, and `details`.
 
+### Fixed
+
+- `rvs runtime install node` works on Windows, macOS, and Linux systems without GnuPG. It used to stop with "Node.js installation requires gpgv" on a clean Windows or macOS machine. `rvs` now checks the signature of the Node.js release's `SHASUMS256.txt` itself, against the same pinned Node.js release keyring, and accepts the same releases `gpgv` did. When the check fails, the error now says why, for example when a release was signed by a key outside the pinned keyring.
+
 ## [0.19.0] - 2026-12-03
 
 ### Added

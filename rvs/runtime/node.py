@@ -6,15 +6,15 @@ Installs to: ~/.rvs/runtimes/node/<full_version>/
 """
 
 import os
-import shutil
-import subprocess
 import tempfile
-from pathlib import Path, PureWindowsPath
+import time
+from pathlib import Path
 from typing import Any
 
 import httpx2 as httpx
 
 from .. import output
+from ..openpgp import VerificationError, keybox_signing_keys, verify_detached_with_keys
 from ._install import (
     RUNTIMES_DIR,
     download,
@@ -37,22 +37,6 @@ _MAX_SIGNED_MANIFEST_BYTES = 16 * 1024 * 1024
 
 # nodejs.org arch strings
 _ARCH_MAP = {"x64": "x64", "aarch64": "arm64"}
-
-
-def _msys_path(path: Path) -> str:
-    """Translate an absolute Windows path for an MSYS command."""
-    windows_path = PureWindowsPath(path)
-    drive = windows_path.drive.rstrip(":").lower()
-    if not drive:
-        return str(path).replace("\\", "/")
-    remainder = "/".join(windows_path.parts[1:])
-    return f"/{drive}/{remainder}"
-
-
-def _gpgv_path(path: Path, gpgv: str) -> str:
-    if os.name == "nt" and "msys" in gpgv.casefold():
-        return _msys_path(path)
-    return str(path)
 
 
 def _version_key(version: str) -> tuple[int, ...]:
@@ -81,9 +65,6 @@ def _resolve_full_version(version: str) -> str:
 
 
 def _verified_archive_digest(version: str, archive_name: str, temp_dir: Path) -> str:
-    gpgv = shutil.which("gpgv")
-    if not gpgv:
-        output.fatal("Node.js installation requires gpgv to verify the signed release manifest.")
     keyring = temp_dir / "nodejs-release-keyring.kbx"
     checksums = temp_dir / "SHASUMS256.txt"
     signature = temp_dir / "SHASUMS256.txt.sig"
@@ -108,19 +89,15 @@ def _verified_archive_digest(version: str, archive_name: str, temp_dir: Path) ->
                     if downloaded > _MAX_SIGNED_MANIFEST_BYTES:
                         output.fatal("Node.js checksum material exceeds the safety limit.")
                     target.write(chunk)
-    verification = subprocess.run(
-        [
-            gpgv,
-            f"--keyring={_gpgv_path(keyring, gpgv)}",
-            _gpgv_path(signature, gpgv),
-            _gpgv_path(checksums, gpgv),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if verification.returncode != 0:
-        output.fatal("Node.js release signature verification failed.")
+    try:
+        verify_detached_with_keys(
+            checksums.read_bytes(),
+            signature.read_bytes(),
+            keybox_signing_keys(keyring.read_bytes()),
+            now=int(time.time()),
+        )
+    except VerificationError as exc:
+        output.fatal(f"Node.js release signature verification failed: {exc}.")
     for line in checksums.read_text(encoding="utf-8").splitlines():
         digest, separator, filename = line.partition("  ")
         if separator and filename == archive_name:
