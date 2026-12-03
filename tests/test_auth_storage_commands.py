@@ -114,6 +114,8 @@ def test_status_of_a_locked_store_exits_69_without_reading_it(
     _isolate(monkeypatch, tmp_path, "keyring")
     keyring_presence("locked")
     monkeypatch.setattr(auth_mod, "_kr_get", lambda _account: pytest.fail("read the store"))
+    # The macOS fix names the Keychain dialog instead; this test covers the desktop keyring.
+    monkeypatch.setattr(os_keyring, "is_macos", lambda: False)
 
     result = runner.invoke(auth_cmd.app, ["status"])
 

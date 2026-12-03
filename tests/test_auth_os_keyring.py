@@ -64,6 +64,7 @@ def _use_backend(monkeypatch, backend: Any, *, slow: bool = False) -> list[str]:
 @pytest.fixture
 def linux(monkeypatch, real_keyring_probe):
     monkeypatch.setattr(os_keyring, "is_linux", lambda: True)
+    monkeypatch.setattr(os_keyring, "is_macos", lambda: False)
     monkeypatch.setattr(os_keyring, "is_wsl", lambda: False)
     monkeypatch.setattr(os_keyring, "_session_bus_configured", lambda: True)
 

@@ -323,6 +323,8 @@ def test_locked_store_stops_commands_with_a_state_instead_of_another_store(
 
     monkeypatch.setattr(auth_mod, "_kr_get", locked)
     monkeypatch.setattr(stores, "file_set", lambda *_: pytest.fail("wrote another store"))
+    # The macOS fix names the Keychain dialog instead; this test covers the desktop keyring.
+    monkeypatch.setattr(os_keyring, "is_macos", lambda: False)
 
     with pytest.raises(auth_mod.StoreStateError) as raised:
         auth_mod.get_token("default")
