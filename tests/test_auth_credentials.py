@@ -160,7 +160,6 @@ def test_profile_store_honors_pinned_pass_profile(monkeypatch, tmp_path: Path) -
         """
 default_profile = "default"
 credential_store = "auto"
-credential_storage_version = 2
 
 [profiles.default]
 api_url = "https://api.ravenstash.com"

@@ -30,7 +30,6 @@ def _isolate(monkeypatch, tmp_path: Path, store: str | None) -> Path:
     pinned = f'credential_store = "{store}"\n' if store else ""
     (config_dir / "config.toml").write_text(
         f"""schema_version = 2
-credential_storage_version = 2
 default_profile = "default"
 
 [profiles.default]
@@ -41,6 +40,7 @@ refresh_expires_at = "{FUTURE}"
 """,
         encoding="utf-8",
     )
+    (config_dir / "credential-storage-version").write_text("2\n", encoding="utf-8")
     monkeypatch.setattr(cfg_mod, "CONFIG_DIR", config_dir)
     monkeypatch.setattr(cfg_mod, "CONFIG_FILE", config_dir / "config.toml")
     monkeypatch.setattr(cfg_mod, "PROFILE_ENV_FILE", config_dir / "profiles.env")

@@ -23,11 +23,14 @@ FUTURE = "2099-01-01T00:00:00+00:00"
 PAST = "2000-01-01T00:00:00+00:00"
 
 
-def _isolate(monkeypatch, tmp_path: Path, content: str) -> Path:
+def _isolate(monkeypatch, tmp_path: Path, content: str, *, upgraded: bool = True) -> Path:
     config_dir = tmp_path / ".rvs"
     config_dir.mkdir(mode=0o700, parents=True)
     config_file = config_dir / "config.toml"
     normalized = content.strip()
+    if upgraded:
+        # An installation the one-time storage upgrade already ran on.
+        (config_dir / "credential-storage-version").write_text("2\n", encoding="utf-8")
     if "schema_version" not in normalized:
         normalized = f"schema_version = 2\n{normalized}"
     config_file.write_text(normalized + "\n", encoding="utf-8")
@@ -44,7 +47,6 @@ def _profile(
 ) -> str:
     pinned = f'credential_store = "{store}"\n' if store else ""
     return f"""
-credential_storage_version = 2
 default_profile = "default"
 
 [profiles.default]
@@ -180,7 +182,7 @@ def test_global_default_applies_to_new_logins(
     _isolate(
         monkeypatch,
         tmp_path,
-        'credential_storage_version = 2\ncredential_store = "vault"\ndefault_profile = "x"',
+        'credential_store = "vault"\ndefault_profile = "x"',
     )
     keyring_presence("available")
 
@@ -367,11 +369,13 @@ def test_move_session_holds_the_refresh_lock_throughout(
             events.append("unlock")
 
     monkeypatch.setattr(auth_mod, "_profile_refresh_lock", tracked)
-    monkeypatch.setattr(
-        cfg_mod,
-        "set_profile_metadata",
-        lambda profile, **kwargs: events.append(f"pin {kwargs['credential_store']}"),
-    )
+    original_pin = cfg_mod.set_profile_metadata
+
+    def tracked_pin(profile: str, **kwargs: Any) -> None:
+        events.append(f"pin {kwargs['credential_store']}")
+        original_pin(profile, **kwargs)
+
+    monkeypatch.setattr(cfg_mod, "set_profile_metadata", tracked_pin)
     original_get = keyring.get
     monkeypatch.setattr(
         auth_mod, "_kr_get", lambda account: events.append("read") or original_get(account)
@@ -428,7 +432,7 @@ def test_moving_a_signed_out_profile_only_pins_it(monkeypatch, tmp_path: Path) -
     _isolate(
         monkeypatch,
         tmp_path,
-        'credential_storage_version = 2\n[profiles.default]\napi_url = "https://api.ravenstash.com"',
+        '[profiles.default]\napi_url = "https://api.ravenstash.com"',
     )
 
     result = auth_mod.move_session("default", "file")
@@ -555,7 +559,7 @@ def warnings(monkeypatch) -> list[str]:
 def test_upgrade_pins_profiles_before_resetting_a_vault_default(
     monkeypatch, tmp_path: Path, warnings: list[str]
 ) -> None:
-    _isolate(monkeypatch, tmp_path, _legacy_config("vault", None))
+    _isolate(monkeypatch, tmp_path, _legacy_config("vault", None), upgraded=False)
 
     migrations.ensure_migrated()
     cfg = cfg_mod.load()
@@ -563,7 +567,7 @@ def test_upgrade_pins_profiles_before_resetting_a_vault_default(
     assert cfg.profiles["default"].credential_store == "vault"
     assert cfg.profiles["idle"].credential_store is None
     assert cfg.credential_store == "auto"
-    assert cfg.credential_storage_version == 2
+    assert (cfg_mod.CONFIG_DIR / "credential-storage-version").read_text() == "2\n"
     assert any("changed from 'vault' to 'auto'" in message for message in warnings)
     assert any("rvs vault, which gives extra protection" in message for message in warnings)
 
@@ -572,7 +576,7 @@ def test_upgrade_pins_profiles_before_resetting_a_vault_default(
 def test_upgrade_pins_auto_profiles_where_older_releases_found_them(
     monkeypatch, tmp_path: Path, warnings: list[str]
 ) -> None:
-    _isolate(monkeypatch, tmp_path, _legacy_config("auto", None))
+    _isolate(monkeypatch, tmp_path, _legacy_config("auto", None), upgraded=False)
     monkeypatch.setattr(auth_mod, "_keyring_available", lambda: True)
 
     migrations.ensure_migrated()
@@ -585,7 +589,9 @@ def test_upgrade_pins_auto_profiles_where_older_releases_found_them(
 def test_upgrade_converts_plaintext_profiles_and_their_file(
     monkeypatch, tmp_path: Path, warnings: list[str]
 ) -> None:
-    config_dir = _isolate(monkeypatch, tmp_path, _legacy_config("plaintext", "plaintext"))
+    config_dir = _isolate(
+        monkeypatch, tmp_path, _legacy_config("plaintext", "plaintext"), upgraded=False
+    )
     legacy = config_dir / "credentials.plaintext.json"
     descriptor = os.open(legacy, os.O_WRONLY | os.O_CREAT, 0o600)
     with os.fdopen(descriptor, "w") as stream:
@@ -605,7 +611,7 @@ def test_upgrade_converts_plaintext_profiles_and_their_file(
 def test_upgrade_keeps_pinned_stores(
     monkeypatch, tmp_path: Path, warnings: list[str], store: str
 ) -> None:
-    _isolate(monkeypatch, tmp_path, _legacy_config("auto", store))
+    _isolate(monkeypatch, tmp_path, _legacy_config("auto", store), upgraded=False)
 
     migrations.ensure_migrated()
 
@@ -616,7 +622,7 @@ def test_upgrade_keeps_pinned_stores(
 
 @posix_only
 def test_upgrade_runs_once(monkeypatch, tmp_path: Path, warnings: list[str]) -> None:
-    _isolate(monkeypatch, tmp_path, _legacy_config("vault", "vault"))
+    _isolate(monkeypatch, tmp_path, _legacy_config("vault", "vault"), upgraded=False)
 
     migrations.ensure_migrated()
     count = len(warnings)
@@ -630,7 +636,9 @@ def test_upgrade_runs_once(monkeypatch, tmp_path: Path, warnings: list[str]) -> 
 def test_windows_upgrade_moves_plaintext_sessions_to_credential_manager(
     monkeypatch, tmp_path: Path, keyring: Any, warnings: list[str]
 ) -> None:
-    config_dir = _isolate(monkeypatch, tmp_path, _legacy_config("plaintext", "plaintext"))
+    config_dir = _isolate(
+        monkeypatch, tmp_path, _legacy_config("plaintext", "plaintext"), upgraded=False
+    )
     monkeypatch.setattr(file_store, "supported", lambda: False)
     monkeypatch.setattr(
         file_store,
@@ -657,7 +665,7 @@ def test_fresh_installation_needs_no_upgrade(monkeypatch, tmp_path: Path) -> Non
     migrations.ensure_migrated()
     cfg_mod.set_credential_store("file")
 
-    assert cfg_mod.load().credential_storage_version == 2
+    assert (cfg_mod.CONFIG_DIR / "credential-storage-version").read_text() == "2\n"
 
 
 @posix_only
@@ -693,7 +701,7 @@ def test_pass_session_stays_in_pass_until_the_retiring_release(
 def test_upgrade_is_postponed_in_a_read_only_home(
     monkeypatch, tmp_path: Path, warnings: list[str]
 ) -> None:
-    _isolate(monkeypatch, tmp_path, _legacy_config("vault", "vault"))
+    _isolate(monkeypatch, tmp_path, _legacy_config("vault", "vault"), upgraded=False)
 
     @contextmanager
     def read_only(_path: object) -> Iterator[None]:
@@ -703,17 +711,19 @@ def test_upgrade_is_postponed_in_a_read_only_home(
     with monkeypatch.context() as patch:
         patch.setattr(migrations.locks, "exclusive_lock", read_only)
         migrations.ensure_migrated()
-        assert cfg_mod.load().credential_storage_version == 1
+        assert not (cfg_mod.CONFIG_DIR / "credential-storage-version").exists()
 
     migrations.ensure_migrated()
 
-    assert cfg_mod.load().credential_storage_version == 2
+    assert (cfg_mod.CONFIG_DIR / "credential-storage-version").read_text() == "2\n"
 
 
 def test_windows_upgrade_keeps_an_unreadable_plaintext_file(
     monkeypatch, tmp_path: Path, keyring: Any, warnings: list[str]
 ) -> None:
-    config_dir = _isolate(monkeypatch, tmp_path, _legacy_config("plaintext", "plaintext"))
+    config_dir = _isolate(
+        monkeypatch, tmp_path, _legacy_config("plaintext", "plaintext"), upgraded=False
+    )
     monkeypatch.setattr(file_store, "supported", lambda: False)
 
     def unreadable() -> dict[str, str]:
@@ -730,3 +740,191 @@ def test_windows_upgrade_keeps_an_unreadable_plaintext_file(
     assert profile.credential_store is None
     assert profile.credential_type is None
     assert keyring.values == {}
+
+
+# ── second review follow-ups ──────────────────────────────────────────────────
+
+
+def _lock_files_unavailable(monkeypatch) -> None:
+    from rvs.auth import locks
+
+    def read_only(_path: object) -> int:
+        raise locks.LockUnavailableError(30, "Read-only file system")
+
+    monkeypatch.setattr(locks, "_open_lock_file", read_only)
+
+
+def test_read_only_home_uses_the_valid_token_instead_of_crashing(
+    monkeypatch, tmp_path: Path, keyring: Any
+) -> None:
+    _isolate(monkeypatch, tmp_path, _profile("keyring"))
+    _seed("keyring", keyring, keyring)
+    monkeypatch.setattr(auth_mod, "_stored_profile_expired", lambda profile: True)
+    _lock_files_unavailable(monkeypatch)
+    monkeypatch.setattr(auth_mod.httpx, "Client", _NoRefreshClient)
+
+    assert auth_mod.get_token("default") == "access"
+
+
+def test_read_only_home_stops_with_store_read_only_once_expired(
+    monkeypatch, tmp_path: Path, keyring: Any
+) -> None:
+    _isolate(monkeypatch, tmp_path, _profile("keyring", expires_at=PAST))
+    _seed("keyring", keyring, keyring)
+    _lock_files_unavailable(monkeypatch)
+    monkeypatch.setattr(auth_mod.httpx, "Client", _NoRefreshClient)
+
+    with pytest.raises(auth_mod.StoreStateError) as raised:
+        auth_mod.get_token("default")
+
+    assert raised.value.state == auth_mod.STORE_READ_ONLY
+    assert keyring.values["default:refresh"] == "refresh"
+
+
+def test_unwritable_home_makes_a_keyring_session_read_only(
+    monkeypatch, tmp_path: Path, keyring_presence
+) -> None:
+    _isolate(monkeypatch, tmp_path, _profile("keyring"))
+    keyring_presence("available")
+    monkeypatch.setattr(auth_mod, "_config_writable", lambda: False)
+
+    assert auth_mod.session_state("default") == auth_mod.STORE_READ_ONLY
+
+
+def test_an_unknown_pinned_store_is_never_replaced(monkeypatch, tmp_path: Path) -> None:
+    _isolate(monkeypatch, tmp_path, _profile("agent-vault"))
+    monkeypatch.setenv("RVS_CREDENTIAL_STORE", "file")
+
+    with pytest.raises(auth_mod.StoreConflictError, match="does not know"):
+        auth_mod.profile_store("default")
+
+
+@posix_only
+def test_login_replaces_an_unknown_pinned_store(
+    monkeypatch, tmp_path: Path, keyring_presence
+) -> None:
+    _isolate(monkeypatch, tmp_path, _profile("agent-vault"))
+    keyring_presence("absent")
+
+    assert auth_mod.choose_login_store("default").store == "file"
+
+
+@posix_only
+def test_move_follows_the_pinned_store_whatever_the_environment_says(
+    monkeypatch, tmp_path: Path, keyring: Any
+) -> None:
+    _isolate(monkeypatch, tmp_path, _profile("keyring"))
+    _seed("keyring", keyring, keyring)
+    monkeypatch.setenv("RVS_CREDENTIAL_STORE", "file")
+
+    result = auth_mod.move_session("default", "file")
+
+    assert (result.source, result.moved) == ("keyring", True)
+    assert file_store.get("default") == "access"
+
+
+@posix_only
+def test_move_keeps_the_source_when_a_concurrent_save_drops_the_pin(
+    monkeypatch, tmp_path: Path, keyring: Any
+) -> None:
+    _isolate(monkeypatch, tmp_path, _profile("keyring"))
+    _seed("keyring", keyring, keyring)
+    monkeypatch.setattr(cfg_mod, "set_profile_metadata", lambda profile, **kwargs: None)
+
+    result = auth_mod.move_session("default", "file")
+
+    assert result.leftover_error is not None
+    assert keyring.values == {"default": "access", "default:refresh": "refresh"}
+    assert cfg_mod.load().profiles["default"].credential_store == "keyring"
+
+
+def test_a_slow_keyring_gets_more_time_for_a_rotated_token(monkeypatch) -> None:
+    import time
+
+    monkeypatch.setattr(os_keyring, "is_linux", lambda: True)
+    monkeypatch.setattr(os_keyring, "CALL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(os_keyring, "PATIENT_TIMEOUT_SECONDS", 2.0)
+
+    with os_keyring.patient():
+        assert os_keyring.bounded(lambda: time.sleep(0.2) or "saved", what="a write") == "saved"
+    with pytest.raises(os_keyring.KeyringUnreachableError):
+        os_keyring.bounded(lambda: time.sleep(0.2), what="a write")
+
+
+def test_unlock_prompts_need_a_desktop_on_linux(monkeypatch) -> None:
+    monkeypatch.setattr(os_keyring, "terminal_attached", lambda: True)
+    monkeypatch.setattr(os_keyring, "is_linux", lambda: True)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert os_keyring.can_prompt_unlock() is False
+
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    assert os_keyring.can_prompt_unlock() is True
+
+
+def test_lock_probe_never_creates_a_default_collection(monkeypatch) -> None:
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    class ItemNotFoundException(Exception):  # noqa: N818 - secretstorage's name
+        pass
+
+    def missing(_connection: object) -> None:
+        raise ItemNotFoundException
+
+    closed: list[bool] = []
+    secretstorage = ModuleType("secretstorage")
+    secretstorage.dbus_init = lambda: SimpleNamespace(close=lambda: closed.append(True))  # type: ignore[attr-defined]
+    secretstorage.Collection = missing  # type: ignore[attr-defined]
+    secretstorage.get_default_collection = lambda *_: pytest.fail("created a collection")  # type: ignore[attr-defined]
+    exceptions = ModuleType("secretstorage.exceptions")
+    exceptions.ItemNotFoundException = ItemNotFoundException  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "secretstorage", secretstorage)
+    monkeypatch.setitem(sys.modules, "secretstorage.exceptions", exceptions)
+
+    assert os_keyring._secret_service_locked() is True
+    assert closed == [True]
+
+
+@posix_only
+def test_default_chosen_before_the_upgrade_survives_it(
+    monkeypatch, tmp_path: Path, warnings: list[str]
+) -> None:
+    from rvs.auth import commands as auth_cmd
+    from typer.testing import CliRunner
+
+    _isolate(monkeypatch, tmp_path, _legacy_config("auto", "keyring"), upgraded=False)
+
+    result = CliRunner().invoke(auth_cmd.app, ["storage", "set", "vault", "--default"])
+    migrations.ensure_migrated()
+
+    assert result.exit_code == 0, result.output
+    assert cfg_mod.load().credential_store == "vault"
+
+
+def test_a_default_this_platform_cannot_use_is_refused(monkeypatch, tmp_path: Path) -> None:
+    from rvs.auth import commands as auth_cmd
+    from typer.testing import CliRunner
+
+    _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
+    monkeypatch.setattr(file_store, "supported", lambda: False)
+
+    result = CliRunner().invoke(auth_cmd.app, ["storage", "set", "file", "--default"])
+
+    assert result.exit_code == 1
+    assert cfg_mod.load().credential_store == "auto"
+
+
+@posix_only
+def test_deprecated_setup_still_sets_the_default(monkeypatch, tmp_path: Path) -> None:
+    from rvs.auth import commands as auth_cmd
+    from typer.testing import CliRunner
+
+    _isolate(monkeypatch, tmp_path, 'default_profile = "default"')
+
+    result = CliRunner().invoke(
+        auth_cmd.app, ["storage", "setup", "--store", "plaintext", "--allow-insecure-storage"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert cfg_mod.load().credential_store == "file"

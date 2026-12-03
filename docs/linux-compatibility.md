@@ -26,8 +26,8 @@ The glibc artifacts are built on Ubuntu 20.04. Each glibc build installs the Deb
 
 - macOS uses Keychain and Windows uses Credential Manager through Python Keyring.
 - Linux desktops use Secret Service providers such as GNOME Keyring or KWallet. Every Secret Service call has a 3-second limit; the first one that runs out disables the keyring for the rest of the command, which then stops with `store_unreachable`. WSL never probes the Secret Service automatically.
-- A Linux keyring that exists but is locked is never treated as missing. In a terminal its own unlock dialog may appear; without one, `rvs` stops and asks you to unlock it, and never falls back to the file.
-- Without any keyring (no D-Bus session, WSL, SSH, servers, containers), the session goes to `~/.rvs/credentials.json`, encrypted with a random key kept next to it in `~/.rvs/credentials.key`. Both are readable only by your user, so this is obfuscation rather than protection. Every write holds a file lock, so parallel commands never lose a rotated sign-in.
+- A Linux keyring that exists but is locked is never treated as missing. In a terminal of a desktop session (with `DISPLAY` or `WAYLAND_DISPLAY`), its own unlock dialog may appear; otherwise, including over SSH, `rvs` stops and asks you to unlock it, and never falls back to the file. Checking whether the keyring is locked never creates or unlocks a keyring.
+- Without any keyring (no D-Bus session: WSL, servers, containers, SSH sessions without a desktop session), the session goes to `~/.rvs/credentials.json`, encrypted with a random key kept next to it in `~/.rvs/credentials.key`. Both are readable only by your user, so this is obfuscation rather than protection. Every write holds a file lock, so parallel commands never lose a rotated sign-in.
 - The rvs vault is an opt-in, passphrase-protected store whose in-memory agent uses a protected Unix socket. It is not offered on Windows.
 - `pass` is deprecated. Existing sessions keep working until they are moved with `rvs auth storage set`.
 - `RVS_TOKEN` works without a credential store for CI and other headless use.

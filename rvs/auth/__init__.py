@@ -16,6 +16,7 @@ from .credentials import (
     StoreConflictError,
     StoreStateError,
     automatic_login_store,
+    can_unlock,
     check_selectable_store,
     choose_login_store,
     credential_needs_refresh,
@@ -44,6 +45,7 @@ from .credentials import (
     store_state_error,
     token_source,
 )
+from .migrations import ensure_migrated as ensure_storage_upgraded
 
 
 __all__ = [
@@ -62,6 +64,7 @@ __all__ = [
     "StoreConflictError",
     "StoreStateError",
     "automatic_login_store",
+    "can_unlock",
     "check_selectable_store",
     "choose_login_store",
     "credential_needs_refresh",
@@ -72,6 +75,7 @@ __all__ = [
     "delete_token_from_store",
     "discard_device_refresh_token",
     "display_credential_type",
+    "ensure_storage_upgraded",
     "get_refresh_token",
     "get_token",
     "is_refreshable_credential_type",

@@ -2,6 +2,7 @@
 
 import importlib
 import os
+import stat
 from contextlib import contextmanager
 from typing import IO, TYPE_CHECKING, Any
 
@@ -22,19 +23,36 @@ fcntl = _optional_module("fcntl")
 msvcrt = _optional_module("msvcrt")
 
 
+class LockUnavailableError(OSError):
+    """The lock file could not be created or opened, for example on a read-only home."""
+
+
+def _open_lock_file(lock_path: Path) -> int:
+    try:
+        directory = lock_path.parent
+        if not directory.is_dir():
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name != "nt" and stat.S_IMODE(directory.stat().st_mode) & 0o077:
+            # Only tighten: never make a deliberately read-only directory writable.
+            directory.chmod(0o700)
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as exc:
+        raise LockUnavailableError(exc.errno, f"Cannot open lock {lock_path}: {exc}") from exc
+    return descriptor
+
+
 @contextmanager
 def exclusive_lock(lock_path: Path) -> Iterator[None]:
     """Hold an exclusive OS lock on *lock_path* until the block ends.
 
     The lock is not reentrant: a second ``exclusive_lock`` on the same path in
-    the same process waits for the first one, so callers never nest it.
+    the same process waits for the first one, so callers never nest it. A lock
+    file that cannot be opened raises :class:`LockUnavailableError` before the
+    block runs.
     """
-    lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock_path.parent.chmod(0o700)
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    descriptor = _open_lock_file(lock_path)
     lock_file: IO[bytes] | None = None
     try:
-        os.chmod(lock_path, 0o600)
         lock_file = os.fdopen(descriptor, "rb", closefd=True)
         descriptor = -1
         if fcntl is not None:

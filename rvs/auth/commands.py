@@ -409,10 +409,10 @@ def keyring_doctor(
 
 @storage_app.command("setup", hidden=True)
 def credential_storage_setup(
-    store: str = typer.Option(
-        "vault",
+    store: str | None = typer.Option(
+        None,
         "--store",
-        help="Store to prepare: vault or file.",
+        help="Store to prepare and use for future logins: keyring, file, or vault.",
     ),
     allow_insecure_storage: bool = typer.Option(
         False,
@@ -426,11 +426,16 @@ def credential_storage_setup(
         "`rvs auth storage setup` is deprecated. Use `rvs auth storage set STORE` to move a "
         "session, or `rvs auth storage set STORE --default` for future logins."
     )
+    if store is None:
+        output.info("No setup is needed: `rvs auth login` chooses a store automatically.")
+        return
     try:
         normalized = auth_mod.normalize_store(store)
     except ValueError as exc:
         output.fatal(str(exc))
     _ready_store(normalized, f"rvs auth storage setup --store {normalized}")
+    # As in earlier releases, the prepared store becomes the default for new logins.
+    _set_default_store(normalized)
     output.success(f"Credential storage is ready using '{normalized}'.")
 
 
@@ -491,6 +496,24 @@ def credential_storage_change_passphrase() -> None:
     output.success("rvs vault passphrase changed.")
 
 
+def _set_default_store(store: str) -> None:
+    """Save the store for future logins of new profiles, after the one-time upgrade."""
+    # The upgrade resets old defaults; running it first keeps this choice.
+    auth_mod.ensure_storage_upgraded()
+    if store in {"file", "vault"}:
+        # A store this platform cannot use would make every new login fail.
+        try:
+            auth_mod.check_selectable_store(store)
+        except auth_mod.NoCredentialStoreError as exc:
+            output.fatal(str(exc))
+    elif store == "keyring":
+        try:
+            auth_mod.check_selectable_store(store)
+        except auth_mod.NoCredentialStoreError as exc:
+            output.warn(str(exc))
+    cfg_mod.set_credential_store(store)
+
+
 @storage_app.command("set")
 def storage_set(
     store: str = typer.Argument(
@@ -514,12 +537,7 @@ def storage_set(
     if default:
         if profile:
             output.fatal("Use either `--default` or `--profile`, not both.")
-        if normalized != "auto":
-            try:
-                auth_mod.check_selectable_store(normalized)
-            except auth_mod.NoCredentialStoreError as exc:
-                output.warn(str(exc))
-        cfg_mod.set_credential_store(normalized)
+        _set_default_store(normalized)
         output.success(
             f"New logins of new profiles will use '{normalized}'. Existing sessions keep "
             "their store; move one with `rvs auth storage set STORE`."
@@ -640,7 +658,7 @@ def status(
     # A read-only store still serves a valid access token, and a locked one can
     # be unlocked from a terminal; only reading tells whether the session works.
     readable = state in {auth_mod.READY, auth_mod.TOKEN_ENV, auth_mod.STORE_READ_ONLY} or (
-        state == auth_mod.STORE_LOCKED and os_keyring.terminal_attached()
+        state == auth_mod.STORE_LOCKED and auth_mod.can_unlock(profile_name)
     )
     if readable and not origin_error:
         try:

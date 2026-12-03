@@ -108,7 +108,8 @@ def _state_fix(state: str, store: str) -> str:
                 "the session out of pass with `rvs auth storage set keyring` (or `file`)."
             )
         return (
-            "Unlock your keyring (log in to your desktop session) or run the command in a terminal."
+            "Unlock your keyring (log in to your desktop session) or run the command in a "
+            "terminal on your desktop."
         )
     if state == STORE_READ_ONLY:
         return (
@@ -117,8 +118,7 @@ def _state_fix(state: str, store: str) -> str:
         )
     if store == "keyring":
         return (
-            "Run `rvs auth storage doctor`. If no keyring can run here, switch with "
-            "`rvs auth storage set file` or sign in again with "
+            "Run `rvs auth storage doctor`. If no keyring can run here, sign in again with "
             "`rvs auth login --credential-store file`."
         )
     return "Run `rvs auth storage doctor`."
@@ -287,14 +287,25 @@ def _env_store() -> str | None:
         raise StoreConflictError(f"RVS_CREDENTIAL_STORE is invalid: {exc}") from exc
 
 
-def _pinned(cfg: RvsConfig, profile: str) -> str | None:
+def _pinned(cfg: RvsConfig, profile: str, *, strict: bool = True) -> str | None:
+    """Return *profile*'s pinned store; an unknown one is an error unless not ``strict``.
+
+    An unknown name usually comes from a newer release. Using another store
+    instead would break the one-store rule, so only a new login replaces it.
+    """
     p = cfg.profiles.get(profile)
     if p is None or not p.credential_store or p.credential_store == "auto":
         return None
     try:
         return normalize_store(p.credential_store, allow_pass=True)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        if not strict:
+            return None
+        raise StoreConflictError(
+            f"Profile '{profile}' keeps its session in '{p.credential_store}', which this rvs "
+            f"release does not know. Update rvs, or sign in again with "
+            f"`rvs auth login --profile {profile}`."
+        ) from exc
 
 
 def _default_store(cfg: RvsConfig) -> str | None:
@@ -332,9 +343,8 @@ def profile_store(profile: str) -> str | None:
         if env is not None and env != pinned:
             raise StoreConflictError(
                 f"RVS_CREDENTIAL_STORE is '{env}', but profile '{profile}' keeps its session "
-                f"in '{pinned}'. Unset RVS_CREDENTIAL_STORE, move the session with "
-                f"`rvs auth storage set {env}`, or sign in again with "
-                f"`rvs auth login --credential-store {env}`."
+                f"in '{pinned}'. Unset RVS_CREDENTIAL_STORE, or move the session with "
+                f"`rvs auth storage set {env} --profile {profile}`."
             )
         return pinned
     if env is not None:
@@ -351,7 +361,7 @@ class LoginStore:
 
 _LOCKED_KEYRING_AT_LOGIN = (
     "Your keyring is locked. Unlock it (log in to your desktop session) or run "
-    "`rvs auth login` in a terminal."
+    "`rvs auth login` in a terminal on your desktop."
 )
 
 
@@ -373,7 +383,7 @@ def _keyring_refusal(probe: os_keyring.Probe) -> str | None:
     if probe.presence == "available":
         return None
     if probe.presence == "locked":
-        return None if os_keyring.terminal_attached() else _LOCKED_KEYRING_AT_LOGIN
+        return None if os_keyring.can_prompt_unlock() else _LOCKED_KEYRING_AT_LOGIN
     if probe.presence == "failed":
         return (
             f"The OS keyring check failed: {probe.detail.rstrip('.')}. Run "
@@ -428,7 +438,7 @@ def choose_login_store(profile: str, requested: str | None = None) -> LoginStore
             )
         explicit = env
     if explicit is None:
-        pinned = _pinned(cfg, profile)
+        pinned = _pinned(cfg, profile, strict=False)
         explicit = pinned if pinned != "pass" else None
     if explicit is None:
         default = _default_store(cfg)
@@ -555,6 +565,16 @@ def store_state(store: str) -> str:
     return STORE_UNREACHABLE
 
 
+def _config_writable() -> bool:
+    """Return whether a refresh can update ``~/.rvs`` (lock, pending operation, metadata)."""
+    from .. import config as cfg_mod
+
+    directory = cfg_mod.CONFIG_DIR
+    if not os.access(directory, os.W_OK):
+        return False
+    return not cfg_mod.CONFIG_FILE.exists() or os.access(cfg_mod.CONFIG_FILE, os.W_OK)
+
+
 def session_state(profile: str) -> str:
     """Return *profile*'s session state from metadata and store probes only."""
     from .. import config as cfg_mod
@@ -570,10 +590,25 @@ def session_state(profile: str) -> str:
     store = profile_store(profile)
     if store is None:
         return SIGNED_OUT
-    return store_state(store)
+    state = store_state(store)
+    if state == READY and not _config_writable():
+        return STORE_READ_ONLY
+    return state
 
 
 STORE_STATES = frozenset({STORE_LOCKED, STORE_UNREACHABLE, STORE_READ_ONLY})
+
+
+def _can_unlock(store: str | None) -> bool:
+    """Return whether *store*'s unlock prompt can reach the user now."""
+    if store == "keyring":
+        return os_keyring.can_prompt_unlock()
+    return os_keyring.terminal_attached()
+
+
+def can_unlock(profile: str) -> bool:
+    """Return whether *profile*'s locked store could be unlocked interactively now."""
+    return _can_unlock(profile_store(profile))
 
 
 def store_state_error(profile: str, *, allow_unlock: bool = True) -> StoreStateError | None:
@@ -585,7 +620,7 @@ def store_state_error(profile: str, *, allow_unlock: bool = True) -> StoreStateE
     state = session_state(profile)
     if state not in STORE_STATES:
         return None
-    if state == STORE_LOCKED and allow_unlock and os_keyring.terminal_attached():
+    if state == STORE_LOCKED and allow_unlock and _can_unlock(profile_store(profile)):
         return None
     store = profile_store(profile) or "unknown"
     details = {
@@ -740,146 +775,180 @@ def refresh_expiring_credential(
 ) -> str | None:
     """Refresh an expired expiring device credential for *profile*.
 
-    A store that cannot take the rotated token is never asked to: the current
-    access token is used while it is valid, then the command stops with
-    ``store_read_only``. A retired refresh route raises
+    A store or ``~/.rvs`` that cannot take the rotated token is never asked to:
+    the current access token is used while it is valid, then the command stops
+    with ``store_read_only``. A retired refresh route raises
     :class:`~rvs.client.ApiRouteRetiredError`.
+    """
+    initial_store = profile_store(profile)
+    if initial_store is None:
+        return None
+    initial_refresh_token = _store_get(initial_store, _refresh_profile(profile))
+    if not (_config_writable() and _store_writable(initial_store)):
+        return _without_refresh(profile, initial_store)
+    try:
+        with _profile_refresh_lock(profile):
+            access_token, refreshed_api_url = _refresh_locked(
+                profile, initial_refresh_token, stale_access_token, http_client
+            )
+    except locks.LockUnavailableError:
+        # The lock file cannot be created: ~/.rvs is read-only after all.
+        return _without_refresh(profile, initial_store)
+    if access_token is not None and refreshed_api_url is not None:
+        # Product discovery is outside the refresh lock and never fails the refresh,
+        # unless the API reports that this rvs release is no longer supported.
+        from ..artifacts.meta import sync_native_registries
+
+        sync_native_registries(profile, refreshed_api_url, http_client=http_client)
+    return access_token
+
+
+def _without_refresh(profile: str, store: str) -> str:
+    """Use the stored access token while it is valid, since the store cannot take a new one."""
+    current = _store_get(store, profile)
+    if current is not None and _access_token_unexpired(profile):
+        return current
+    raise _state_error(
+        STORE_READ_ONLY,
+        store,
+        f"The {store} store or ~/.rvs cannot be written, so the session cannot refresh",
+    )
+
+
+def _refresh_locked(
+    profile: str,
+    initial_refresh_token: str | None,
+    stale_access_token: str | None,
+    http_client: httpx.Client | None,
+) -> tuple[str | None, str | None]:
+    """Refresh with the profile's refresh lock held.
+
+    Returns the access token to use and, when the server rotated the pair, the
+    API that issued it.
     """
     from .. import config as cfg_mod
     from ..client import check_route_lifecycle, retry_rate_limited
 
-    initial_store = profile_store(profile)
-    initial_refresh_token = (
-        _store_get(initial_store, _refresh_profile(profile)) if initial_store else None
+    store = profile_store(profile)
+    if store is None:
+        return None, None
+
+    cfg = cfg_mod.load()
+    p = cfg.profiles.get(profile)
+    if not p or not is_refreshable_credential_type(p.credential_type):
+        return None, None
+    if not p.credential_origin_matches():
+        # Never send a refresh token to an API other than the one that issued it.
+        logger.info("Refusing to refresh profile %s against another API origin", profile)
+        return None, None
+    issuer_api_url = p.credential_origin_url
+
+    refresh_token = _store_get(store, _refresh_profile(profile))
+    if not refresh_token:
+        return None, None
+    current_access_token = _store_get(store, profile)
+    refresh_was_rotated = (
+        initial_refresh_token is not None and refresh_token != initial_refresh_token
     )
+    access_was_replaced = (
+        stale_access_token is not None
+        and current_access_token is not None
+        and current_access_token != stale_access_token
+    )
+    if current_access_token is not None and (refresh_was_rotated or access_was_replaced):
+        return current_access_token, None
 
-    with _profile_refresh_lock(profile):
-        store = profile_store(profile)
-        if store is None:
-            return None
+    if not _store_writable(store):
+        return _without_refresh(profile, store), None
 
-        cfg = cfg_mod.load()
-        p = cfg.profiles.get(profile)
-        if not p or not is_refreshable_credential_type(p.credential_type):
-            return None
-        if not p.credential_origin_matches():
-            # Never send a refresh token to an API other than the one that issued it.
-            logger.info("Refusing to refresh profile %s against another API origin", profile)
-            return None
-        issuer_api_url = p.credential_origin_url
+    from .refresh_operation import pending_refresh_operation
 
-        refresh_token = _store_get(store, _refresh_profile(profile))
-        if not refresh_token:
-            return None
-        current_access_token = _store_get(store, profile)
-        refresh_was_rotated = (
-            initial_refresh_token is not None and refresh_token != initial_refresh_token
+    try:
+        operation_id, pending_operation = pending_refresh_operation(
+            cfg_mod.CONFIG_DIR, profile, refresh_token
         )
-        access_was_replaced = (
-            stale_access_token is not None
-            and current_access_token is not None
-            and current_access_token != stale_access_token
+    except OSError:
+        logger.info("Cannot persist refresh operation for profile %s", profile)
+        return None, None
+    request = {
+        "operation_id": operation_id,
+        "refresh_token": refresh_token,
+        "platform": _device_platform(),
+    }
+    refresh_url = endpoint_url(issuer_api_url, platform_path("auth/device/refresh"))
+    headers = {"User-Agent": _rvs_user_agent()}
+
+    def send() -> httpx.Response:
+        if http_client is None:
+            with httpx.Client(timeout=15.0) as client:
+                return client.post(refresh_url, headers=headers, json=request)
+        return http_client.post(refresh_url, headers=headers, json=request, timeout=15.0)
+
+    try:
+        # The operation ID makes a resent refresh safe after 429 or 503.
+        response = retry_rate_limited(send(), send)
+        check_route_lifecycle(response)
+        validate_api_version(response)
+    except httpx.HTTPError, ApiVersionMismatchError:
+        logger.info("Device credential refresh failed for profile %s", profile)
+        return None, None
+
+    if not response.is_success:
+        logger.info(
+            "Device credential refresh rejected for profile %s: HTTP %s",
+            profile,
+            response.status_code,
         )
-        if current_access_token is not None and (refresh_was_rotated or access_was_replaced):
-            return current_access_token
-
-        if not _store_writable(store):
-            if current_access_token is not None and _access_token_unexpired(profile):
-                return current_access_token
-            raise _state_error(
-                STORE_READ_ONLY,
-                store,
-                f"The {store} store cannot be written, so the session cannot refresh",
-            )
-
-        from .refresh_operation import pending_refresh_operation
-
-        try:
-            operation_id, pending_operation = pending_refresh_operation(
-                cfg_mod.CONFIG_DIR, profile, refresh_token
-            )
-        except OSError:
-            logger.info("Cannot persist refresh operation for profile %s", profile)
-            return None
-        request = {
-            "operation_id": operation_id,
-            "refresh_token": refresh_token,
-            "platform": _device_platform(),
-        }
-        refresh_url = endpoint_url(issuer_api_url, platform_path("auth/device/refresh"))
-        headers = {"User-Agent": _rvs_user_agent()}
-
-        def send() -> httpx.Response:
-            if http_client is None:
-                with httpx.Client(timeout=15.0) as client:
-                    return client.post(refresh_url, headers=headers, json=request)
-            return http_client.post(refresh_url, headers=headers, json=request, timeout=15.0)
-
-        try:
-            # The operation ID makes a resent refresh safe after 429 or 503.
-            response = retry_rate_limited(send(), send)
-            check_route_lifecycle(response)
-            validate_api_version(response)
-        except httpx.HTTPError, ApiVersionMismatchError:
-            logger.info("Device credential refresh failed for profile %s", profile)
-            return None
-
-        if not response.is_success:
-            logger.info(
-                "Device credential refresh rejected for profile %s: HTTP %s",
-                profile,
-                response.status_code,
-            )
-            if response.status_code in {400, 401, 403, 409}:
-                delete_token(profile)
-                pending_operation.unlink(missing_ok=True)
-            return None
-
-        payload = response.json()
-        access_token = payload.get("access_token")
-        new_refresh_token = payload.get("refresh_token")
-        expires_in = int(payload.get("expires_in") or 0)
-        refresh_expires_in = int(payload.get("refresh_expires_in") or 0)
-        if not isinstance(access_token, str) or not isinstance(new_refresh_token, str):
+        if response.status_code in {400, 401, 403, 409}:
             delete_token(profile)
-            return None
+            pending_operation.unlink(missing_ok=True)
+        return None, None
 
-        try:
-            # Store the rotated refresh token first. A process interruption can
-            # then recover with it instead of retaining the invalidated token.
+    payload = response.json()
+    access_token = payload.get("access_token")
+    new_refresh_token = payload.get("refresh_token")
+    expires_in = int(payload.get("expires_in") or 0)
+    refresh_expires_in = int(payload.get("refresh_expires_in") or 0)
+    if not isinstance(access_token, str) or not isinstance(new_refresh_token, str):
+        delete_token(profile)
+        return None, None
+
+    try:
+        # Store the rotated refresh token first. A process interruption can
+        # then recover with it instead of retaining the invalidated token. The
+        # server already rotated the pair, so a slow keyring gets more time.
+        with os_keyring.patient():
             _store_set(store, _refresh_profile(profile), new_refresh_token)
             _store_set(store, profile, access_token)
-            expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
-            refresh_expires_at = datetime.now(UTC) + timedelta(seconds=refresh_expires_in)
-            cfg_mod.set_profile_metadata(
-                profile,
-                account_ref=payload.get("account_ref"),
-                credential_store=store,
-                credential_type=EXPIRING_CREDENTIAL_TYPE,
-                credential_api_url=issuer_api_url,
-                expires_at=expires_at.isoformat(),
-                refresh_expires_at=refresh_expires_at.isoformat(),
-            )
-            pending_operation.unlink(missing_ok=True)
-        except (OSError, RuntimeError, ValueError, StoreStateError) as exc:
-            # A rotated pair is useful only when both secrets and its metadata are
-            # durable. The old refresh token is already rotated on the server, so
-            # revoke and remove a partial pair rather than leaving an access token
-            # whose refresh state is ambiguous.
-            discard_device_refresh_token(issuer_api_url, new_refresh_token)
-            delete_token_from_store(profile, store)
-            cfg_mod.clear_profile_credential_metadata(profile)
-            if isinstance(exc, StoreStateError):
-                raise
-            return None
-        refreshed_api_url = issuer_api_url
-
-    # Product discovery is outside the refresh lock and never fails the refresh,
-    # unless the API reports that this rvs release is no longer supported.
-    from ..artifacts.meta import sync_native_registries
-
-    sync_native_registries(profile, refreshed_api_url, http_client=http_client)
-    return access_token
+        expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
+        refresh_expires_at = datetime.now(UTC) + timedelta(seconds=refresh_expires_in)
+        cfg_mod.set_profile_metadata(
+            profile,
+            account_ref=payload.get("account_ref"),
+            credential_store=store,
+            credential_type=EXPIRING_CREDENTIAL_TYPE,
+            credential_api_url=issuer_api_url,
+            expires_at=expires_at.isoformat(),
+            refresh_expires_at=refresh_expires_at.isoformat(),
+        )
+        pending_operation.unlink(missing_ok=True)
+    except (OSError, RuntimeError, ValueError, StoreStateError) as exc:
+        # A rotated pair is useful only when both secrets and its metadata are
+        # durable. The old refresh token is already rotated on the server, so
+        # revoke and remove a partial pair rather than leaving an access token
+        # whose refresh state is ambiguous.
+        discard_device_refresh_token(issuer_api_url, new_refresh_token)
+        delete_token_from_store(profile, store)
+        cfg_mod.clear_profile_credential_metadata(profile)
+        if isinstance(exc, StoreStateError):
+            raise StoreStateError(
+                exc.state,
+                store,
+                f"{exc.detail}. The renewed session could not be saved, so it was ended",
+                f"Sign in again with `rvs auth login --profile {profile}`.",
+            ) from exc
+        return None, None
+    return access_token, issuer_api_url
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
@@ -983,6 +1052,16 @@ def delete_token(profile: str) -> None:
 # ── switching stores ──────────────────────────────────────────────────────────
 
 
+def _pin(profile: str, store: str) -> None:
+    """Save *profile*'s store, retrying once if a concurrent save overwrote it."""
+    from .. import config as cfg_mod
+
+    for _attempt in range(2):
+        cfg_mod.set_profile_metadata(profile, credential_store=store)
+        if _pinned(cfg_mod.load(), profile) == store:
+            return
+
+
 @dataclass(frozen=True)
 class MoveResult:
     source: str | None
@@ -1011,7 +1090,8 @@ def move_session(profile: str, target: str) -> MoveResult:
                 f"`rvs auth login --profile {profile} --credential-store {target}`, or set "
                 f"the store for future logins with `rvs auth storage set {target} --default`."
             )
-        source = profile_store(profile)
+        # The move names its target explicitly, so RVS_CREDENTIAL_STORE does not apply.
+        source = _pinned(cfg, profile) or profile_store(profile)
         if source == target:
             cfg_mod.set_profile_metadata(profile, credential_store=target)
             return MoveResult(source, target, moved=False)
@@ -1031,10 +1111,14 @@ def move_session(profile: str, target: str) -> MoveResult:
             for account in secrets_to_move:
                 _store_delete(target, account)
             raise
-        cfg_mod.set_profile_metadata(profile, credential_store=target)
+        _pin(profile, target)
         _WRITABLE.pop(target, None)
         leftover_error: str | None = None
-        if source is not None:
+        if _pinned(cfg_mod.load(), profile) != target:
+            # Another process saved an older config.toml over the new pin: keep
+            # the source copy, which the profile still points to.
+            leftover_error = "the profile still points to the old store; run the move again"
+        elif source is not None:
             for account in secrets_to_move:
                 try:
                     _store_delete(source, account, strict=True)

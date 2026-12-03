@@ -13,16 +13,19 @@ show an "allow access" dialog that must not be cut off.
 import os
 import sys
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 
 CALL_TIMEOUT_SECONDS = 3.0
+# Writing a token the server already rotated: losing it ends the session.
+PATIENT_TIMEOUT_SECONDS = 30.0
 # Unlocking in a terminal waits for the user to answer the desktop dialog.
 UNLOCK_TIMEOUT_SECONDS = 120.0
 _SECRET_SERVICE_BACKENDS = {"keyring.backends.SecretService", "keyring.backends.libsecret"}
@@ -76,6 +79,33 @@ def terminal_attached() -> bool:
     return bool(getattr(sys.stdin, "isatty", lambda: False)())
 
 
+def can_prompt_unlock() -> bool:
+    """Return whether a keyring unlock dialog can reach the user now.
+
+    It needs a terminal (a person is there) and, on Linux, a graphical session:
+    over SSH without one the dialog would appear on nobody's screen.
+    """
+    if not terminal_attached():
+        return False
+    if not is_linux():
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+_patient = False
+
+
+@contextmanager
+def patient() -> Iterator[None]:
+    """Allow keyring calls in the block up to 30 seconds instead of 3."""
+    global _patient
+    previous, _patient = _patient, True
+    try:
+        yield
+    finally:
+        _patient = previous
+
+
 def _session_bus_configured() -> bool:
     if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         return True
@@ -89,7 +119,7 @@ def bounded[T](call: Callable[[], T], *, what: str, timeout: float | None = None
     if not is_linux():
         return call()
     if timeout is None:
-        timeout = CALL_TIMEOUT_SECONDS
+        timeout = PATIENT_TIMEOUT_SECONDS if _patient else CALL_TIMEOUT_SECONDS
     if _disabled_reason is not None:
         raise KeyringUnreachableError(_disabled_reason)
     outcome: dict[str, Any] = {}
@@ -140,9 +170,11 @@ def _secret_service_locked() -> bool:
     connection = secretstorage.dbus_init()
     try:
         try:
-            collection = secretstorage.get_default_collection(connection)
+            # Collection() reads the default alias; get_default_collection()
+            # would create a missing one, which shows a desktop dialog.
+            collection = secretstorage.Collection(connection)
         except ItemNotFoundException:
-            # Creating the default collection shows a desktop dialog too.
+            # Creating the default collection needs the user, like an unlock.
             return True
         return bool(collection.is_locked())
     finally:
@@ -200,10 +232,10 @@ def _ensure_unlocked(what: str) -> float:
         _unlocked_checked = True
         return CALL_TIMEOUT_SECONDS
     if bounded(_secret_service_locked, what="the lock check"):
-        if not terminal_attached():
+        if not can_prompt_unlock():
             raise KeyringLockedError(
                 "Your keyring is locked. Unlock it (log in to your desktop session) "
-                "or run the command in a terminal."
+                "or run the command in a terminal on your desktop."
             )
         from .. import output
 

@@ -283,7 +283,8 @@ def _read() -> dict[str, str]:
 def _ensure_directory() -> None:
     directory = _directory()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    directory.chmod(0o700)
+    if os.name != "nt" and stat.S_IMODE(directory.stat().st_mode) & 0o077:
+        directory.chmod(0o700)
 
 
 def _write(credentials: dict[str, str]) -> None:

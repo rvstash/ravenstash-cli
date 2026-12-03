@@ -1,8 +1,9 @@
 """One-time upgrade of local credential storage.
 
 Runs before the first credential operation of a release that changes storage,
-under its own lock, and is recorded in ``config.toml`` as
-``credential_storage_version``. In order:
+under its own lock, and is recorded in ``~/.rvs/credential-storage-version``.
+That marker is a separate file because earlier releases rewrite
+``config.toml`` without keys they do not know. In order:
 
 1. Pin every profile that has credentials but no pinned store to the store its
    credentials are in. Such a profile used to follow the global default, which
@@ -26,6 +27,8 @@ from . import file_store, locks, stores
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ..config import RvsConfig
 
 
@@ -34,6 +37,9 @@ logger = logging.getLogger(__name__)
 # The release after deprecation moves pass sessions automatically; until then
 # `rvs auth storage set` moves them on request.
 PASS_AUTO_MOVE = False
+
+STORAGE_VERSION = 2
+_MARKER_NAME = "credential-storage-version"
 
 _done_for: set[str] = set()
 
@@ -67,25 +73,43 @@ def _legacy_auto_store() -> str | None:
     return None
 
 
-def ensure_migrated() -> None:
-    """Run the one-time credential-storage upgrade if this configuration needs it."""
+def _marker_path() -> Path:
     from .. import config as cfg_mod
 
-    key = str(cfg_mod.CONFIG_FILE)
-    if key in _done_for:
-        return
-    if not cfg_mod.CONFIG_FILE.exists():
-        # A fresh installation records the current version with its first save.
-        _done_for.add(key)
-        return
-    if cfg_mod.load().credential_storage_version >= cfg_mod.CREDENTIAL_STORAGE_VERSION:
+    return cfg_mod.CONFIG_DIR / _MARKER_NAME
+
+
+def _recorded_version() -> int:
+    try:
+        return int(_marker_path().read_text(encoding="utf-8").strip() or 0)
+    except OSError, ValueError:
+        return 0
+
+
+def _record_version() -> None:
+    from .. import config as cfg_mod
+
+    cfg_mod.CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _marker_path().write_text(f"{STORAGE_VERSION}\n", encoding="utf-8")
+
+
+def ensure_migrated() -> None:
+    """Run the one-time credential-storage upgrade if this installation needs it."""
+    from .. import config as cfg_mod
+
+    key = str(cfg_mod.CONFIG_DIR)
+    if key in _done_for or _recorded_version() >= STORAGE_VERSION:
         _done_for.add(key)
         return
     try:
-        with locks.exclusive_lock(cfg_mod.CONFIG_DIR / ".credential-migration.lock"):
-            cfg = cfg_mod.load()
-            if cfg.credential_storage_version < cfg_mod.CREDENTIAL_STORAGE_VERSION:
-                _migrate(cfg)
+        if not cfg_mod.CONFIG_FILE.exists():
+            # A fresh installation has nothing to upgrade.
+            _record_version()
+        else:
+            with locks.exclusive_lock(cfg_mod.CONFIG_DIR / ".credential-migration.lock"):
+                if _recorded_version() < STORAGE_VERSION:
+                    _migrate(cfg_mod.load())
+                    _record_version()
     except OSError as exc:
         # A read-only ~/.rvs (for example inside a sandbox) keeps the earlier
         # behavior for this command; the upgrade runs on the next writable one.
@@ -155,7 +179,6 @@ def _migrate(cfg: RvsConfig) -> None:
         else:
             _move_legacy_to_keyring(cfg, windows_moves, legacy_entries)
 
-    cfg.credential_storage_version = cfg_mod.CREDENTIAL_STORAGE_VERSION
     cfg_mod.save(cfg)
 
     # 4. One-time notices.

@@ -271,7 +271,6 @@ def test_first_save_writes_the_schema_marker(monkeypatch, tmp_path: Path) -> Non
         "schema_version": CURRENT,
         "default_profile": "default",
         "credential_store": "vault",
-        "credential_storage_version": 2,
     }
 
 
@@ -512,7 +511,6 @@ def test_reset_command_recovers_from_a_pre_release_config(
         "schema_version": CURRENT,
         "default_profile": "default",
         "credential_store": "auto",
-        "credential_storage_version": 2,
     }
     assert cfg_mod.load() == cfg_mod.RvsConfig()
     # The pre-release file is replaced, never copied aside.

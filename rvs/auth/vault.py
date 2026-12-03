@@ -8,7 +8,6 @@ import os
 import socket
 import stat
 import struct
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -128,7 +127,9 @@ def change_passphrase(old_passphrase: str, new_passphrase: str) -> None:
 
 
 def _interactive_terminal_available() -> bool:
-    return bool(getattr(sys.stdin, "isatty", lambda: False)())
+    from .os_keyring import terminal_attached
+
+    return terminal_attached()
 
 
 def _validate_passphrase(passphrase: str) -> None:
