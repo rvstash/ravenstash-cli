@@ -6,6 +6,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-03
+
 ### Added
 
 - `rvs integration claude-code hook`, the hook command of the Ravenstash plugin for Claude Code. It reads a Claude Code hook event on stdin. For package installs in the Bash tool, it gives the matching `rvs` command (`pip`, `uv`, `npm`, `pnpm`, `python -m build`, `mvn`, and their launchers such as `npx` and `uvx`). It denies commands that would print a Ravenstash credential or change how it is stored. At session start it reports the local session state. It makes no network call and reads no credential. `rvs integration` is hidden from `rvs --help`; see `rvs integration --help`.
@@ -20,6 +22,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 - A `--` separator now reaches the native tool where you put it in `rvs pip`, `uv`, `twine`, `python`, `npm`, `pnpm`, and `mvn` (not yet in `rvs docker`, `helm`, or `oras`), as in `rvs uv run pytest -- -k foo`. A `--` right after the wrapper's options still only ends them. `rvs npm exec -- eslint --fix` used to run `npm exec eslint --fix`, so npm read `--fix` as its own option. The wrapper adds its options before the `--` and leaves everything after it alone, including `--rvs-*` options and the program's own `--registry` or `--index-url`.
 - A `--help` after the tool's first argument now reaches the tool: `rvs uv run pytest --help` used to show the help of `rvs uv` instead of pytest's.
 - `rvs uv` asks for publishing access only for `uv publish`. A package or program named `publish`, as in `rvs uv add publish` or `rvs uv run -- twine publish`, used to make the command ask for a publishing confirmation and publishing access.
+
+Detailed release notes: [Ravenstash CLI 0.19.0](docs/releases/0.19.0.md).
 
 ## [0.18.0] - 2026-12-03
 
@@ -133,7 +137,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.19.0
 [0.18.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.18.0
 [0.17.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.17.0
 [0.16.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.16.1
