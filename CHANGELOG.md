@@ -6,6 +6,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.18.0rc1] - 2026-12-03
+
 ### Added
 
 - `rvs auth status` and its `--json` output show the profile's session state: `ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, or `token_env`. A command stopped by its credential store prints the state and the fix and exits with status 69; with `--json`, the error includes `session_state` and `credential_store`.
@@ -33,6 +35,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 - `rvs profile rename` removes the old profile's session from the store it was in; the renamed profile keeps that store for its next login.
 - Two profiles refreshing at the same time can no longer lose a rotated sign-in in the credential file, which used to make the server end that session.
 - The native bundles include the license files of the bundled packaging and typing_extensions libraries, like those of every other bundled library.
+
+Detailed release notes: [Ravenstash CLI 0.18.0rc1](docs/releases/0.18.0rc1.md).
 
 ## [0.17.0] - 2026-11-25
 
@@ -110,7 +114,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.18.0rc1...HEAD
+[0.18.0rc1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.18.0rc1
 [0.17.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.17.0
 [0.16.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.16.1
 [0.16.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.16.0
