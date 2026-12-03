@@ -94,14 +94,33 @@ def arg_value(argv: list[str], option: str, short: str | None = None) -> str | N
     return None
 
 
+def separator_index(cmd: list[str], native_arg_start: int) -> int:
+    """Return the index of the first `--` in the native arguments, or `len(cmd)`.
+
+    Arguments after `--` belong to the program the tool runs (`npm exec -- eslint
+    --fix`), so the wrapper never changes or adds anything there.
+    """
+    for index in range(native_arg_start, len(cmd)):
+        if cmd[index] == "--":
+            return index
+    return len(cmd)
+
+
+def append_native_options(cmd: list[str], options: list[str], native_arg_start: int) -> None:
+    """Add *options* at the end of the tool's own arguments, before any `--`."""
+    end = separator_index(cmd, native_arg_start)
+    cmd[end:end] = options
+
+
 def remove_value_options(
     cmd: list[str],
     option_names: set[str],
     native_arg_start: int,
 ) -> None:
+    end = separator_index(cmd, native_arg_start)
     cleaned = cmd[:native_arg_start]
     skip_next = False
-    for arg in cmd[native_arg_start:]:
+    for arg in cmd[native_arg_start:end]:
         if skip_next:
             skip_next = False
             continue
@@ -111,7 +130,7 @@ def remove_value_options(
         if any(arg.startswith(f"{option}=") for option in option_names):
             continue
         cleaned.append(arg)
-    cmd[:] = cleaned
+    cmd[:] = [*cleaned, *cmd[end:]]
 
 
 def nearest_named_files(names: tuple[str, ...], start: Path | None = None) -> list[Path]:

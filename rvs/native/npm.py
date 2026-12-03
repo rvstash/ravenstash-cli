@@ -11,6 +11,7 @@ from ..publishing import npm_publish_items
 from ..runtime import tools
 from .adapter import NativeAdapter
 from .common import (
+    append_native_options,
     arg_value,
     inject_npm_auth,
     nearest_named_files,
@@ -254,7 +255,7 @@ class Npm(NativeAdapter):
             insert_at = native_arg_start + 1
             cmd[insert_at:insert_at] = ["--registry", registry_url]
         else:
-            cmd.extend(["--registry", registry_url])
+            append_native_options(cmd, ["--registry", registry_url], native_arg_start)
         env["NPM_CONFIG_REGISTRY"] = registry_url
         inject_npm_auth(env, [registry_url], route.package_token, "NPM_CONFIG_")
         if isolate:

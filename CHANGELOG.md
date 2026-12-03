@@ -6,6 +6,11 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Fixed
+
+- A `--` separator after the wrapper's options now reaches the native tool unchanged in `rvs pip`, `uv`, `twine`, `python`, `npm`, `pnpm`, and `mvn`. `rvs npm exec -- eslint --fix` used to run `npm exec eslint --fix`, so npm read `--fix` as its own option. The wrapper adds its options before the `--` and leaves everything after it alone, including `--rvs-*` options and the program's own `--registry` or `--index-url`.
+- `rvs uv` asks for publishing access only for `uv publish`. A package or program named `publish`, as in `rvs uv add publish` or `rvs uv run -- twine publish`, used to make the command ask for a publishing confirmation and publishing access.
+
 ## [0.18.0] - 2026-12-03
 
 ### Added

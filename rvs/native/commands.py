@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING
 
 import typer
+from typer.core import TyperCommand
 
 
 if TYPE_CHECKING:
@@ -20,6 +21,24 @@ PASSTHROUGH_CONTEXT = {
     # print RVS help and exit successfully instead of launching Maven.
     "help_option_names": ["--help"],
 }
+
+
+class PassthroughCommand(TyperCommand):
+    """A native wrapper command that keeps `--` where the user put it.
+
+    Click consumes the first `--`, so `rvs npm exec -- eslint --fix` would run
+    `npm exec eslint --fix` and npm would read `--fix` as its own option. Only
+    the arguments before the first `--` are parsed for wrapper options; the
+    separator and everything after it reach the native tool unchanged.
+    """
+
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
+        if "--" not in args:
+            return super().parse_args(ctx, args)
+        split = args.index("--")
+        super().parse_args(ctx, args[:split])
+        ctx.args = [*ctx.args, *args[split:]]
+        return ctx.args
 
 
 def _options(

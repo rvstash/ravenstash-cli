@@ -8,7 +8,14 @@ from .. import output
 from ..publishing import pypi_publish_items
 from ..runtime import tools
 from .adapter import NativeAdapter
-from .common import arg_value, nearest_named_files, remove_value_options, write_netrc
+from .common import (
+    append_native_options,
+    arg_value,
+    nearest_named_files,
+    positionals,
+    remove_value_options,
+    write_netrc,
+)
 
 
 if TYPE_CHECKING:
@@ -51,6 +58,35 @@ def _pip_config_files(env: Mapping[str, str]) -> list[Path]:
         ]
     )
     return candidates
+
+
+# uv's global options that take a separate value. They may precede the
+# subcommand (`uv --directory app run`), so their value is not the subcommand.
+_UV_GLOBAL_VALUE_OPTIONS = frozenset(
+    {
+        "--allow-insecure-host",
+        "--cache-dir",
+        "--color",
+        "--config-file",
+        "--directory",
+        "--preview-features",
+        "--project",
+        "--python-fetch",
+        "--python-preference",
+        "--trusted-host",
+    }
+)
+
+
+def uv_command(argv: list[str]) -> list[str]:
+    """Return uv's subcommand words: `["run", ...]`, `["tool", "run", ...]`.
+
+    Only global options may come between `uv`, a command group such as `tool`,
+    and its subcommand, so the first positionals are the command path. Nothing
+    after `--` is uv's.
+    """
+    end = argv.index("--") if "--" in argv else len(argv)
+    return positionals(argv[:end], _UV_GLOBAL_VALUE_OPTIONS)
 
 
 def _uv_config_files(env: Mapping[str, str]) -> list[Path]:
@@ -112,7 +148,8 @@ class Uv(NativeAdapter):
         return [tools.require("uv", install_kind="system")]
 
     def is_publishing(self, argv: list[str]) -> bool:
-        return any(arg == "publish" for arg in argv if not arg.startswith("-"))
+        # The subcommand only: `uv run -- twine publish` and `uv add publish` read.
+        return uv_command(argv)[:1] == ["publish"]
 
     def publish_items(self, argv: list[str]) -> list[PublishItem]:
         return pypi_publish_items(argv, command="publish", default_dist=True)
@@ -128,7 +165,7 @@ class Uv(NativeAdapter):
         isolate: bool,
     ) -> None:
         token = route.package_token
-        publishing = "publish" in cmd[native_arg_start:]
+        publishing = self.is_publishing(cmd[native_arg_start:])
         urls = [route.pypi_index_url]
         if publishing:
             urls.append(route.pypi_upload_url)
@@ -138,7 +175,7 @@ class Uv(NativeAdapter):
         env["UV_INDEX_URL"] = route.pypi_index_url
         if publishing:
             remove_value_options(cmd, {"--publish-url", "--index"}, native_arg_start)
-            cmd.extend(["--publish-url", route.pypi_upload_url])
+            append_native_options(cmd, ["--publish-url", route.pypi_upload_url], native_arg_start)
             env["UV_PUBLISH_URL"] = route.pypi_upload_url
             env["UV_PUBLISH_USERNAME"] = "__token__"
             env["UV_PUBLISH_PASSWORD"] = token

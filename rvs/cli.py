@@ -118,42 +118,49 @@ def _record_install(
 
 app.command(
     "pip",
+    cls=native_commands.PassthroughCommand,
     context_settings=native_commands.PASSTHROUGH_CONTEXT,
     help="Run pip with temporary access to a Ravenstash PyPI repository.",
     rich_help_panel=PYTHON_TOOLS_PANEL,
 )(native_commands.pip)
 app.command(
     "uv",
+    cls=native_commands.PassthroughCommand,
     context_settings=native_commands.PASSTHROUGH_CONTEXT,
     help="Run uv with temporary access to a Ravenstash PyPI repository.",
     rich_help_panel=PYTHON_TOOLS_PANEL,
 )(native_commands.uv)
 app.command(
     "twine",
+    cls=native_commands.PassthroughCommand,
     context_settings=native_commands.PASSTHROUGH_CONTEXT,
     help="Run Twine with temporary access to publish to Ravenstash.",
     rich_help_panel=PYTHON_TOOLS_PANEL,
 )(native_commands.twine)
 app.command(
     "python",
+    cls=native_commands.PassthroughCommand,
     context_settings=native_commands.PASSTHROUGH_CONTEXT,
     help="Run `python -m build` with temporary access to a Ravenstash PyPI repository.",
     rich_help_panel=PYTHON_TOOLS_PANEL,
 )(native_commands.python)
 app.command(
     "npm",
+    cls=native_commands.PassthroughCommand,
     context_settings=native_commands.PASSTHROUGH_CONTEXT,
     help="Run npm with temporary access to a Ravenstash npm repository.",
     rich_help_panel=NODE_TOOLS_PANEL,
 )(native_commands.npm)
 app.command(
     "pnpm",
+    cls=native_commands.PassthroughCommand,
     context_settings=native_commands.PASSTHROUGH_CONTEXT,
     help="Run pnpm with temporary access to a Ravenstash npm repository.",
     rich_help_panel=NODE_TOOLS_PANEL,
 )(native_commands.pnpm)
 app.command(
     "mvn",
+    cls=native_commands.PassthroughCommand,
     context_settings=native_commands.PASSTHROUGH_CONTEXT,
     help="Run Maven with temporary access to a Ravenstash Maven repository.",
     rich_help_panel=JVM_TOOLS_PANEL,

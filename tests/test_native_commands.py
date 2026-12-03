@@ -1953,3 +1953,122 @@ def test_pnpm_source_warning_reads_pnpm_settings_and_lockfile(
     assert ("Additional native sources" in result.output) is warns
     assert (tmp_path / name).read_text(encoding="utf-8") == content
     assert len(calls) == 1
+
+
+# --- The `--` separator ------------------------------------------------------
+
+
+def _run_native(
+    monkeypatch: Any, tmp_path: Path, argv: list[str]
+) -> tuple[Any, list[dict[str, Any]]]:
+    _isolate_config(monkeypatch, tmp_path)
+    _mock_native_tools(monkeypatch)
+    _pnpm_home(monkeypatch, tmp_path)
+    calls: list[dict[str, Any]] = []
+    _capture_run(monkeypatch, calls)
+    return runner.invoke(app, argv), calls
+
+
+@pytest.mark.parametrize(
+    ("argv", "cmd"),
+    [
+        (
+            ["npm", "exec", "--", "eslint", "--fix", "--registry", "x", "--rvs-target", "y"],
+            [
+                "/bin/npm",
+                "exec",
+                "--registry",
+                NPM_READ_REGISTRY,
+                "--",
+                "eslint",
+                "--fix",
+                "--registry",
+                "x",
+                "--rvs-target",
+                "y",
+            ],
+        ),
+        (
+            # npm options before the command: the registry still goes before `--`.
+            ["npm", "--loglevel", "silent", "exec", "--", "cowsay", "hi"],
+            [
+                "/bin/npm",
+                "--loglevel",
+                "silent",
+                "exec",
+                "--registry",
+                NPM_READ_REGISTRY,
+                "--",
+                "cowsay",
+                "hi",
+            ],
+        ),
+        (
+            ["uv", "run", "--", "pytest", "--index-url", "x", "-k", "publish"],
+            ["/bin/uv", "run", "--", "pytest", "--index-url", "x", "-k", "publish"],
+        ),
+        (
+            ["uv", "tool", "run", "--", "ruff", "--default-index", "x"],
+            ["/bin/uv", "tool", "run", "--", "ruff", "--default-index", "x"],
+        ),
+        (
+            ["pnpm", "dlx", "--", "create-vite", "--registry", "x"],
+            ["/bin/pnpm", "dlx", "--", "create-vite", "--registry", "x"],
+        ),
+    ],
+)
+def test_native_wrappers_pass_the_separator_and_what_follows_unchanged(
+    monkeypatch: Any, tmp_path: Path, argv: list[str], cmd: list[str]
+) -> None:
+    tool, *native = argv
+    result, calls = _run_native(
+        monkeypatch, tmp_path, [tool, "--rvs-target", "staging/repo", *native]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls[0]["cmd"] == cmd
+    assert "UV_PUBLISH_PASSWORD" not in calls[0]["env"]
+
+
+def test_native_wrapper_options_after_the_separator_are_not_parsed(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    result, calls = _run_native(
+        monkeypatch, tmp_path, ["uv", "run", "--", "tool", "--rvs-profile", "missing"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls[0]["cmd"] == ["/bin/uv", "run", "--", "tool", "--rvs-profile", "missing"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "argv"),
+    [
+        ("npm", ["exec", "--", "npm", "unpublish", "demo"]),
+        ("npm", ["exec", "--", "npm", "publish"]),
+        ("npm", ["x", "--", "npm", "dist-tag", "add", "demo@1", "latest"]),
+        ("uv", ["run", "--", "twine", "publish"]),
+        ("uv", ["tool", "run", "--", "uv", "publish"]),
+        ("uv", ["add", "publish"]),
+        ("pnpm", ["dlx", "--", "npm", "publish"]),
+    ],
+)
+def test_commands_after_the_separator_never_change_the_operation(tool, argv) -> None:
+    assert native_runner._operations_for(tool, argv) == ("read",)
+    assert native_runner._is_publishing(tool, argv) is False
+
+
+def test_uv_publish_url_goes_before_the_separator(monkeypatch: Any, tmp_path: Path) -> None:
+    (tmp_path / "dist").mkdir()
+    wheel = tmp_path / "dist" / "demo-1.0.0-py3-none-any.whl"
+    wheel.write_bytes(b"wheel")
+
+    result, calls = _run_native(
+        monkeypatch,
+        tmp_path,
+        ["uv", "--rvs-target", "staging/repo", "--rvs-yes", "publish", "--", str(wheel)],
+    )
+
+    assert result.exit_code == 0, result.output
+    upload_url = calls[0]["env"]["UV_PUBLISH_URL"]
+    assert calls[0]["cmd"] == ["/bin/uv", "publish", "--publish-url", upload_url, "--", str(wheel)]
