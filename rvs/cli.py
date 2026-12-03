@@ -11,6 +11,7 @@ from .auth.commands import app as auth_app
 from .auth.commands import profile_app
 from .identity import PACKAGE_NAME, PRODUCT_NAME
 from .installations import Installation, write_receipt
+from .integrations.commands import app as integration_app
 from .native import commands as native_commands
 from .oci import commands as oci_commands
 from .runtime.commands import app as runtime_app
@@ -74,6 +75,8 @@ app.command("status", rich_help_panel=ACCOUNT_CONFIGURATION_PANEL)(status)
 app.add_typer(runtime_app, name="runtime", rich_help_panel=SETUP_MAINTENANCE_PANEL)
 app.add_typer(artifacts_app, name="art", rich_help_panel=ARTIFACT_MANAGEMENT_PANEL)
 app.command("update", rich_help_panel=SETUP_MAINTENANCE_PANEL)(update)
+# Adapters for third-party tools; they call rvs, people rarely do.
+app.add_typer(integration_app, name="integration", hidden=True)
 
 
 @app.command("_record-install", hidden=True)

@@ -203,6 +203,40 @@ Yarn, Bun, Gradle, and sbt can use Ravenstash package addresses, but there are n
 
 Use `rvs art reference --format oci` to print the readable repository-qualified Ravenstash address for an image or chart. ORAS does not take a Ravenstash content-type or format flag; the manifest determines the content type.
 
+## Integrations
+
+`rvs integration` holds adapters that other tools call. It is hidden from `rvs --help`; `rvs integration --help` lists the adapters.
+
+`rvs integration claude-code hook` is the hook command of the Ravenstash plugin for Claude Code. It reads one Claude Code hook event as JSON on stdin and prints the decision as JSON on stdout, or nothing when it has no decision. It always exits 0, including for empty or invalid input. It makes no network call, reads no credential, and stores or sends no command text.
+
+- **`PreToolUse` on the Bash tool:** the command text is split into its simple commands. These include command lists, pipelines, subshells, substitutions, `sh -c` strings, and `eval` of literal text. Each package install is paired with its `rvs` form. Recognized forms include tool paths, prefixes such as `env`, `sudo`, `time`, and `xargs`, npm and pnpm aliases, global options before the subcommand, and launchers:
+  - `pip install|download|wheel|lock`, `python -m pip`, and `<venv>/bin/pip` become `rvs pip`. An interpreter or venv pip is passed as `--rvs-python`.
+  - `uv add|remove|sync|lock`, `uv pip install|sync|compile`, `uv tool install|upgrade`, `uv run`, `uv tool run`, and `uvx` become `rvs uv`.
+  - `npm install` and its aliases, `npm ci`, `npm update`, `npm exec`, `npm init PACKAGE`, and `npx` become `rvs npm`. `npx X` becomes `rvs npm exec -- X`.
+  - `pnpm install|add|update`, `pnpm dlx`, and `pnpx` become `rvs pnpm`.
+  - `python -m build` and `pyproject-build` become `rvs python -m build`.
+  - `mvn` with a goal becomes `rvs mvn`.
+
+  Offline forms reach no index and are left alone: `--offline`, `uv run --no-sync`, `npx --no`, and `pnpm exec`.
+
+  Tools without a wrapper only get advice, never a denial. These are Yarn, Bun, Poetry, pipx, Gradle, the Maven wrapper `./mvnw`, and a pip install of a direct archive URL. A command the splitter cannot parse, or an install keyword hidden behind shell indirection, also gets only advice.
+- **Modes:** the environment variable `CLAUDE_PLUGIN_OPTION_ARTIFACTS_INSTALL_ROUTING` holds the plugin's `artifacts_install_routing` option.
+  - `redirect` (default): deny the command, giving the `rvs` form to run instead.
+  - `rewrite`: replace a single simple install command with its `rvs` form and always ask the user. Anything else falls back to `redirect`.
+  - `advise`: only add the `rvs` form as context.
+  - `off`: do nothing.
+
+  An unknown value acts as `advise`, with a warning on stderr. The hook never returns an `allow` decision.
+- **Credential guard, in every mode:** the hook denies commands that would put a Ravenstash credential into the transcript or change how it is stored, and tells the agent to ask the user:
+  - `rvs art token mint`;
+  - `rvs auth storage set|setup|change-passphrase`;
+  - `rvs auth login --credential-store`;
+  - assignments of `RVS_TOKEN`, `RVS_CREDENTIAL_STORE`, or `RVS_HOME`;
+  - reads of the credential files in `~/.rvs`;
+  - wrapper runs that print their environment or netrc file;
+  - reads of the session from pass, the Secret Service, or the macOS Keychain.
+- **`SessionStart`:** reports the selected profile's local session state (`ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, `token_env`, or `unknown`) as context, with the action to take. It reads only profile metadata and store state, never a secret, and never starts an unlock.
+
 ## Local runtimes and CLI updates
 
 | Command | What it does |

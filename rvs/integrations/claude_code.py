@@ -1,0 +1,265 @@
+"""Claude Code hook adapter: `rvs integration claude-code hook`.
+
+Claude Code sends one hook event as JSON on stdin. For ``PreToolUse`` on the
+Bash tool the adapter prints a decision that reroutes package installs
+through `rvs` and applies the credential guard; for ``SessionStart`` it
+reports the local session state. No output means no decision.
+
+The adapter never grants permission: it never prints
+``permissionDecision: "allow"``. It makes no network call and reads no
+credential; the session probe reads only metadata and store state.
+"""
+
+import json
+import os
+import sys
+from typing import IO, TYPE_CHECKING, Any
+
+from . import detect, guard
+
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+
+MODE_VARIABLE = "CLAUDE_PLUGIN_OPTION_ARTIFACTS_INSTALL_ROUTING"
+MODES = ("redirect", "rewrite", "advise", "off")
+DEFAULT_MODE = "redirect"
+
+_DESTINATION = "the user's Ravenstash mirror or selected repository"
+_AFTER = (
+    "If rvs then reports a problem (not signed in, a locked credential store, or a blocked or "
+    "held-back package), tell the user. Do not install another way, such as another index, a "
+    "direct URL, or `--index-url`."
+)
+_UNCERTAIN = (
+    "Ravenstash: this command may install packages in a way the Ravenstash hook cannot read "
+    "({why}). If it installs PyPI, npm, or Maven packages, run the install directly with the "
+    "matching rvs wrapper (`rvs pip`, `rvs uv`, `rvs npm`, `rvs pnpm`, `rvs mvn`) instead."
+)
+_GUARD = (
+    "Ravenstash credential guard: this command was blocked because {what}. Do not look for "
+    "another way to run it. If it is needed, ask the user to run it in their own terminal."
+)
+
+
+def mode(environ: Mapping[str, str], stderr: IO[str]) -> str:
+    value = environ.get(MODE_VARIABLE, "").strip().lower()
+    if not value:
+        return DEFAULT_MODE
+    if value in MODES:
+        return value
+    stderr.write(
+        f"Ravenstash: unknown artifacts_install_routing value {value!r}; using 'advise'. "
+        f"Use one of: {', '.join(MODES)}.\n"
+    )
+    return "advise"
+
+
+def _pre_tool_use(decision: dict[str, Any]) -> dict[str, Any]:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", **decision}}
+
+
+def _deny(reason: str) -> dict[str, Any]:
+    return _pre_tool_use({"permissionDecision": "deny", "permissionDecisionReason": reason})
+
+
+def _context(lines: list[str]) -> dict[str, Any]:
+    return _pre_tool_use({"additionalContext": "\n".join(lines)})
+
+
+def _redirect_lines(invocations: list[detect.Invocation]) -> list[str]:
+    if len(invocations) == 1:
+        found = invocations[0]
+        return [
+            f"Ravenstash: instead of `{found.original}`, run `{found.suggestion}` so packages "
+            f"are fetched through {_DESTINATION}."
+        ]
+    lines = [
+        "Ravenstash: rerun this command with its package-manager parts run through rvs, so "
+        f"packages are fetched through {_DESTINATION}:"
+    ]
+    lines += [f"- instead of `{found.original}`, run `{found.suggestion}`" for found in invocations]
+    return lines
+
+
+def _advice_lines(analysis: detect.Analysis, *, redirects_as_advice: bool) -> list[str]:
+    lines: list[str] = []
+    for found in analysis.invocations:
+        if found.action == "advise":
+            lines.append(f"Ravenstash: {found.note}")
+        elif redirects_as_advice:
+            lines.append(
+                f"Ravenstash: `{found.original}` does not go through {_DESTINATION}. "
+                f"Prefer `{found.suggestion}`."
+            )
+    if analysis.parse_error is not None and analysis.uncertain:
+        lines.append(_UNCERTAIN.format(why=f"the hook could not parse it: {analysis.parse_error}"))
+    elif analysis.uncertain:
+        lines.append(_UNCERTAIN.format(why="shell indirection or a script"))
+    return lines
+
+
+def pre_tool_use(
+    payload: Mapping[str, Any], environ: Mapping[str, str], stderr: IO[str]
+) -> dict[str, Any] | None:
+    if payload.get("tool_name") != "Bash":
+        return None
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    command = tool_input.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    routing = mode(environ, stderr)
+    analysis = detect.analyze(command.strip())
+    redirects = [found for found in analysis.invocations if found.action == "redirect"]
+
+    violations = guard.check(analysis.commands)
+    if violations:
+        reasons = sorted({violation.what for violation in violations})
+        lines = [_GUARD.format(what="; ".join(reasons))]
+        if routing in {"redirect", "rewrite"} and redirects:
+            lines += _redirect_lines(redirects)
+        return _deny("\n".join(lines))
+
+    if routing == "off":
+        return None
+    if routing == "advise":
+        lines = _advice_lines(analysis, redirects_as_advice=True)
+        return _context(lines) if lines else None
+
+    if routing == "rewrite" and len(redirects) == 1 and len(analysis.invocations) == 1:
+        found = redirects[0]
+        if analysis.simple and found.bare and found.suggestion is not None:
+            return _pre_tool_use(
+                {
+                    "permissionDecision": "ask",
+                    "permissionDecisionReason": (
+                        f"Ravenstash rewrote `{found.original}` to `{found.suggestion}` so "
+                        "packages are fetched through your Ravenstash mirror or selected "
+                        "repository."
+                    ),
+                    "updatedInput": {**tool_input, "command": found.suggestion},
+                }
+            )
+
+    if redirects:
+        lines = _redirect_lines(redirects)
+        lines += _advice_lines(analysis, redirects_as_advice=False)
+        lines.append(_AFTER)
+        return _deny("\n".join(lines))
+    lines = _advice_lines(analysis, redirects_as_advice=False)
+    return _context(lines) if lines else None
+
+
+# ── session start ─────────────────────────────────────────────────────────────
+
+_STATE_GUIDANCE = {
+    "ready": "rvs can use it for installs.",
+    "signed_out": (
+        "rvs is not signed in. Before the first package install through rvs, tell the user once "
+        "and offer to run `rvs auth login`; it prints an approval URL to show the user, who "
+        "approves in their browser."
+    ),
+    "store_locked": (
+        "The {store} credential store is locked. Before the first package install through rvs, "
+        "tell the user once and ask them to unlock it in their own terminal or desktop (for the "
+        "rvs vault: `rvs auth storage unlock`), then retry. Never ask for or type a passphrase."
+    ),
+    "store_unreachable": (
+        "rvs cannot reach the {store} credential store from this session, often because of the "
+        "Bash sandbox. Before the first package install, tell the user once; "
+        "`rvs auth storage doctor` names the fix."
+    ),
+    "store_read_only": (
+        "The {store} credential store or the rvs configuration directory is read-only here, "
+        "often because of the Bash sandbox, so the session cannot refresh. Before the first "
+        "package install, tell the user once; `rvs auth storage doctor` names the fix."
+    ),
+    "token_env": "RVS_TOKEN is set in this environment, so rvs uses it instead of the session.",
+    "unknown": "rvs could not tell without a credential command; the first rvs command reports "
+    "any problem.",
+}
+
+_ROUTING_GUIDANCE = {
+    "redirect": (
+        "The Ravenstash plugin routes package installs run with the Bash tool through rvs. Use "
+        "`rvs pip`, `rvs uv`, `rvs python -m build`, `rvs npm`, `rvs pnpm`, and `rvs mvn` "
+        "instead of the bare tools; for npx use `rvs npm exec -- <package>`, for uvx use "
+        "`rvs uv tool run <package>`. Never use another index, a direct URL, or `--index-url` "
+        "to get around a Ravenstash block or age hold; tell the user instead."
+    ),
+    "advise": (
+        "The Ravenstash plugin recommends running package installs through rvs (`rvs pip`, "
+        "`rvs uv`, `rvs npm`, `rvs pnpm`, `rvs mvn`) so they go through the user's Ravenstash "
+        "mirror or selected repository."
+    ),
+}
+_ROUTING_GUIDANCE["rewrite"] = _ROUTING_GUIDANCE["redirect"]
+
+
+def session_context(state: str, profile: str | None, store: str | None, routing: str) -> str:
+    guidance = _STATE_GUIDANCE.get(state, _STATE_GUIDANCE["unknown"])
+    subject = f"profile '{profile}'" if profile else "the selected profile"
+    lines = [
+        f"Ravenstash CLI session for {subject}: {state}. "
+        + guidance.format(store=store or "selected")
+    ]
+    if routing in _ROUTING_GUIDANCE:
+        lines.append(_ROUTING_GUIDANCE[routing])
+    return "\n".join(lines)
+
+
+def session_start(environ: Mapping[str, str], stderr: IO[str]) -> dict[str, Any]:
+    from .session import probe
+
+    found = probe()
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": session_context(
+                found.state, found.profile, found.store, mode(environ, stderr)
+            ),
+        }
+    }
+
+
+# ── entry point ───────────────────────────────────────────────────────────────
+
+
+def handle(
+    payload: Mapping[str, Any], environ: Mapping[str, str], stderr: IO[str]
+) -> dict[str, Any] | None:
+    event = payload.get("hook_event_name")
+    if event == "PreToolUse":
+        return pre_tool_use(payload, environ, stderr)
+    if event == "SessionStart":
+        return session_start(environ, stderr)
+    return None
+
+
+def main(
+    stdin: IO[str] | None = None,
+    stdout: IO[str] | None = None,
+    stderr: IO[str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    source: IO[str] = sys.stdin if stdin is None else stdin
+    out: IO[str] = sys.stdout if stdout is None else stdout
+    err: IO[str] = sys.stderr if stderr is None else stderr
+    try:
+        payload = json.loads(source.read() or "null")
+    except ValueError, UnicodeDecodeError:
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+    try:
+        result = handle(payload, os.environ if environ is None else environ, err)
+    except Exception as exc:
+        # Claude Code shows a non-zero exit other than 2 as a non-blocking error.
+        err.write(f"Ravenstash hook error: {type(exc).__name__}: {exc}\n")
+        return 1
+    if result is not None:
+        out.write(json.dumps(result) + "\n")
+    return 0

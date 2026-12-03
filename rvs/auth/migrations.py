@@ -98,6 +98,15 @@ def _record_version() -> None:
         marker.chmod(0o600)
 
 
+def upgrade_pending() -> bool:
+    """Return whether the next credential operation would run the storage upgrade."""
+    from .. import config as cfg_mod
+
+    if str(cfg_mod.CONFIG_DIR) in _done_for:
+        return False
+    return cfg_mod.CONFIG_FILE.exists() and _recorded_version() < STORAGE_VERSION
+
+
 def ensure_migrated() -> None:
     """Run the one-time credential-storage upgrade if this installation needs it."""
     from .. import config as cfg_mod

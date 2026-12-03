@@ -8,6 +8,7 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Added
 
+- `rvs integration claude-code hook`, the hook command of the Ravenstash plugin for Claude Code. It reads a Claude Code hook event on stdin. For package installs in the Bash tool, it gives the matching `rvs` command (`pip`, `uv`, `npm`, `pnpm`, `python -m build`, `mvn`, and their launchers such as `npx` and `uvx`). It denies commands that would print a Ravenstash credential or change how it is stored. At session start it reports the local session state. It makes no network call and reads no credential. `rvs integration` is hidden from `rvs --help`; see `rvs integration --help`.
 - `rvs pip --rvs-python PYTHON` runs `PYTHON -m pip` instead of the first `pip` on `PATH`, so an install lands in the environment of the interpreter you name. `PYTHON` is a path, such as `.venv/bin/python`, or a command on `PATH`, such as `python3`. Everything else works as in `rvs pip`.
 
 ### Changed

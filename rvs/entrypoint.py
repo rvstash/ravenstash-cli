@@ -6,6 +6,9 @@ from pathlib import Path
 from .identity import PACKAGE_NAME, PRODUCT_NAME
 
 
+HOOK_COMMAND = ["integration", "claude-code", "hook"]
+
+
 def _version_requested(arguments: list[str]) -> bool:
     return len(arguments) == 1 and arguments[0] in {"--version", "-V"}
 
@@ -27,6 +30,12 @@ def main() -> None:
             release = "dev"
         print(f"{PRODUCT_NAME} {release}")
         return
+
+    if sys.argv[1:] == HOOK_COMMAND:
+        # Runs before many Bash commands, so it skips the CLI import graph.
+        from .integrations.claude_code import main as hook_main
+
+        raise SystemExit(hook_main())
 
     from .auth import STORE_STATE_EXIT_CODE, StoreConflictError, StoreStateError
     from .auth.stores import StoreError
