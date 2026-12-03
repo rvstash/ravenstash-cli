@@ -19,6 +19,11 @@ if TYPE_CHECKING:
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="file store and vault are POSIX-only")
 
+# Permission bits do not restrict root, which runs the musl release build in a container.
+unless_root = pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: -1)() == 0, reason="root ignores permission bits"
+)
+
 FUTURE = "2099-01-01T00:00:00+00:00"
 PAST = "2000-01-01T00:00:00+00:00"
 
@@ -254,6 +259,7 @@ def test_session_state_signed_out(monkeypatch, tmp_path: Path, content: str) -> 
     assert auth_mod.session_state("default") == auth_mod.SIGNED_OUT
 
 
+@unless_root
 @posix_only
 def test_session_state_ready_and_read_only_for_the_file(monkeypatch, tmp_path: Path) -> None:
     config_dir = _isolate(monkeypatch, tmp_path, _profile("file"))

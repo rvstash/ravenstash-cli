@@ -21,6 +21,11 @@ if TYPE_CHECKING:
 
 runner = CliRunner()
 posix_only = pytest.mark.skipif(os.name == "nt", reason="file store and vault are POSIX-only")
+
+# Permission bits do not restrict root, which runs the musl release build in a container.
+unless_root = pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: -1)() == 0, reason="root ignores permission bits"
+)
 FUTURE = "2099-01-01T00:00:00+00:00"
 
 
@@ -414,6 +419,7 @@ def test_status_reports_the_fix_of_the_error_it_hit(
     assert "Make the keyring writable." in result.stderr
 
 
+@unless_root
 @posix_only
 def test_status_of_a_read_only_file_session_still_reads_it(monkeypatch, tmp_path: Path) -> None:
     config_dir = _isolate(monkeypatch, tmp_path, "file")

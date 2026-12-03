@@ -19,6 +19,11 @@ pytestmark = pytest.mark.skipif(
 
 TOKEN = "rvs_ust" + "A" * 43
 
+# Permission bits do not restrict root, which runs the musl release build in a container.
+unless_root = pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: -1)() == 0, reason="root ignores permission bits"
+)
+
 
 @pytest.fixture
 def config_dir(monkeypatch, tmp_path: Path) -> Path:
@@ -131,6 +136,7 @@ def test_a_newer_legacy_file_wins_over_older_entries(config_dir: Path) -> None:
     assert file_store.get("other") == "kept"
 
 
+@unless_root
 def test_read_only_store_is_still_readable(config_dir: Path) -> None:
     file_store.set("default", "secret")
     config_dir.chmod(0o500)
