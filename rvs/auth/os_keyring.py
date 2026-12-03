@@ -295,8 +295,11 @@ def is_macos() -> bool:
     return sys.platform == "darwin"
 
 
-# Security framework status codes.
+# Security framework status codes. With dialogs forbidden, an entry that needs the
+# user's approval fails with either of the first two, depending on the macOS release.
 _INTERACTION_NOT_ALLOWED = -25308
+_AUTH_FAILED = -25293
+_NEEDS_APPROVAL = {_INTERACTION_NOT_ALLOWED, _AUTH_FAILED}
 _USER_CANCELED = -128
 MACOS_APPROVAL_NEEDED = (
     "macOS needs your approval before this version of rvs can use its Keychain entries"
@@ -337,7 +340,7 @@ def _macos_call[T](call: Callable[[], T]) -> T:
     try:
         return call()
     except Exception as exc:
-        if _security_status(exc) != _INTERACTION_NOT_ALLOWED:
+        if _security_status(exc) not in _NEEDS_APPROVAL:
             raise
         needs_approval = exc
     finally:

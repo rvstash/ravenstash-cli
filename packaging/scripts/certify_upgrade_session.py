@@ -214,12 +214,16 @@ def certify(
             if expect_approval:
                 # The Keychain entries trust only the build that wrote them: without a
                 # terminal, rvs must stop at once instead of waiting for a dialog.
+                # whoami prints the error itself, which status does not.
+                whoami_code, whoami_output = session.rvs_command(
+                    "auth", "whoami", "--profile", session.profile
+                )
                 session.check(
                     "without a terminal, the upgraded rvs stops at once for Keychain approval",
                     code == 69
                     and values.get("session_state") == "store_locked"
                     and "Always Allow" in output,
-                    _describe(code, output),
+                    f"{_describe(code, output)}\nwhoami: {_describe(whoami_code, whoami_output)}",
                 )
                 # Remove that session with the build its entries trust, then go on with
                 # a session the upgraded build writes itself.

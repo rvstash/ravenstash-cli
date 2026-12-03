@@ -289,8 +289,9 @@ def test_keychain_entry_this_build_may_read_needs_no_dialog(monkeypatch, capsys)
     assert capsys.readouterr().err == ""
 
 
-def test_keychain_approval_without_a_terminal_is_store_locked(monkeypatch) -> None:
-    outcomes: list[Any] = [-25308]
+@pytest.mark.parametrize("status", [-25308, -25293])
+def test_keychain_approval_without_a_terminal_is_store_locked(monkeypatch, status: int) -> None:
+    outcomes: list[Any] = [status]
     _keychain(monkeypatch, outcomes, terminal=False)
 
     with pytest.raises(stores.StoreLockedError, match="macOS needs your approval"):
@@ -319,7 +320,7 @@ def test_denied_keychain_dialog_is_store_locked(monkeypatch) -> None:
 
 
 def test_other_keychain_errors_are_unchanged(monkeypatch) -> None:
-    outcomes: list[Any] = [-25293]
+    outcomes: list[Any] = [-25291]
     _keychain(monkeypatch, outcomes, terminal=True)
 
     with pytest.raises(stores.StoreUnreachableError):
