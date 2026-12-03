@@ -25,6 +25,8 @@ The committed public key and fingerprint are public trust anchors. Private keys,
 3. Normally open a pull request and wait for all required gates. Land it as one verified squash commit or by fast-forwarding the local owning branch with `git merge --ff-only`, then push that branch.
 4. Run Platform certification manually on the exact protected-branch SHA if it has not already passed there.
 
+Release the current tip of `main`. The workflow token cannot create a tag on a commit whose files under `.github/workflows` differ from those on `main`: GitHub answers `HTTP 403: Resource not accessible by integration` after every build has passed. If `main` moved after certification, certify its new tip and release that.
+
 Do not create a tag manually. The workflow refuses to overwrite an existing tag, draft, prerelease, release, or APT version.
 
 ## Expiring test build
