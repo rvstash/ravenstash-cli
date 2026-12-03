@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -595,7 +596,10 @@ def test_upgrade_pins_profiles_before_resetting_a_vault_default(
     assert cfg.profiles["default"].credential_store == "vault"
     assert cfg.profiles["idle"].credential_store is None
     assert cfg.credential_store == "auto"
-    assert (cfg_mod.CONFIG_DIR / "credential-storage-version").read_text() == "2\n"
+    marker = cfg_mod.CONFIG_DIR / "credential-storage-version"
+    assert marker.read_text() == "2\n"
+    if os.name != "nt":
+        assert stat.S_IMODE(marker.stat().st_mode) == 0o600
     assert any("changed from 'vault' to 'auto'" in message for message in warnings)
     assert any("rvs vault, which gives extra protection" in message for message in warnings)
 

@@ -21,6 +21,7 @@ dictionary; everything that touches a credential store lives here.
 """
 
 import logging
+import os
 from typing import TYPE_CHECKING
 
 from . import file_store, locks, stores
@@ -90,7 +91,11 @@ def _record_version() -> None:
     from .. import config as cfg_mod
 
     cfg_mod.CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _marker_path().write_text(f"{STORAGE_VERSION}\n", encoding="utf-8")
+    marker = _marker_path()
+    marker.write_text(f"{STORAGE_VERSION}\n", encoding="utf-8")
+    if os.name != "nt":
+        # Like every other file in ~/.rvs, whatever the umask.
+        marker.chmod(0o600)
 
 
 def ensure_migrated() -> None:
