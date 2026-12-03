@@ -3,6 +3,11 @@ run-name: ${{ github.event_name == 'schedule' && 'Platform certification · Week
 
 on:
   workflow_dispatch:
+    inputs:
+      upgrade_candidate:
+        description: Also update from the latest stable release to this published X.Y.ZrcN on macOS
+        required: false
+        default: ""
   schedule:
     - cron: "17 5 * * 2"
 
@@ -97,6 +102,28 @@ jobs:
           # shellcheck disable=SC2086
           uv run python packaging/scripts/certify_credential_store.py "$bundle" \
             --expect-keyring "$EXPECT_KEYRING" --expect-choice "$EXPECT_CHOICE" $FILE_LOCK
+
+      - name: Certify a signed-in upgrade from the latest stable release
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bundle="$(find build/release -mindepth 1 -maxdepth 1 -type d -name "${RAVENSTASH_CLI_ASSET_STEM}-v*" -print -quit)"
+          previous="$(gh release view --repo "$RAVENSTASH_CLI_REPOSITORY" --json tagName --jq .tagName)"
+          uv run python packaging/scripts/certify_upgrade_session.py \
+            --previous "${previous#v}" --bundle "$PWD/$bundle"
+      - name: Certify a signed-in update to the published release candidate
+        if: runner.os == 'macOS' && inputs.upgrade_candidate != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.upgrade_candidate }}
+        run: |
+          [[ "$CANDIDATE" =~ ^[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*$ ]]
+          previous="$(gh release view --repo "$RAVENSTASH_CLI_REPOSITORY" --json tagName --jq .tagName)"
+          uv run python packaging/scripts/certify_upgrade_session.py \
+            --previous "${previous#v}" --candidate "$CANDIDATE"
 
   alpine-runtimes:
     name: runtimes (Alpine musl ${{ matrix.arch }})
