@@ -91,7 +91,17 @@ def interpreter(value: str) -> str:
 
     separators = [os.sep, *([os.altsep] if os.altsep else [])]
     if not any(separator in value for separator in separators):
-        found = shutil.which(value) if value else None
+        # Each PATH entry in turn: on Windows, `shutil.which(value)` would also
+        # try the current directory first, which PowerShell never runs.
+        found = next(
+            (
+                match
+                for directory in os.environ.get("PATH", "").split(os.pathsep)
+                if directory and value
+                if (match := shutil.which(os.path.join(directory, value))) is not None
+            ),
+            None,
+        )
         if found is None:
             output.fatal(f"--rvs-python: '{value}' was not found on PATH.")
         return str(Path(found).absolute())

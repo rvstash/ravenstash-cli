@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -2070,7 +2071,8 @@ def test_a_leading_help_flag_shows_the_wrappers_help(argv: list[str]) -> None:
     result = CliRunner().invoke(app, argv, env={"COLUMNS": "200"})
 
     assert result.exit_code == 0, result.output
-    assert "--rvs-target" in result.output
+    # CI forces colour, and Rich styles each part of an option name.
+    assert "--rvs-target" in re.sub(r"\x1b\[[0-9;]*m", "", result.output)
 
 
 def test_maven_deployment_options_go_before_the_separator(monkeypatch: Any, tmp_path: Path) -> None:
@@ -2400,7 +2402,7 @@ def test_native_pip_rvs_python_warns_about_the_chosen_environments_sources(
     interpreter = _fake_interpreter(tmp_path / "chosen" / "bin")
     argv = ["pip", "--rvs-python", str(interpreter), "install", "demo"]
     before, calls, _ = _run_native(monkeypatch, tmp_path, argv)
-    (tmp_path / "chosen" / "pip.conf").write_text(
+    (tmp_path / "chosen" / ("pip.ini" if os.name == "nt" else "pip.conf")).write_text(
         "[global]\nextra-index-url = https://elsewhere.example.test/simple/\n", encoding="utf-8"
     )
 

@@ -876,6 +876,7 @@ def test_session_probe_reads_store_state_only(
     assert session.probe() == session.SessionProbe("ready", "default", "keyring")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the rvs vault is POSIX-only")
 @pytest.mark.usefixtures("no_network_or_secrets")
 def test_session_probe_for_a_locked_vault_does_not_unlock(monkeypatch, tmp_path: Path) -> None:
     _isolate(monkeypatch, tmp_path, _signed_in("vault"))
@@ -909,9 +910,11 @@ def test_session_probe_before_the_storage_upgrade_is_unknown(monkeypatch, tmp_pa
     assert not (tmp_path / ".rvs" / "credential-storage-version").exists()
 
 
-def test_session_probe_failure_is_unknown(monkeypatch) -> None:
+def test_session_probe_failure_is_unknown(monkeypatch, tmp_path: Path) -> None:
     def broken() -> Any:
         raise cfg_mod.ConfigError("broken", "fix it")
+
+    _isolate(monkeypatch, tmp_path)
 
     monkeypatch.setattr(cfg_mod, "load", broken)
     monkeypatch.setattr("rvs.auth.migrations.upgrade_pending", lambda: False)
