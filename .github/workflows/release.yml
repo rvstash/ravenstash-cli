@@ -616,6 +616,8 @@ jobs:
   prepare-github-release:
     name: Prepare immutable GitHub ${{ inputs.kind == 'candidate' && 'prerelease' || 'release' }}
     needs: sign
+    # A candidate skips restore-apt, and a skipped ancestor would skip this job too.
+    if: ${{ always() && needs.sign.result == 'success' }}
     runs-on: ubuntu-24.04
     outputs:
       release_api_url: ${{ steps.create.outputs.release_api_url }}

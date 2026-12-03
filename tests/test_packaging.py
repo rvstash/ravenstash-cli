@@ -446,6 +446,40 @@ def test_every_change_runs_the_test_suite_and_its_policy_checks() -> None:
     assert 'test "$QUALITY_RESULT" = success' in gate
 
 
+def test_candidate_jobs_after_a_stable_only_job_set_their_own_condition() -> None:
+    # GitHub skips a job without its own `if` when any ancestor was skipped, so
+    # every candidate job downstream of a stable-only job must use always().
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))[
+        "jobs"
+    ]
+
+    def needs(name: str) -> list[str]:
+        value = jobs[name].get("needs", [])
+        return [value] if isinstance(value, str) else list(value)
+
+    def stable_only(name: str) -> bool:
+        condition = str(jobs[name].get("if", ""))
+        if "inputs.kind == 'stable'" in condition and "candidate" not in condition:
+            return True
+        parents = needs(name)
+        return bool(parents) and all(stable_only(parent) for parent in parents)
+
+    def ancestors(name: str) -> set[str]:
+        found: set[str] = set()
+        pending = needs(name)
+        while pending:
+            parent = pending.pop()
+            if parent not in found:
+                found.add(parent)
+                pending.extend(needs(parent))
+        return found
+
+    for name in jobs:
+        if stable_only(name) or not any(stable_only(parent) for parent in ancestors(name)):
+            continue
+        assert "always()" in str(jobs[name].get("if", "")), name
+
+
 def test_publication_graph_parallelizes_safe_jobs_and_serializes_mutations() -> None:
     publication = yaml.safe_load(
         (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
@@ -460,6 +494,9 @@ def test_publication_graph_parallelizes_safe_jobs_and_serializes_mutations() -> 
     assert jobs["verify-apt"]["strategy"]["fail-fast"] is False
     assert len(jobs["verify-apt"]["strategy"]["matrix"]["include"]) == 2
     assert jobs["prepare-github-release"]["needs"] == "sign"
+    assert jobs["prepare-github-release"]["if"] == (
+        "${{ always() && needs.sign.result == 'success' }}"
+    )
     prepare_release = jobs["prepare-github-release"]["steps"][-1]["run"]
     assert "gh release create" in prepare_release
     assert "--draft" in prepare_release
