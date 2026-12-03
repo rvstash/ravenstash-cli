@@ -32,6 +32,10 @@ _AFTER = (
     "held-back package), tell the user. Do not install another way, such as another index, a "
     "direct URL, or `--index-url`."
 )
+_NPX_NO_FETCH = (
+    "To run a tool that is already installed in the project without fetching anything, "
+    "`npx --no TOOL` is left alone."
+)
 _UNCERTAIN = (
     "Ravenstash: this command may install packages in a way the Ravenstash hook cannot read "
     "({why}). If it installs PyPI, npm, or Maven packages, run the install directly with the "
@@ -71,10 +75,13 @@ def _context(lines: list[str]) -> dict[str, Any]:
 def _redirect_lines(invocations: list[detect.Invocation]) -> list[str]:
     if len(invocations) == 1:
         found = invocations[0]
-        return [
+        lines = [
             f"Ravenstash: instead of `{found.original}`, run `{found.suggestion}` so packages "
             f"are fetched through {_DESTINATION}."
         ]
+        if found.tool == "npx":
+            lines.append(_NPX_NO_FETCH)
+        return lines
     lines = [
         "Ravenstash: rerun this command with its package-manager parts run through rvs, so "
         f"packages are fetched through {_DESTINATION}:"
@@ -112,7 +119,8 @@ def pre_tool_use(
     if not isinstance(command, str) or not command.strip():
         return None
     routing = mode(environ, stderr)
-    analysis = detect.analyze(command.strip())
+    cwd = payload.get("cwd")
+    analysis = detect.analyze(command.strip(), cwd if isinstance(cwd, str) else None)
     redirects = [found for found in analysis.invocations if found.action == "redirect"]
 
     violations = guard.check(analysis.commands)
@@ -131,7 +139,7 @@ def pre_tool_use(
 
     if routing == "rewrite" and len(redirects) == 1 and len(analysis.invocations) == 1:
         found = redirects[0]
-        if analysis.simple and found.bare and found.suggestion is not None:
+        if analysis.simple and found.exact and found.suggestion is not None:
             return _pre_tool_use(
                 {
                     "permissionDecision": "ask",
@@ -250,7 +258,7 @@ def main(
     err: IO[str] = sys.stderr if stderr is None else stderr
     try:
         payload = json.loads(source.read() or "null")
-    except ValueError, UnicodeDecodeError:
+    except ValueError, RecursionError:
         return 0
     if not isinstance(payload, dict):
         return 0

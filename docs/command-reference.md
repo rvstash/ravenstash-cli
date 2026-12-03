@@ -189,7 +189,7 @@ Each wrapper uses the target selected for its format: pypi for `pip`, `uv`, `twi
 
 These are native-tool passthroughs rather than a second package-management API. For example, use `rvs pip install PACKAGE`, `rvs twine upload dist/*`, `rvs npm publish`, or `rvs mvn deploy`. Publishing commands ask for confirmation unless `--rvs-yes` is supplied.
 
-A `--` separator after the tool's arguments reaches the tool where you put it, and `rvs` reads its own `--rvs-*` options only before it. Everything after it is passed unchanged, so `rvs uv run pytest -- -k foo` passes `-- -k foo` to pytest as `uv run` does. A `--` right after the wrapper's options, as in `rvs uv --rvs-target NAME -- pip install x`, only ends them. For example, `rvs npm exec -- eslint --fix` runs `npm exec --registry ADDRESS -- eslint --fix`, so `--fix` goes to eslint, not npm.
+A `--help` after the tool's first argument is the tool's: `rvs uv run pytest --help` shows pytest's help, and `rvs uv --help` shows the wrapper's. A `--` separator after the tool's arguments reaches the tool where you put it, and `rvs` reads its own `--rvs-*` options only before it. Everything after it is passed unchanged, so `rvs uv run pytest -- -k foo` passes `-- -k foo` to pytest as `uv run` does. A `--` right after the wrapper's options, as in `rvs uv --rvs-target NAME -- pip install x`, only ends them. For example, `rvs npm exec -- eslint --fix` runs `npm exec --registry ADDRESS -- eslint --fix`, so `--fix` goes to eslint, not npm.
 
 `rvs pip` runs the first `pip` on `PATH`. To install into a particular environment, name its interpreter with `--rvs-python`: `rvs pip --rvs-python .venv/bin/python install requests` runs `.venv/bin/python -m pip install requests`. The value is a path, relative to the current directory, or a command such as `python3` that `rvs` looks up on `PATH` as a shell would. It only chooses which pip runs; the target, credential, and source warnings are the same as without it, and the warnings read the pip configuration file of that interpreter's environment (`pip.conf`, or `pip.ini` on Windows) instead of the active virtual environment's. On Windows a path without `.exe` also works.
 
@@ -207,22 +207,22 @@ Use `rvs art reference --format oci` to print the readable repository-qualified 
 
 `rvs integration` holds adapters that other tools call. It is hidden from `rvs --help`; `rvs integration --help` lists the adapters.
 
-`rvs integration claude-code hook` is the hook command of the Ravenstash plugin for Claude Code. It reads one Claude Code hook event as JSON on stdin and prints the decision as JSON on stdout, or nothing when it has no decision. It always exits 0, including for empty or invalid input. It makes no network call, reads no credential, and stores or sends no command text.
+`rvs integration claude-code hook` is the hook command of the Ravenstash plugin for Claude Code. It reads one Claude Code hook event as JSON on stdin and prints the decision as JSON on stdout, or nothing when it has no decision. It exits 0, including for empty or invalid input; an internal error exits 1 with a message on stderr, which Claude Code shows without blocking the command. It never exits 2. It makes no network call, reads no credential, and stores or sends no command text.
 
-- **`PreToolUse` on the Bash tool:** the command text is split into its simple commands. These include command lists, pipelines, subshells, substitutions, `sh -c` strings, and `eval` of literal text. Each package install is paired with its `rvs` form. Recognized forms include tool paths, prefixes such as `env`, `sudo`, `time`, and `xargs`, npm and pnpm aliases, global options before the subcommand, and launchers:
-  - `pip install|download|wheel|lock`, `python -m pip`, and `<venv>/bin/pip` become `rvs pip`. An interpreter or venv pip is passed as `--rvs-python`.
-  - `uv add|remove|sync|lock`, `uv pip install|sync|compile`, `uv tool install|upgrade`, `uv run`, `uv tool run`, and `uvx` become `rvs uv`.
-  - `npm install` and its aliases, `npm ci`, `npm update`, `npm exec`, `npm init PACKAGE`, and `npx` become `rvs npm`. `npx X` becomes `rvs npm exec -- X`.
-  - `pnpm install|add|update`, `pnpm dlx`, and `pnpx` become `rvs pnpm`.
+- **`PreToolUse` on the Bash tool:** the command text is split into its simple commands. These include command lists, pipelines, subshells, groups, `if`, `while`, `for`, and `case` bodies, function bodies, substitutions, `sh -c` strings, and `eval` of literal text. Each package install is paired with its `rvs` form. Recognized forms include tool paths, prefixes such as `env`, `sudo`, `time`, and `xargs`, npm and pnpm aliases, global options before the subcommand, and launchers:
+  - `pip install|download|wheel|lock`, `python -m pip`, and `<venv>/bin/pip` become `rvs pip`. An interpreter, a versioned `pipX.Y`, or a venv pip is passed as `--rvs-python`. For a pip path, the hook names the interpreter beside it.
+  - `uv add|remove|sync|lock|build`, `uv venv --seed`, `uv pip install|sync|compile`, `uv tool install|upgrade`, `uv run`, `uv tool run`, and `uvx` become `rvs uv`.
+  - `npm install` and its aliases, `npm ci`, `npm update`, `npm dedupe`, `npm audit fix`, `npm exec`, `npm init PACKAGE` and `npm create`, and `npx` become `rvs npm`. `npx X` becomes `rvs npm exec -- X`.
+  - `pnpm install|add|update|dedupe`, `pnpm create`, `pnpm dlx`, and `pnpx` become `rvs pnpm`.
   - `python -m build` and `pyproject-build` become `rvs python -m build`.
   - `mvn` with a goal becomes `rvs mvn`.
 
-  Offline forms reach no index and are left alone: `--offline`, `uv run --no-sync`, `npx --no`, and `pnpm exec`.
+  Commands that reach no index are left alone: `--offline`, `--no-index`, `uv run --no-sync`, `uv build --no-build-isolation`, `python -m build --no-isolation`, `npx --no`, `pnpm exec`, and a `--help` or `-h` of a command that runs no program.
 
   Tools without a wrapper only get advice, never a denial. These are Yarn, Bun, Poetry, pipx, Gradle, the Maven wrapper `./mvnw`, and a pip install of a direct archive URL. A command the splitter cannot parse, or an install keyword hidden behind shell indirection, also gets only advice.
 - **Modes:** the environment variable `CLAUDE_PLUGIN_OPTION_ARTIFACTS_INSTALL_ROUTING` holds the plugin's `artifacts_install_routing` option.
   - `redirect` (default): deny the command, giving the `rvs` form to run instead.
-  - `rewrite`: replace a single simple install command with its `rvs` form and always ask the user. Anything else falls back to `redirect`.
+  - `rewrite`: replace a single simple install command with its `rvs` form and always ask the user. Anything else falls back to `redirect`, including a command with a prefix such as `sudo` or `time`, a tool path, an interpreter option that the `rvs` form drops, or a venv pip whose interpreter the hook could not find.
   - `advise`: only add the `rvs` form as context.
   - `off`: do nothing.
 
@@ -232,7 +232,8 @@ Use `rvs art reference --format oci` to print the readable repository-qualified 
   - `rvs auth storage set|setup|change-passphrase`;
   - `rvs auth login --credential-store`;
   - assignments of `RVS_TOKEN`, `RVS_CREDENTIAL_STORE`, or `RVS_HOME`;
-  - reads of the credential files in `~/.rvs`;
+  - reads of the credential files in `~/.rvs` (or `RVS_HOME`), and commands that copy or search the whole directory;
+  - reads of the value of `RVS_TOKEN`, such as `echo $RVS_TOKEN` (checking whether it is set is allowed);
   - wrapper runs that print their environment or netrc file;
   - reads of the session from pass, the Secret Service, or the macOS Keychain.
 - **`SessionStart`:** reports the selected profile's local session state (`ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, `token_env`, or `unknown`) as context, with the action to take. It reads only profile metadata and store state, never a secret, and never starts an unlock.

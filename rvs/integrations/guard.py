@@ -4,7 +4,9 @@ This is defense in depth for agent shells, not a boundary: an agent with a
 shell can find other ways. It reads only the command text.
 """
 
+import fnmatch
 import os
+import re
 from dataclasses import dataclass
 
 from .detect import (
@@ -57,6 +59,13 @@ _ENVIRONMENT_READS = (
     "UV_INDEX",
     "_authToken",
 )
+# Commands that read or copy every file of a directory they are given.
+_DIRECTORY_READERS = frozenset(
+    {"cp", "rsync", "scp", "tar", "zip", "7z", "grep", "rg", "ag", "cat", "base64"}
+    | {"xxd", "od", "strings", "head", "tail", "less", "more", "bat"}
+)
+# `$RVS_TOKEN` or `${RVS_TOKEN…}`, except `${RVS_TOKEN:+…}`, which never expands to it.
+_TOKEN_VALUE = re.compile(r"\$(?:RVS_TOKEN\b|\{RVS_TOKEN(?!:\+)[}:=?#%/^,-])")
 _PASS_LISTING = frozenset({"ls", "list", "find", "search"})
 _MACOS_SECRET_READS = frozenset(
     {"find-generic-password", "find-internet-password", "dump-keychain"}
@@ -88,11 +97,21 @@ def _check_command(command: Command, *, in_rvs_home: bool) -> str | None:
         if _names_credential_file(word, in_rvs_home=in_rvs_home):
             return "it reads or changes the rvs credential files"
     position = tool_index(command)
-    if position is None or position >= len(command.words):
+    has_tool = position is not None and position < len(command.words)
+    name = basename(command.words[position].text) if has_tool and position is not None else ""
+    # `test -n "$RVS_TOKEN"` and `${RVS_TOKEN:+set}` only ask whether it is set.
+    if name not in {"test", "["} and any(
+        _TOKEN_VALUE.search(word.raw) for word in (*command.words, *command.targets)
+    ):
+        return "it reads RVS_TOKEN"
+    if not has_tool or position is None:
         return None
-    name = basename(command.words[position].text)
     args = command.words[position + 1 :]
     texts = [word.text for word in args]
+    if name == "printenv" and "RVS_TOKEN" in texts:
+        return "it reads RVS_TOKEN"
+    if name in _DIRECTORY_READERS and any(_is_rvs_home(text) for text in texts):
+        return "it copies or reads the rvs configuration directory, which holds the credentials"
     if name in _EXPORTERS:
         for word in args:
             if is_assignment(word) and assignment_name(word) in GUARDED_VARIABLES:
@@ -213,21 +232,32 @@ def _is_pass_entry(text: str) -> bool:
     return entry == PASS_PREFIX or entry.startswith(f"{PASS_PREFIX}/")
 
 
-def _rvs_home_markers() -> tuple[str, ...]:
-    markers = [".rvs", "RVS_HOME"]
+_HOME_PARTS = frozenset({".rvs", "$RVS_HOME", "${RVS_HOME}"})
+
+
+def _rvs_home_prefixes() -> tuple[str, ...]:
+    """Return the configured `RVS_HOME`, as written and expanded."""
     configured = os.environ.get("RVS_HOME")
-    if configured:
-        markers.append(configured.replace("\\", "/").rstrip("/"))
-    return tuple(markers)
+    if not configured:
+        return ()
+    written = configured.replace("\\", "/").rstrip("/")
+    return (written, os.path.expanduser(configured).replace("\\", "/").rstrip("/"))
 
 
 def _in_rvs_home(path: str) -> bool:
     normalized = path.replace("\\", "/")
-    parts = normalized.split("/")
-    markers = _rvs_home_markers()
-    if any(part in {".rvs", "$RVS_HOME", "${RVS_HOME}"} for part in parts):
+    if any(part in _HOME_PARTS for part in normalized.split("/")):
         return True
-    return any(marker.startswith("/") and normalized.startswith(marker) for marker in markers)
+    return any(
+        normalized == prefix or normalized.startswith(f"{prefix}/")
+        for prefix in _rvs_home_prefixes()
+    )
+
+
+def _is_rvs_home(text: str) -> bool:
+    """Whether *text* names the rvs configuration directory itself."""
+    normalized = text.replace("\\", "/").rstrip("/")
+    return normalized.rsplit("/", 1)[-1] in _HOME_PARTS or normalized in _rvs_home_prefixes()
 
 
 def _names_credential_file(word: Word, *, in_rvs_home: bool) -> bool:
@@ -237,12 +267,12 @@ def _names_credential_file(word: Word, *, in_rvs_home: bool) -> bool:
             return True
         name = normalized.rsplit("/", 1)[-1].strip("'\"")
         directory = normalized[: len(normalized) - len(name)]
-        glob = any(char in name for char in "*?[")
-        if name in CREDENTIAL_FILES or (glob and (name.startswith("cred") or name[:1] in "*?[")):
-            if "/" in normalized and _in_rvs_home(directory):
-                return True
-            if "/" not in normalized and in_rvs_home and name in CREDENTIAL_FILES:
-                return True
+        if not any(fnmatch.fnmatchcase(file, name) for file in CREDENTIAL_FILES):
+            continue
+        if "/" in normalized and _in_rvs_home(directory):
+            return True
+        if "/" not in normalized and in_rvs_home:
+            return True
     return False
 
 

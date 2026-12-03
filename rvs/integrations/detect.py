@@ -6,9 +6,11 @@ subcommand, and launchers) but makes no attempt to see through shell
 indirection, which stays a documented coverage limit.
 """
 
+import os
 import re
 import shlex
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from .shell import Command, ShellSyntaxError, Word, assignment_name, is_assignment, split
@@ -30,8 +32,10 @@ class Invocation:
     runs_code: bool = False
     # Why an advise-only invocation is not redirected.
     note: str = ""
-    # The tool word is the first word: no prefix such as `sudo` or `env`.
-    bare: bool = True
+    # The suggestion runs the same thing with only `rvs` added: no prefix such as
+    # `sudo`, no tool path, and no dropped interpreter option. Only such an
+    # invocation may be rewritten in place.
+    exact: bool = True
 
 
 @dataclass(frozen=True)
@@ -41,7 +45,8 @@ class Analysis:
     # An install keyword appears where the splitter cannot place it.
     uncertain: bool = False
     parse_error: str | None = None
-    # One command with no operator, substitution, redirection, or assignment.
+    # One command with no operator, substitution, redirection, assignment, or
+    # reserved word.
     simple: bool = False
 
 
@@ -62,10 +67,6 @@ def is_static(word: Word) -> bool:
         return True
     rest = word.raw[2:]
     return word.raw.startswith("~/") and not any(char in rest for char in "$`*?[{~'\"\\")
-
-
-def _quote(text: str) -> str:
-    return shlex.quote(text)
 
 
 def subcommand_index(args: list[Word], value_options: frozenset[str]) -> int | None:
@@ -101,10 +102,21 @@ _TIMEOUT_VALUE_OPTIONS = frozenset({"-s", "--signal", "-k", "--kill-after"})
 _TIME_VALUE_OPTIONS = frozenset({"-f", "--format", "-o", "--output"})
 _NICE_VALUE_OPTIONS = frozenset({"-n", "--adjustment"})
 _EXEC_VALUE_OPTIONS = frozenset({"-a"})
-_PREFIXES = frozenset({"env", "command", "exec", "nice", "time", "sudo", "doas", "xargs"}) | {
-    "nohup",
-    "timeout",
-    "stdbuf",
+_STDBUF_VALUE_OPTIONS = frozenset({"-i", "-o", "-e"})
+_IONICE_VALUE_OPTIONS = frozenset({"-c", "--class", "-n", "--classdata", "-p", "--pid"})
+_PREFIX_VALUE_OPTIONS = {
+    "env": _ENV_VALUE_OPTIONS,
+    "sudo": _SUDO_VALUE_OPTIONS,
+    "doas": _SUDO_VALUE_OPTIONS,
+    "xargs": _XARGS_VALUE_OPTIONS,
+    "timeout": _TIMEOUT_VALUE_OPTIONS,
+    "time": _TIME_VALUE_OPTIONS,
+    "nice": _NICE_VALUE_OPTIONS,
+    "exec": _EXEC_VALUE_OPTIONS,
+    "stdbuf": _STDBUF_VALUE_OPTIONS,
+    "ionice": _IONICE_VALUE_OPTIONS,
+    "command": frozenset(),
+    "nohup": frozenset(),
 }
 
 
@@ -117,24 +129,10 @@ def tool_index(command: Command) -> int | None:
     index = 0
     while index < len(words):
         name = basename(words[index].text) if is_static(words[index]) else ""
-        if name not in _PREFIXES:
+        value_options = _PREFIX_VALUE_OPTIONS.get(name)
+        if value_options is None:
             return index
         index += 1
-        value_options: frozenset[str] = frozenset()
-        if name == "env":
-            value_options = _ENV_VALUE_OPTIONS
-        elif name in {"sudo", "doas"}:
-            value_options = _SUDO_VALUE_OPTIONS
-        elif name == "xargs":
-            value_options = _XARGS_VALUE_OPTIONS
-        elif name == "timeout":
-            value_options = _TIMEOUT_VALUE_OPTIONS
-        elif name == "time":
-            value_options = _TIME_VALUE_OPTIONS
-        elif name == "nice":
-            value_options = _NICE_VALUE_OPTIONS
-        elif name == "exec":
-            value_options = _EXEC_VALUE_OPTIONS
         while index < len(words):
             text = words[index].text
             if text == "--":
@@ -199,8 +197,10 @@ _UV_VALUE_OPTIONS = frozenset(
     | {"--no-sources-package", "--constraints", "-c", "--overrides", "--build-constraints"}
     | {"-b", "-r", "--requirements", "--requirement", "--target", "--prefix", "-o"}
     | {"--output-file", "--rev", "--tag", "--branch", "--optional", "--dev-group", "--bounds"}
+    | {"--preview-features", "--python-fetch", "--trusted-host"}
 )
-_UV_INSTALLS = frozenset({"add", "remove", "sync", "lock"})
+# `uv build` installs build requirements in an isolated environment.
+_UV_INSTALLS = frozenset({"add", "remove", "sync", "lock", "build"})
 _UV_PIP_INSTALLS = frozenset({"install", "sync", "compile"})
 _UV_TOOL_INSTALLS = frozenset({"install", "upgrade"})
 
@@ -208,7 +208,8 @@ _NPM_VALUE_OPTIONS = frozenset(
     {"--registry", "--userconfig", "--globalconfig", "--prefix", "-C", "--cache"}
     | {"--loglevel", "--location", "-L", "--workspace", "-w", "--otp", "--tag", "--access"}
     | {"--scope", "--auth-type", "--package", "-p", "--call", "-c", "--omit", "--include"}
-    | {"--install-strategy", "--before"}
+    | {"--install-strategy", "--before", "--node-options", "--script-shell", "--os", "--cpu"}
+    | {"--libc"}
 )
 _NPM_INSTALLS = frozenset(
     {"install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal"}
@@ -251,8 +252,8 @@ _NO_WRAPPER_NOTE = (
     "Ravenstash mirror. It is not blocked; tell the user if mirror protection matters here."
 )
 _ARCHIVE_NOTE = (
-    "This pip install names a direct archive URL, which no Ravenstash mirror serves, so it is "
-    "not rerouted. Tell the user if mirror protection matters here."
+    "This pip install downloads a direct archive URL, which rvs cannot route through a "
+    "Ravenstash mirror, so it is not rerouted. Tell the user if mirror protection matters here."
 )
 _DYNAMIC_NOTE = (
     "the hook cannot tell what `{command}` runs. If it installs packages, run it through "
@@ -268,11 +269,15 @@ _MVNW_NOTE = (
 # ── detection ─────────────────────────────────────────────────────────────────
 
 
+_HELP = frozenset({"--help", "-h"})
+
+
 @dataclass(frozen=True)
 class _Context:
     command: Command
     position: int
     env: dict[str, str]
+    cwd: str | None = None
 
     @property
     def tool_word(self) -> Word:
@@ -293,14 +298,34 @@ class _Context:
     def raw_args(self, start: int = 0) -> list[str]:
         return [word.raw for word in self.args[start:]]
 
-    def redirect(self, tool: str, tokens: list[str], *, runs_code: bool = False) -> Invocation:
+    def asks_help(self) -> bool:
+        args = [word.text for word in self.args]
+        end = args.index("--") if "--" in args else len(args)
+        return bool(_HELP.intersection(args[:end]))
+
+    def redirect(
+        self,
+        tool: str,
+        tokens: list[str],
+        *,
+        runs_code: bool = False,
+        exact: bool = True,
+        keeps_path: bool = False,
+    ) -> Invocation:
+        """Return a redirect to *tokens*.
+
+        The suggestion is exact only when it runs the same thing with `rvs`
+        added: no prefix, no `--help` (which `rvs` would answer itself), and no
+        tool path unless *keeps_path* says the suggestion keeps it.
+        """
+        has_path = "/" in self.tool_word.text.replace("\\", "/")
         return Invocation(
             action="redirect",
             tool=tool,
             original=self.original(),
             suggestion=self.suggest(tokens),
             runs_code=runs_code,
-            bare=self.position == 0,
+            exact=exact and self.position == 0 and (keeps_path or not has_path),
         )
 
     def advise(self, tool: str, note: str, suggestion: str | None = None) -> Invocation:
@@ -310,30 +335,41 @@ class _Context:
             original=self.original(),
             suggestion=suggestion,
             note=note,
-            bare=self.position == 0,
+            exact=False,
         )
 
 
-def detect(command: Command) -> Invocation | None:
-    """Return the package-manager invocation in *command*, if any."""
+def detect(command: Command, cwd: str | None = None) -> Invocation | None:
+    """Return the package-manager invocation in *command*, if any.
+
+    *cwd* resolves a relative tool path when looking for the interpreter next
+    to a pip; it is only read, never trusted for anything else.
+    """
     position = tool_index(command)
     if position is None or position >= len(command.words):
         return None
     word = command.words[position]
     if not is_static(word):
         return None
-    context = _Context(command, position, dict(prefix_assignments(command)))
+    context = _Context(command, position, dict(prefix_assignments(command)), cwd)
     name = basename(word.text)
     if name in {"rvs", "ravenstash"}:
         return None
     if _PIP_NAME.fullmatch(name):
-        return _pip(context, interpreter=_venv_python(word))
-    if _PYTHON_NAME.fullmatch(name) or name == "py":
-        return _python(context)
-    handler = _HANDLERS.get(name)
-    if handler is None:
+        interpreter, verified = _pip_python(word, cwd)
+        found = _pip(context, interpreter=interpreter, exact=verified)
+    elif _PYTHON_NAME.fullmatch(name) or name == "py":
+        found = _python(context)
+    elif (handler := _HANDLERS.get(name)) is not None:
+        found = handler(context) or _dynamic_subcommand(context)
+    else:
         return None
-    return handler(context) or _dynamic_subcommand(context)
+    if found is not None and found.action == "redirect" and not found.runs_code:
+        # `pip install --help` fetches nothing, and `rvs pip install --help`
+        # would show the wrapper's help. A runner's `-h` may be the program's.
+        if context.asks_help():
+            return None
+    return found
 
 
 def _dynamic_subcommand(context: _Context) -> Invocation | None:
@@ -345,31 +381,64 @@ def _dynamic_subcommand(context: _Context) -> Invocation | None:
     return context.advise(tool, _DYNAMIC_NOTE.format(command=context.original(), tool=tool))
 
 
-def _venv_python(word: Word) -> str | None:
-    """Return the interpreter next to a pip that was named by path."""
+def _pip_python(word: Word, cwd: str | None) -> tuple[str | None, bool]:
+    """Return the interpreter whose pip *word* names, and whether that is certain.
+
+    `pip` and `pip3` on PATH need no interpreter: `rvs pip` runs the first of
+    them on PATH. `pip3.12` on PATH is `python3.12`'s pip.
+    A pip named by path uses the interpreter in the same directory: the
+    first of `pythonX.Y`, `pythonX`, and `python` that exists there, or
+    `python.exe` in a Windows `Scripts` directory.
+    """
     text = word.text.replace("\\", "/")
-    if "/" not in text:
-        return None
-    name = text.rsplit("/", 1)[1]
-    match = re.fullmatch(r"pip(\d+(?:\.\d+)*)?(\.exe)?", name, flags=re.IGNORECASE)
+    directory, _, name = text.rpartition("/")
+    match = re.fullmatch(r"pip((\d+)(\.\d+)*)?(\.exe)?", name, flags=re.IGNORECASE)
     if match is None:
-        return None
-    python = f"python{match.group(1) or ''}{match.group(2) or ''}"
-    separator = "\\" if "\\" in word.text else "/"
-    return _quote(f"{word.text[: len(word.text) - len(name)]}{python}".replace("/", separator))
+        return None, False
+    version, major, windows = match.group(1) or "", match.group(2) or "", match.group(4) or ""
+    if not directory:
+        return (f"python{version}", True) if "." in version else (None, True)
+    if windows or directory.lower().endswith("/scripts"):
+        candidates = ["python.exe"]
+    else:
+        candidates = list(
+            dict.fromkeys(name for name in (f"python{version}", f"python{major}", "python") if name)
+        )
+    base = Path(cwd or os.getcwd())
+    for candidate in candidates:
+        path = Path(f"{directory}/{candidate}").expanduser()
+        if (base / path).is_file():
+            return _interpreter_word(word, name, candidate), True
+    # Not found from here (the command may change directory first): suggest the
+    # likeliest interpreter, but never rewrite with it.
+    return _interpreter_word(word, name, candidates[0]), False
 
 
-def _pip(context: _Context, *, interpreter: str | None, args_start: int = 0) -> Invocation | None:
+def _interpreter_word(word: Word, pip_name: str, python: str) -> str:
+    """Return *word* with its pip file name replaced by *python*, as shell text."""
+    raw = word.raw
+    if raw.endswith(pip_name):
+        return raw[: len(raw) - len(pip_name)] + python
+    return shlex.quote(word.text[: len(word.text) - len(pip_name)] + python)
+
+
+def _pip(
+    context: _Context, *, interpreter: str | None, exact: bool, args_start: int = 0
+) -> Invocation | None:
     args = context.args[args_start:]
     sub = subcommand_index(args, _PIP_GLOBAL_VALUE_OPTIONS)
     if sub is None or args[sub].text not in _PIP_SUBCOMMANDS:
         return None
+    if "--no-index" in [word.text for word in args]:
+        return None  # It reaches no index.
     if args[sub].text == "install" and _only_archive_urls(args[sub + 1 :]):
         return context.advise("pip", _ARCHIVE_NOTE)
     tokens = ["rvs", "pip"]
     if interpreter is not None:
         tokens += ["--rvs-python", interpreter]
-    return context.redirect("pip", tokens + context.raw_args(args_start))
+    return context.redirect(
+        "pip", tokens + context.raw_args(args_start), exact=exact, keeps_path=True
+    )
 
 
 def _only_archive_urls(args: list[Word]) -> bool:
@@ -410,28 +479,31 @@ def _python(context: _Context) -> Invocation | None:
         index += 2 if text in _PYTHON_VALUE_OPTIONS else 1
     else:
         return None
+    # Interpreter options (`-I`, `-X utf8`) and the `py -3.12` launcher are not
+    # carried into the `rvs` form, so it is not an exact replacement.
+    plain = index == 0 and basename(context.tool_word.text) != "py"
     if module == "pip":
-        interpreter = context.tool_word.raw
-        return _pip(context, interpreter=interpreter, args_start=start)
+        return _pip(context, interpreter=context.tool_word.raw, exact=plain, args_start=start)
     if module == "build":
-        return _build(context, start)
+        # `rvs python` runs the active environment's `python`, not a named one.
+        same = plain and basename(context.tool_word.text) == "python"
+        return _build(context, start, exact=same)
     return None
 
 
-def _build(context: _Context, start: int) -> Invocation | None:
+def _build(context: _Context, start: int, *, exact: bool = True) -> Invocation | None:
     rest = [word.text for word in context.args[start:]]
     # Without isolation, build installs nothing.
     if "-n" in rest or "--no-isolation" in rest:
         return None
-    return context.redirect("build", ["rvs", "python", "-m", "build", *context.raw_args(start)])
-
-
-def _pyproject_build(context: _Context) -> Invocation | None:
-    return _build(context, 0)
+    tokens = ["rvs", "python", "-m", "build", *context.raw_args(start)]
+    return context.redirect("build", tokens, exact=exact)
 
 
 def _uv_offline(context: _Context, options: list[str]) -> bool:
-    return "--offline" in options or _truthy(context.env.get("UV_OFFLINE", ""))
+    if "--offline" in options or "--no-index" in options:
+        return True
+    return _truthy(context.env.get("UV_OFFLINE", ""))
 
 
 def _uv(context: _Context) -> Invocation | None:
@@ -453,7 +525,10 @@ def _uv(context: _Context) -> Invocation | None:
         return context.redirect("uv", ["rvs", "uv", *context.raw_args()], runs_code=True)
     if _uv_offline(context, [word.text for word in args]):
         return None
-    if name in _UV_INSTALLS:
+    texts = [word.text for word in after]
+    if name == "build" and "--no-build-isolation" in texts:
+        return None
+    if name in _UV_INSTALLS or (name == "venv" and "--seed" in texts):
         return context.redirect("uv", ["rvs", "uv", *context.raw_args()])
     second = subcommand_index(after, _UV_VALUE_OPTIONS)
     action = after[second].text if second is not None else None
@@ -493,7 +568,9 @@ def _npm(context: _Context) -> Invocation | None:
     name = args[sub].text
     end = next((i for i, word in enumerate(args) if word.text == "--"), len(args))
     options = _options_before(args, end)
-    if name in _NPM_INSTALLS:
+    second = subcommand_index(args[sub + 1 :], _NPM_VALUE_OPTIONS)
+    audit_fix = name == "audit" and second is not None and args[sub + 1 + second].text == "fix"
+    if name in _NPM_INSTALLS or audit_fix:
         if "--offline" in options or _npm_offline(context, []):
             return None
         return context.redirect("npm", ["rvs", "npm", *context.raw_args()])
@@ -629,7 +706,7 @@ def _yarn(context: _Context) -> Invocation | None:
 
 
 _HANDLERS = {
-    "pyproject-build": _pyproject_build,
+    "pyproject-build": lambda context: _build(context, 0, exact=False),
     "uv": _uv,
     "uvx": _uvx,
     "npm": _npm,
@@ -735,14 +812,16 @@ def expand(commands: list[Command], depth: int = 0) -> tuple[list[Command], bool
     return found, indirect
 
 
-def analyze(text: str) -> Analysis:
+def analyze(text: str, cwd: str | None = None) -> Analysis:
     """Split *text* and detect every package-manager invocation in it."""
     try:
         script = split(text)
     except ShellSyntaxError as exc:
         return Analysis((), (), uncertain=has_install_keyword(text), parse_error=str(exc))
     commands, indirect = expand(script.commands)
-    invocations = tuple(found for command in commands if (found := detect(command)) is not None)
+    invocations = tuple(
+        found for command in commands if (found := detect(command, cwd)) is not None
+    )
     simple = (
         len(commands) == 1
         and script.operators == 0
@@ -750,6 +829,7 @@ def analyze(text: str) -> Analysis:
         and not commands[0].assignments
         and commands[0].redirects == 0
         and not commands[0].nested
+        and not commands[0].reserved
     )
     uncertain = indirect and not invocations and has_install_keyword(text)
     return Analysis(tuple(commands), invocations, uncertain=uncertain, simple=simple)

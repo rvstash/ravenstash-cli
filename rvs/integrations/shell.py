@@ -32,10 +32,10 @@ class Command:
     words: list[Word] = field(default_factory=list)
     assignments: list[Word] = field(default_factory=list)
     redirects: int = 0
+    # A reserved word such as `if`, `!`, or `{` came before the command.
+    reserved: bool = False
     # Redirection targets, such as the file in `< file`.
     targets: list[Word] = field(default_factory=list)
-    heredoc: bool = False
-    herestring: bool = False
     # Inside a subshell, substitution, or a nested shell string.
     nested: bool = False
 
@@ -59,10 +59,13 @@ class Script:
 _METACHARACTERS = frozenset(" \t\n;&|()<>")
 _CONTROL_OPERATORS = ("&&", "||", ";;&", ";;", ";&", "|&", ";", "&", "|")
 _REDIRECTION = re.compile(r"\d*(<<<|<<-|<<|<>|<&|>>|>&|>\||<|>)")
+_PARAMETER = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])?")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
-# Reserved words that may start a command and are followed by another command.
-_LEADING_RESERVED = frozenset({"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until"})
-_CLOSING_RESERVED = frozenset({"fi", "done", "esac", "}"})
+# Reserved words, which the shell recognizes only where a command starts. Those
+# that open a compound command are followed by the command they run.
+_RESERVED = frozenset(
+    {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac"}
+)
 _MAX_DEPTH = 16
 
 
@@ -161,12 +164,23 @@ class _Parser:
                 current.targets.append(target)
                 if operator in {"<<", "<<-"}:
                     self._heredocs.append((target.text, operator == "<<-"))
-                    current.heredoc = True
-                elif operator == "<<<":
-                    current.herestring = True
             else:
                 word = self._read_word(depth)
-                if not current.words and word.literal and word.raw in _LEADING_RESERVED:
+                starts = not current.words and not current.assignments
+                if starts and word.raw in _RESERVED:
+                    current.reserved = True
+                    continue
+                if starts and word.raw == "function":
+                    # `function NAME { ...; }`: the body's commands follow.
+                    current.reserved = True
+                    self._skip_blanks()
+                    if self.pos < len(s) and s[self.pos] not in _METACHARACTERS:
+                        self._read_word(depth)
+                    continue
+                if starts and word.raw == "[[":
+                    # A conditional expression runs nothing; its `(` is not a subshell.
+                    self._skip_conditional(depth)
+                    current.words.append(Word("[[", "[[ … ]]"))
                     continue
                 if not current.words and is_assignment(word):
                     current.assignments.append(word)
@@ -174,10 +188,27 @@ class _Parser:
                     current.words.append(word)
 
     def _finish(self, command: Command) -> None:
-        while command.words and command.words[-1].raw in _CLOSING_RESERVED:
-            command.words.pop()
         if command.words or command.assignments:
             self.commands.append(command)
+
+    def _skip_blanks(self) -> None:
+        while self.pos < len(self.s) and self.s[self.pos] in " \t":
+            self.pos += 1
+
+    def _skip_conditional(self, depth: int) -> None:
+        s = self.s
+        while True:
+            self._skip_blanks()
+            if self.pos >= len(s):
+                raise ShellSyntaxError("missing `]]`")
+            end = self.pos + 2
+            if s.startswith("]]", self.pos) and (end == len(s) or s[end] in _METACHARACTERS):
+                self.pos = end
+                return
+            if s[self.pos] in _METACHARACTERS:
+                self.pos += 1
+            else:
+                self._read_word(depth)
 
     def _read_target(self, depth: int = 0) -> Word:
         s = self.s
@@ -306,7 +337,7 @@ class _Parser:
                 raise ShellSyntaxError("missing `}`")
             self.pos = end + 1
         else:
-            match = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])?").match(s, self.pos)
+            match = _PARAMETER.match(s, self.pos)
             self.pos = match.end() if match else self.pos + 1
         text.append(s[start : self.pos])
 

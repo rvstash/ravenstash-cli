@@ -23,6 +23,11 @@ PASSTHROUGH_CONTEXT = {
 }
 
 
+_HELP = "--help"
+# Stands for a tool's own `--help` while Click parses the wrapper's options.
+_HIDDEN_HELP = "\0rvs-native-help"
+
+
 class PassthroughCommand(TyperCommand):
     """A native wrapper command that keeps `--` where the user put it.
 
@@ -33,10 +38,12 @@ class PassthroughCommand(TyperCommand):
     """
 
     def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
-        if "--" not in args:
-            return super().parse_args(ctx, args)
-        split = args.index("--")
-        super().parse_args(ctx, args[:split])
+        split = args.index("--") if "--" in args else len(args)
+        head = self._hide_native_help(args[:split])
+        super().parse_args(ctx, head)
+        ctx.args = [_HELP if arg == _HIDDEN_HELP else arg for arg in ctx.args]
+        if split == len(args):
+            return ctx.args
         if not ctx.args:
             # `rvs uv --rvs-target X -- pip install y`: the `--` only ends the
             # wrapper's options, as it did before, and is not the tool's.
@@ -44,6 +51,26 @@ class PassthroughCommand(TyperCommand):
         else:
             ctx.args = [*ctx.args, *args[split:]]
         return ctx.args
+
+    def _hide_native_help(self, args: list[str]) -> list[str]:
+        """Keep a `--help` after the tool's first argument for the tool.
+
+        `rvs uv run pytest --help` shows pytest's help, as `uv run pytest
+        --help` does; `rvs uv --help` still shows the wrapper's.
+        """
+        takes_value = {
+            name
+            for param in self.params
+            if param.param_type_name == "option" and not getattr(param, "is_flag", True)
+            for name in param.opts
+        }
+        index = 0
+        while index < len(args):
+            arg = args[index]
+            if not arg.startswith("-"):
+                break
+            index += 2 if arg in takes_value else 1
+        return [*args[:index], *(_HIDDEN_HELP if arg == _HELP else arg for arg in args[index:])]
 
 
 def _options(

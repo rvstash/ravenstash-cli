@@ -2043,6 +2043,36 @@ def test_native_wrappers_pass_the_separator_and_what_follows_unchanged(
     assert "UV_PUBLISH_PASSWORD" not in calls[0]["env"]
 
 
+@pytest.mark.parametrize(
+    ("argv", "cmd"),
+    [
+        (["uv", "run", "pytest", "--help"], ["/bin/uv", "run", "pytest", "--help"]),
+        (
+            ["uv", "--rvs-target", "staging/repo", "run", "--help"],
+            ["/bin/uv", "run", "--help"],
+        ),
+    ],
+)
+def test_a_help_flag_after_the_tool_arguments_is_the_tools(
+    monkeypatch: Any, tmp_path: Path, argv: list[str], cmd: list[str]
+) -> None:
+    tool, *native = argv
+    if "--rvs-target" not in native:
+        native = ["--rvs-target", "staging/repo", *native]
+    result, calls, _ = _run_native(monkeypatch, tmp_path, [tool, *native])
+
+    assert result.exit_code == 0, result.output
+    assert calls[0]["cmd"] == cmd
+
+
+@pytest.mark.parametrize("argv", [["uv", "--help"], ["pip", "--rvs-target", "x", "--help"]])
+def test_a_leading_help_flag_shows_the_wrappers_help(argv: list[str]) -> None:
+    result = CliRunner().invoke(app, argv, env={"COLUMNS": "200"})
+
+    assert result.exit_code == 0, result.output
+    assert "--rvs-target" in result.output
+
+
 def test_maven_deployment_options_go_before_the_separator(monkeypatch: Any, tmp_path: Path) -> None:
     result, calls, _ = _run_native(
         monkeypatch,
