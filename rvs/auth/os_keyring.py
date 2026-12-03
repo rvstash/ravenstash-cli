@@ -8,7 +8,11 @@ dialog; otherwise, or when that dialog fails or is dismissed, the call fails
 with :class:`~rvs.auth.stores.StoreLockedError`.
 
 macOS Keychain and Windows Credential Manager calls are not bounded: macOS may
-show an "allow access" dialog that must not be cut off.
+show an "allow access" dialog that must not be cut off. A Keychain entry trusts
+only the build of rvs that wrote it, so after an update macOS asks again. Each
+Keychain call first runs without that dialog; without a terminal, a call that
+needs it fails with :class:`~rvs.auth.stores.StoreLockedError` instead of
+waiting for a click that may never come.
 """
 
 import os
@@ -57,10 +61,11 @@ _unlock_failure: str | None = None
 
 def reset() -> None:
     """Forget per-process keyring state (used between tests)."""
-    global _disabled_reason, _unlocked_checked, _unlock_failure
+    global _disabled_reason, _unlocked_checked, _unlock_failure, _macos_note_shown
     _disabled_reason = None
     _unlocked_checked = False
     _unlock_failure = None
+    _macos_note_shown = False
 
 
 def is_linux() -> bool:
@@ -286,18 +291,94 @@ def _ensure_unlocked(what: str) -> None:
     _unlocked_checked = True
 
 
+def is_macos() -> bool:
+    return sys.platform == "darwin"
+
+
+# Security framework status codes.
+_INTERACTION_NOT_ALLOWED = -25308
+_USER_CANCELED = -128
+MACOS_APPROVAL_NEEDED = (
+    "macOS needs your approval before this version of rvs can use its Keychain entries"
+)
+_macos_note_shown = False
+
+
+def _set_user_interaction(allowed: bool) -> bool:
+    """Allow or forbid Keychain dialogs in this process; return whether that worked."""
+    import ctypes
+
+    try:
+        security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+        function = security.SecKeychainSetUserInteractionAllowed
+    except OSError, AttributeError:
+        return False
+    function.argtypes = [ctypes.c_ubyte]
+    function.restype = ctypes.c_int32
+    return function(1 if allowed else 0) == 0
+
+
+def _security_status(exc: BaseException) -> int | None:
+    """Return the Security framework status behind a keyring error, if there is one."""
+    current: BaseException | None = exc
+    while current is not None:
+        args = getattr(current, "args", ())
+        if args and isinstance(args[0], int):
+            return args[0]
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _macos_call[T](call: Callable[[], T]) -> T:
+    """Run a Keychain call, asking for access only from a terminal."""
+    global _macos_note_shown
+    if not is_macos() or not _set_user_interaction(False):
+        return call()
+    try:
+        return call()
+    except Exception as exc:
+        if _security_status(exc) != _INTERACTION_NOT_ALLOWED:
+            raise
+        needs_approval = exc
+    finally:
+        _set_user_interaction(True)
+    if not terminal_attached():
+        raise KeyringLockedError(MACOS_APPROVAL_NEEDED) from needs_approval
+    if not _macos_note_shown:
+        from .. import output
+
+        output.note(
+            "macOS asks whether this version of rvs may use its Keychain entries; choose "
+            "Always Allow."
+        )
+        _macos_note_shown = True
+    try:
+        return call()
+    except Exception as exc:
+        if _security_status(exc) == _USER_CANCELED:
+            raise KeyringLockedError(
+                "You did not allow this version of rvs to use its Keychain entries"
+            ) from exc
+        raise
+
+
 def get_password(service: str, account: str) -> str | None:
     import keyring
 
     _ensure_unlocked("a read")
-    return bounded(lambda: keyring.get_password(service, account), what="a read")
+    return bounded(
+        lambda: _macos_call(lambda: keyring.get_password(service, account)), what="a read"
+    )
 
 
 def set_password(service: str, account: str, secret: str) -> None:
     import keyring
 
     _ensure_unlocked("a write")
-    bounded(lambda: keyring.set_password(service, account, secret), what="a write")
+    bounded(
+        lambda: _macos_call(lambda: keyring.set_password(service, account, secret)),
+        what="a write",
+    )
 
 
 def delete_password(service: str, account: str) -> None:
@@ -310,4 +391,4 @@ def delete_password(service: str, account: str) -> None:
             return
         keyring.delete_password(service, account)
 
-    bounded(delete, what="a delete")
+    bounded(lambda: _macos_call(delete), what="a delete")

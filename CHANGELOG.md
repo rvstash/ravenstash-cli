@@ -8,6 +8,7 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Fixed
 
+- On macOS, a command without a terminal no longer waits forever when the Keychain asks whether a newly updated `rvs` may use its entries: it stops with `store_locked` and says to run `rvs auth status` in a terminal and choose Always Allow. In a terminal, `rvs` says what the dialog is for. macOS asks after every update because `rvs` builds are not signed yet.
 - From a terminal on the desktop, a locked Linux keyring shows its unlock dialog once per command. If the dialog fails or is dismissed, the command stops with `store_locked` instead of reporting an unreachable keyring and an error from cleaning up its store check.
 - `rvs auth login` stopped by a locked or unreachable keyring exits with status 69 and reports `session_state` with `--json`, like any other command a store stops.
 - A locked rvs vault or Linux keyring no longer gives the unlock instruction twice.

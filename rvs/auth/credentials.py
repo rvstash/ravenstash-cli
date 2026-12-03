@@ -115,6 +115,11 @@ def _state_fix(state: str, store: str) -> str:
                 "Run the command in a terminal so GnuPG can ask for your passphrase, or move "
                 "the session out of pass with `rvs auth storage set keyring` (or `file`)."
             )
+        if os_keyring.is_macos():
+            return (
+                "Run `rvs auth status` in a terminal and choose Always Allow when macOS asks, "
+                "then run the command again."
+            )
         return (
             "Unlock your keyring (log in to your desktop session) or run the command in a "
             "terminal on your desktop."

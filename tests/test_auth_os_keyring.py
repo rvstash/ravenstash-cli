@@ -244,3 +244,85 @@ def test_non_linux_calls_are_not_bounded(monkeypatch, real_keyring_probe) -> Non
     )
 
     assert os_keyring.bounded(lambda: "value", what="a read") == "value"
+
+
+# ── macOS Keychain access after an update ─────────────────────────────────────
+
+
+class _SecurityError(Exception):
+    """Shaped like keyring's macOS api.Error: the Security status comes first."""
+
+
+def _keychain(monkeypatch, outcomes: list[Any], *, terminal: bool) -> list[bool]:
+    """Fake macOS: each Keychain call takes the next outcome; return interaction changes."""
+    monkeypatch.setattr(os_keyring, "is_linux", lambda: False)
+    monkeypatch.setattr(os_keyring, "is_macos", lambda: True)
+    monkeypatch.setattr(os_keyring, "terminal_attached", lambda: terminal)
+    interaction: list[bool] = []
+
+    def set_interaction(allowed: bool) -> bool:
+        interaction.append(allowed)
+        return True
+
+    monkeypatch.setattr(os_keyring, "_set_user_interaction", set_interaction)
+
+    def get_password(_service: str, _account: str) -> str | None:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, int):
+            # keyring wraps the Security error in its own exception.
+            try:
+                raise _SecurityError(outcome, "Unknown Error")
+            except _SecurityError as exc:
+                raise RuntimeError("Can't get password from keychain") from exc
+        return outcome
+
+    module = SimpleNamespace(get_keyring=lambda: _KWalletBackend(), get_password=get_password)
+    monkeypatch.setitem(sys.modules, "keyring", module)
+    return interaction
+
+
+def test_keychain_entry_this_build_may_read_needs_no_dialog(monkeypatch, capsys) -> None:
+    interaction = _keychain(monkeypatch, ["secret"], terminal=False)
+
+    assert os_keyring.get_password("rvs", "default") == "secret"
+    assert interaction == [False, True]
+    assert capsys.readouterr().err == ""
+
+
+def test_keychain_approval_without_a_terminal_is_store_locked(monkeypatch) -> None:
+    outcomes: list[Any] = [-25308]
+    _keychain(monkeypatch, outcomes, terminal=False)
+
+    with pytest.raises(stores.StoreLockedError, match="macOS needs your approval"):
+        stores.system_get("rvs", "default")
+
+    assert outcomes == []
+    fix = credentials._state_fix(credentials.STORE_LOCKED, "keyring")
+    assert "Always Allow" in fix
+
+
+def test_keychain_approval_in_a_terminal_asks_once_and_reads(monkeypatch, capsys) -> None:
+    interaction = _keychain(monkeypatch, [-25308, "secret", -25308, "refresh"], terminal=True)
+
+    assert os_keyring.get_password("rvs", "default") == "secret"
+    assert os_keyring.get_password("rvs", "default:refresh") == "refresh"
+    # The retry runs with dialogs allowed again.
+    assert interaction == [False, True, False, True]
+    assert capsys.readouterr().err.count("choose Always Allow") == 1
+
+
+def test_denied_keychain_dialog_is_store_locked(monkeypatch) -> None:
+    _keychain(monkeypatch, [-25308, -128], terminal=True)
+
+    with pytest.raises(stores.StoreLockedError, match="did not allow this version of rvs"):
+        stores.system_get("rvs", "default")
+
+
+def test_other_keychain_errors_are_unchanged(monkeypatch) -> None:
+    outcomes: list[Any] = [-25293]
+    _keychain(monkeypatch, outcomes, terminal=True)
+
+    with pytest.raises(stores.StoreUnreachableError):
+        stores.system_get("rvs", "default")
+
+    assert outcomes == []

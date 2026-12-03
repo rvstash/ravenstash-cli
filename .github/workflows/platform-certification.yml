@@ -111,10 +111,11 @@ jobs:
         run: |
           bundle="$(find build/release -mindepth 1 -maxdepth 1 -type d -name "${RAVENSTASH_CLI_ASSET_STEM}-v*" -print -quit)"
           previous="$(gh release view --repo "$RAVENSTASH_CLI_REPOSITORY" --json tagName --jq .tagName)"
+          # Unsigned builds: each Keychain entry trusts only the build that wrote it.
           uv run python packaging/scripts/certify_upgrade_session.py \
-            --previous "${previous#v}" --bundle "$PWD/$bundle"
+            --previous "${previous#v}" --bundle "$PWD/$bundle" --expect-keychain-approval
       - name: Certify a signed-in update to the published release candidate
-        if: runner.os == 'macOS' && inputs.upgrade_candidate != ''
+        if: ${{ !cancelled() && runner.os == 'macOS' && inputs.upgrade_candidate != '' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -123,7 +124,7 @@ jobs:
           [[ "$CANDIDATE" =~ ^[0-9]+\.[0-9]+\.[0-9]+rc[1-9][0-9]*$ ]]
           previous="$(gh release view --repo "$RAVENSTASH_CLI_REPOSITORY" --json tagName --jq .tagName)"
           uv run python packaging/scripts/certify_upgrade_session.py \
-            --previous "${previous#v}" --candidate "$CANDIDATE"
+            --previous "${previous#v}" --candidate "$CANDIDATE" --expect-keychain-approval
 
   alpine-runtimes:
     name: runtimes (Alpine musl ${{ matrix.arch }})

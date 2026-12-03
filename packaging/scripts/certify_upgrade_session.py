@@ -174,24 +174,25 @@ def _upgrade_to_candidate(session: Session, candidate: str) -> None:
         raise SystemExit(f"rvs update --candidate {candidate} failed: {_describe(code, output)}")
 
 
+def _sign_in(session: Session, api: FakeDeviceApi, version: str) -> bool:
+    code, output = session.rvs_command(
+        "auth", "login", "--profile", session.profile, "--api-url", api.url,
+        "--no-browser", "--credential-store", "keyring",
+    )  # fmt: skip
+    return session.check(f"sign in with rvs {version}", code == 0, _describe(code, output))
+
+
 def certify(
-    previous: str, bundle: Path | None, candidate: str | None
+    previous: str, bundle: Path | None, candidate: str | None, *, expect_approval: bool
 ) -> list[tuple[str, bool, str]]:
-    profile = f"upgrade-{secrets.token_hex(4)}"
     with tempfile.TemporaryDirectory(prefix="rvs-upgrade-") as directory:
-        session = Session(Path(directory), profile)
+        session = Session(Path(directory), f"upgrade-{secrets.token_hex(4)}")
         _install_previous(session, previous)
         installed = _version(session)
         session.check("install previous release", installed == previous, f"rvs {installed}")
 
         with FakeDeviceApi(access_seconds=ACCESS_SECONDS) as api:
-            code, output = session.rvs_command(
-                "auth", "login", "--profile", profile, "--api-url", api.url,
-                "--no-browser", "--credential-store", "keyring",
-            )  # fmt: skip
-            if not session.check(
-                f"sign in with rvs {installed}", code == 0, _describe(code, output)
-            ):
+            if not _sign_in(session, api, installed):
                 return session.results
             code, values, output = session.status_values()
             session.check(
@@ -199,7 +200,7 @@ def certify(
                 code == 0 and values.get("Authenticated") == "yes",
                 _describe(code, output),
             )
-            print(f"Keychain before the upgrade:\n{_keychain_entries(profile)}", flush=True)
+            print(f"Keychain before the upgrade:\n{_keychain_entries(session.profile)}", flush=True)
 
             if candidate is not None:
                 _upgrade_to_candidate(session, candidate)
@@ -207,18 +208,39 @@ def certify(
                 assert bundle is not None
                 _upgrade_to_bundle(session, bundle)
             upgraded = _version(session)
-            requests_before = len(api.requests)
             session.check("upgrade", upgraded != installed, f"rvs {installed} -> {upgraded}")
 
             code, values, output = session.status_values()
+            if expect_approval:
+                # The Keychain entries trust only the build that wrote them: without a
+                # terminal, rvs must stop at once instead of waiting for a dialog.
+                session.check(
+                    "without a terminal, the upgraded rvs stops at once for Keychain approval",
+                    code == 69
+                    and values.get("session_state") == "store_locked"
+                    and "Always Allow" in output,
+                    _describe(code, output),
+                )
+                # Remove that session with the build its entries trust, then go on with
+                # a session the upgraded build writes itself.
+                session.run(
+                    str(session.install_root / installed / "rvs"),
+                    "auth", "logout", "--profile", session.profile,
+                    timeout=60,
+                )  # fmt: skip
+                session.profile = f"upgraded-{secrets.token_hex(4)}"
+                if not _sign_in(session, api, upgraded):
+                    return session.results
+                code, values, output = session.status_values()
             session.check(
                 "upgraded rvs reads the session",
                 code == 0 and values.get("session_state") == "ready",
                 _describe(code, output),
             )
+            requests_before = len(api.requests)
             # The access token has expired by now, so this refresh rewrites both entries.
             time.sleep(ACCESS_SECONDS + 1)
-            code, output = session.rvs_command("auth", "whoami", "--profile", profile)
+            code, output = session.rvs_command("auth", "whoami", "--profile", session.profile)
             refreshed = any(
                 request.startswith("POST /v0/platform/auth/device/refresh")
                 for request in api.requests[requests_before:]
@@ -228,13 +250,13 @@ def certify(
                 code == 0 and refreshed and "certification" in output,
                 f"refreshed: {refreshed}; {_describe(code, output)}",
             )
-            print(f"Keychain after the refresh:\n{_keychain_entries(profile)}", flush=True)
+            print(f"Keychain after the refresh:\n{_keychain_entries(session.profile)}", flush=True)
             for store in ("file", "keyring"):
                 code, output = session.rvs_command(
-                    "auth", "storage", "set", store, "--profile", profile
+                    "auth", "storage", "set", store, "--profile", session.profile
                 )
                 session.check(f"move the session to {store}", code == 0, _describe(code, output))
-            code, output = session.rvs_command("auth", "logout", "--profile", profile)
+            code, output = session.rvs_command("auth", "logout", "--profile", session.profile)
             session.check("sign out", code == 0, _describe(code, output))
             code, values, output = session.status_values()
             session.check(
@@ -266,8 +288,15 @@ def main() -> None:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--bundle", type=Path, help="Frozen bundle directory to upgrade to.")
     target.add_argument("--candidate", help="Published release candidate to update to.")
+    parser.add_argument(
+        "--expect-keychain-approval",
+        action="store_true",
+        help="Expect macOS to ask before the upgraded build reads entries the old one wrote.",
+    )
     args = parser.parse_args()
-    results = certify(args.previous, args.bundle, args.candidate)
+    results = certify(
+        args.previous, args.bundle, args.candidate, expect_approval=args.expect_keychain_approval
+    )
     _summary(args.previous, args.candidate or "this build", results)
     failed = [name for name, ok, _detail in results if not ok]
     if failed:
