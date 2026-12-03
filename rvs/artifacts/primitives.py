@@ -53,7 +53,7 @@ def endpoint(
             if publish_address is not None:
                 click.echo(f"Publish: {publish_address}")
     except (ApiError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
 
 
 def reference(
@@ -73,7 +73,7 @@ def reference(
         result = {"target": found.target.display_selector, "format": selected, "reference": value}
         click.echo(json.dumps(result) if output.is_json() else value)
     except (ApiError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
 
 
 @native_app.command("config")
@@ -101,4 +101,4 @@ def config(
                     f"# {snippet['kind']}: {snippet.get('filename', snippet.get('shell'))}\n{snippet['text']}\n"
                 )
     except (ApiError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)

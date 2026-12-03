@@ -41,8 +41,26 @@ if TYPE_CHECKING:
 
 INVALID_CURSOR = "InvalidCursor"
 MANIFEST_REFERENCED_BY_INDEX = "ManifestReferencedByIndex"
+ARTIFACT_READ_LIMIT_EXCEEDED = "ArtifactReadLimitExceeded"
+STORAGE_QUOTA_EXCEEDED = "StorageQuotaExceeded"
+REPOSITORY_LIMIT_REACHED = "RepositoryLimitReached"
+FEATURE_NOT_AVAILABLE = "FeatureNotAvailable"
+# Refusals by the account's plan. The server message says which limit applies, when
+# it resets, and where to change the plan, so it is shown in full with its code.
+PLAN_LIMIT_CODES = frozenset(
+    {
+        ARTIFACT_READ_LIMIT_EXCEEDED,
+        STORAGE_QUOTA_EXCEEDED,
+        REPOSITORY_LIMIT_REACHED,
+        FEATURE_NOT_AVAILABLE,
+    }
+)
 # Error codes whose message is the complete explanation, shown without the HTTP prefix.
 _SELF_EXPLAINING_CODES = frozenset({MANIFEST_REFERENCED_BY_INDEX})
+# Internal authorization bookkeeping; never shown even when an older server sends it.
+_INTERNAL_DETAIL_KEYS = frozenset(
+    {"access_version", "capability_policy_version", "subscription_version"}
+)
 
 # Idempotent reads are retried when the server asks the client to back off.
 _RETRYABLE_READ_STATUSES = frozenset({429, 503})
@@ -82,6 +100,29 @@ class ApiError(Exception):
         code = self.detail.get("code") if isinstance(self.detail, dict) else None
         return code if isinstance(code, str) else None
 
+    @property
+    def server_message(self) -> str | None:
+        """The server's human message; ``None`` when absent or only a copy of the code."""
+        message = self.detail.get("message") if isinstance(self.detail, dict) else None
+        if not isinstance(message, str) or not message.strip() or message == self.code:
+            return None
+        return message
+
+    def error_fields(self) -> dict[str, object]:
+        """Fields added to a ``--json`` error: the status, code, and public details."""
+        fields: dict[str, object] = {"http_status": self.status_code}
+        if self.code:
+            fields["code"] = self.code
+        if isinstance(self.detail, dict):
+            details = {
+                str(key): value
+                for key, value in self.detail.items()
+                if key not in {"code", "message"} and key not in _INTERNAL_DETAIL_KEYS
+            }
+            if details:
+                fields["details"] = details
+        return fields
+
     def _message(self) -> str:
         if self.status_code in _RETRYABLE_READ_STATUSES and self.retry_after is not None:
             return f"{self._http_message()} (retry after {self.retry_after:g}s)"
@@ -120,6 +161,8 @@ class ApiError(Exception):
                 "The --cursor value is invalid or belongs to a different listing; "
                 "run the command again without --cursor."
             )
+        if self.code in PLAN_LIMIT_CODES:
+            return f"{self.server_message or self._plan_limit_fallback()} ({self.code})"
         if self.code in _SELF_EXPLAINING_CODES:
             # These messages name the content and what to do instead, for example
             # the index to delete in place of one of its manifests.
@@ -128,13 +171,54 @@ class ApiError(Exception):
                 return message
         return self._http_message()
 
+    def _plan_limit_fallback(self) -> str:
+        """Explain a plan refusal from a server that sends only the code as its message."""
+        detail = self.detail if isinstance(self.detail, dict) else {}
+        reason = detail.get("reason")
+        capability = detail.get("capability")
+        if self.code == ARTIFACT_READ_LIMIT_EXCEEDED:
+            from .output import utc_time
+
+            message = "This account has used its monthly artifact read allowance."
+            if reset := utc_time(detail.get("reset_at")):
+                message += f" Downloads and installs resume on {reset}."
+        elif self.code == STORAGE_QUOTA_EXCEEDED:
+            from .output import decimal_bytes
+
+            limit = detail.get("limit_bytes")
+            size = f"{decimal_bytes(limit)} " if isinstance(limit, int) and limit >= 0 else ""
+            message = (
+                f"This account has reached its {size}storage limit. "
+                "Packages cached through private mirrors count toward it."
+            )
+        elif self.code == REPOSITORY_LIMIT_REACHED:
+            message = "This account's plan does not include more repositories."
+        elif reason == "plan_required":
+            suffix = f" ({capability})" if isinstance(capability, str) and capability else ""
+            message = f"This feature is not included in this account's plan{suffix}."
+        else:
+            suffix = f" ({reason})" if isinstance(reason, str) and reason else ""
+            message = f"This feature is not available for this account{suffix}."
+        billing_url = detail.get("billing_url")
+        if isinstance(billing_url, str) and billing_url:
+            message += f" Billing: {billing_url}"
+        return message
+
     def _http_message(self) -> str:
         """Render an API error envelope as ``HTTP status Code: message``."""
         if not isinstance(self.detail, dict):
             return f"HTTP {self.status_code}: {self.detail}"
-        message = self.detail.get("message")
-        if not isinstance(message, str) or not message:
-            return f"HTTP {self.status_code}: {self.detail}"
+        message = self.server_message
+        if message is None:
+            if not self.code:
+                return f"HTTP {self.status_code}: {self.detail}"
+            # The code is the whole message; name the reason instead of repeating it.
+            context = ", ".join(
+                f"{key}: {self.detail[key]}"
+                for key in ("capability", "reason")
+                if isinstance(self.detail.get(key), str) and self.detail[key]
+            )
+            return f"HTTP {self.status_code} {self.code}" + (f" ({context})" if context else "")
         code = f" {self.code}" if self.code else ""
         errors = self.detail.get("errors")
         if isinstance(errors, list):
@@ -320,11 +404,13 @@ class ApiClient:
         path: str,
         *,
         retry: bool = True,
+        repeat: bool = True,
         **kwargs: Any,
     ) -> httpx.Response:
         import httpx2 as httpx
 
-        idempotent_read = method.upper() == "GET"
+        # ``repeat=False`` sends a read once: no transport retry and no back-off wait.
+        idempotent_read = method.upper() == "GET" and repeat
         transport_attempts = 3 if idempotent_read else 1
         with httpx.Client(timeout=self._timeout) as hx:
 
@@ -361,6 +447,14 @@ class ApiClient:
 
     def get(self, path: str, params: dict | None = None) -> httpx.Response:
         return self._request("GET", path, params=params)
+
+    def get_once(self, path: str, params: dict | None = None, *, timeout: float) -> httpx.Response:
+        """Send one read with a short timeout and no retry, wait, or session refresh.
+
+        For optional information, such as a hint after a failed command, that must
+        never hold up the command.
+        """
+        return self._request("GET", path, params=params, retry=False, repeat=False, timeout=timeout)
 
     def put(self, path: str, json: Any = None, params: dict | None = None) -> httpx.Response:
         return self._request("PUT", path, json=json, params=params)

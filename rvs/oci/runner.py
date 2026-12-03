@@ -162,7 +162,7 @@ def resolve_route(
         if not isinstance(minted_target, dict):
             raise TypeError("target is not an object")
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     except (KeyError, TypeError, ValueError) as exc:
         output.fatal(f"Invalid OCI capability response: {exc}")
     if minted_target.get("repository_ref") != target.repository_ref:

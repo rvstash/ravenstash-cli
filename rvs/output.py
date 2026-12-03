@@ -7,6 +7,7 @@ replaced before anything reaches the console.
 
 import json
 import re
+from datetime import UTC, datetime
 from typing import NoReturn
 
 from rich.console import Console
@@ -105,6 +106,46 @@ def fatal(msg: str, *, exit_code: int = 1, fields: dict[str, object] | None = No
         raise SystemExit(exit_code)
     err_console.print(_message("Error:", "bold red", msg))
     raise SystemExit(exit_code)
+
+
+def fatal_exception(exc: BaseException, *, prefix: str = "") -> NoReturn:
+    """Exit with *exc*'s message; an API error adds its code and details to JSON output."""
+    error_fields = getattr(exc, "error_fields", None)
+    fields = error_fields() if callable(error_fields) else None
+    fatal(f"{prefix}{exc}", fields=fields if isinstance(fields, dict) else None)
+
+
+_DECIMAL_UNITS = ("B", "kB", "MB", "GB", "TB", "PB")
+
+
+def decimal_bytes(size: int) -> str:
+    """Format a byte count in decimal units: 1 GB is 1,000,000,000 bytes.
+
+    Amounts are rounded down, so usage just under a limit never reads as the limit.
+    """
+    size = max(int(size), 0)
+    exponent = 0
+    while exponent < len(_DECIMAL_UNITS) - 1 and size >= 1000 ** (exponent + 1):
+        exponent += 1
+    if exponent == 0:
+        return f"{size:,} B"
+    hundredths = size * 100 // 1000**exponent
+    whole, fraction = divmod(hundredths, 100)
+    number = f"{whole:,}.{fraction:02d}".rstrip("0").rstrip(".")
+    return f"{number} {_DECIMAL_UNITS[exponent]}"
+
+
+def utc_time(value: object) -> str | None:
+    """Format an ISO 8601 timestamp as ``YYYY-MM-DD HH:MM UTC``; ``None`` if unreadable."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(UTC)
+    return moment.strftime("%Y-%m-%d %H:%M UTC")
 
 
 def table(

@@ -8,10 +8,11 @@ import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx2 as httpx
 import pytest
 from rvs import config as cfg_mod
 from rvs.cli import app
-from rvs.client import ApiClient
+from rvs.client import ApiClient, ApiError
 from rvs.native import runner as native_runner
 from rvs.native.adapters import ADAPTERS, adapter_for
 from rvs.native.npm import NPM_GRAMMAR, spec_has_version
@@ -2484,3 +2485,131 @@ def test_native_pip_rvs_python_installs_into_that_environment(
     assert result.exit_code == 0, result.output
     assert _has_module(_venv_python(second), "rvs_interpreter_probe")
     assert not _has_module(_venv_python(first), "rvs_interpreter_probe")
+
+
+# ── plan-limit hint after a failed run ───────────────────────────────────────
+
+_BILLING_URL = "https://app.example.test/billing?customer_id=cu_23456789"
+
+
+def _usage_summary(*, reads_reached: bool = False, storage_reached: bool = False) -> dict:
+    return {
+        "account_ref": "ac_23456789",
+        "storage": {
+            "used_bytes": 1_000_000_000 if storage_reached else 10_000,
+            "limit_bytes": 1_000_000_000,
+            "limit_reached": storage_reached,
+        },
+        "artifact_reads": {
+            "available": True,
+            "used": 5000 if reads_reached else 12,
+            "allowance": 5000,
+            "hard_limit": True,
+            "limit_reached": reads_reached,
+            "period_start_at": "2026-12-01T00:00:00Z",
+            "reset_at": "2027-01-01T00:00:00Z",
+        },
+        "billing_url": _BILLING_URL,
+    }
+
+
+def _failing_run(
+    monkeypatch: Any, tmp_path: Path, usage: Any, returncode: int = 3
+) -> list[tuple[str, Any, float]]:
+    """Run native tools that exit with *returncode*; record the usage reads."""
+    _isolate_config(monkeypatch, tmp_path)
+    _mock_native_tools(monkeypatch)
+    reads: list[tuple[str, Any, float]] = []
+
+    def get_once(self, path, params=None, *, timeout):
+        reads.append((path, params, timeout))
+        if isinstance(usage, BaseException):
+            raise usage
+        return _JsonResponse(usage)
+
+    monkeypatch.setattr(_FakeApi, "get_once", get_once, raising=False)
+
+    class _Failed:
+        pass
+
+    _Failed.returncode = returncode  # type: ignore[attr-defined]
+    monkeypatch.setattr(native_runner.subprocess, "run", lambda cmd, *, env, check: _Failed())
+    return reads
+
+
+def test_failed_install_explains_a_reached_read_limit(monkeypatch: Any, tmp_path: Path) -> None:
+    reads = _failing_run(monkeypatch, tmp_path, _usage_summary(reads_reached=True))
+
+    result = runner.invoke(app, ["pip", "install", "demo"])
+
+    assert result.exit_code == 3
+    assert reads == [("/v0/artifacts/usage", {"account_ref": "ac_23456789"}, 2.5)]
+    stderr = " ".join(result.stderr.split())
+    assert (
+        "This account has used its monthly artifact read allowance; downloads and installs "
+        "resume on 2027-01-01 00:00 UTC. To continue now, choose a paid plan: "
+        f"{_BILLING_URL}"
+    ) in stderr
+    assert result.stdout == ""
+
+
+def test_failed_publish_explains_a_full_storage(monkeypatch: Any, tmp_path: Path) -> None:
+    reads = _failing_run(monkeypatch, tmp_path, _usage_summary(storage_reached=True))
+
+    result = runner.invoke(
+        app,
+        ["twine", "--rvs-yes", "--rvs-target", "staging/repo-pypi", "upload", "dist/demo.whl"],
+    )
+
+    assert result.exit_code == 3
+    assert len(reads) == 1
+    stderr = " ".join(result.stderr.split())
+    assert "This account has reached its storage limit" in stderr
+    assert f"or choose a paid plan: {_BILLING_URL}" in stderr
+
+
+def test_failed_install_ignores_a_full_storage(monkeypatch: Any, tmp_path: Path) -> None:
+    _failing_run(monkeypatch, tmp_path, _usage_summary(storage_reached=True))
+
+    result = runner.invoke(app, ["pip", "install", "demo"])
+
+    assert result.exit_code == 3
+    assert "storage" not in result.stderr
+    assert "paid plan" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        _usage_summary(),
+        httpx.ReadTimeout("timed out"),
+        httpx.ConnectError("refused"),
+        ApiError(404, {"code": "NotFound", "message": "Not found"}),
+        {"unexpected": True},
+    ],
+)
+def test_failed_install_without_a_reached_limit_prints_no_hint(
+    monkeypatch: Any, tmp_path: Path, usage: Any
+) -> None:
+    reads = _failing_run(monkeypatch, tmp_path, usage)
+
+    result = runner.invoke(app, ["pip", "install", "demo"])
+
+    assert result.exit_code == 3
+    assert len(reads) == 1
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize(("argv", "returncode"), [(["install", "demo"], 0), (["--version"], 3)])
+def test_successful_or_untargeted_runs_never_read_usage(
+    monkeypatch: Any, tmp_path: Path, argv: list[str], returncode: int
+) -> None:
+    reads = _failing_run(
+        monkeypatch, tmp_path, _usage_summary(reads_reached=True), returncode=returncode
+    )
+
+    result = runner.invoke(app, ["pip", *argv])
+
+    assert result.exit_code == returncode
+    assert reads == []
+    assert result.stderr == ""

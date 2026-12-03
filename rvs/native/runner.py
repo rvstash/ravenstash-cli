@@ -57,6 +57,8 @@ class ExecutionPlan:
     cmd: list[str]
     env: dict[str, str]
     native_command: tuple[str, ...]
+    route: RegistryRoute | None = None
+    publishing: bool = False
 
 
 def normalize_policy(value: str) -> ConfigPolicy:
@@ -81,7 +83,23 @@ def run(tool: NativeTool, argv: list[str], options: NativeOptions) -> None:
         if code:
             if targeted:
                 adapter.after_failure(argv)
+                _plan_limit_hint(plan)
             raise typer.Exit(code)
+
+
+def _plan_limit_hint(plan: ExecutionPlan) -> None:
+    """Say when a plan limit of the target's account explains a failed run.
+
+    Package tools such as pip and Maven often hide the registry's refusal, so
+    the usage of the account that owns the target is read once with a short
+    timeout. Nothing is printed when no limit is reached or the read fails.
+    """
+    route = plan.route
+    if route is None or route.profile_name is None or route.account_ref is None:
+        return
+    from ..artifacts.usage import print_limit_hint
+
+    print_limit_hint(route.profile_name, route.account_ref, publishing=plan.publishing)
 
 
 def _build_plan(
@@ -140,7 +158,13 @@ def _build_plan(
     from .sources import warn_additional_sources
 
     warn_additional_sources(adapter, argv, cmd[native_arg_start:], env, route)
-    return ExecutionPlan(cmd=cmd, env=env, native_command=tuple(command_prefix))
+    return ExecutionPlan(
+        cmd=cmd,
+        env=env,
+        native_command=tuple(command_prefix),
+        route=route,
+        publishing="publish" in operations,
+    )
 
 
 def _resolve_route(
@@ -171,6 +195,8 @@ def _resolve_route(
         push_base_url=context.push_base_url,
         native_path=context.native_path,
         package_token=context.token,
+        profile_name=context.profile_name,
+        account_ref=context.account_ref,
     )
 
 

@@ -135,7 +135,7 @@ def _request(
                 }
             )
     except (ApiError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
 
 
 _COLLECTIONS = frozenset({"paths", "manifests", "tags"})

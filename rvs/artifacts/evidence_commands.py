@@ -409,7 +409,7 @@ def stage(
         if wait:
             intent = _wait(client, intent, wait_timeout)
     except (ApiError, httpx2.HTTPError, KeyError, TypeError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     _show_intent(intent)
     if not output.is_json():
         output.info("Evidence is staged; publish the package with its normal native command.")
@@ -484,7 +484,7 @@ def upload(
     except KeyError:
         output.fatal("An artifact digest was not found in the selected package release.")
     except (ApiError, httpx2.HTTPError, TypeError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     _show_intent(intent)
 
 
@@ -502,7 +502,7 @@ def status(
         if wait:
             intent = _wait(client, intent, wait_timeout)
     except (ApiError, httpx2.HTTPError, TypeError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     _show_intent(intent)
 
 
@@ -540,7 +540,7 @@ def list_intents(
         ).json()
         items, next_cursor = collection_page(payload)
     except (ApiError, httpx2.HTTPError, TypeError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     if output.is_json():
         click.echo(json.dumps(payload))
         return
@@ -595,7 +595,7 @@ def retire(
             .json()
         )
     except (ApiError, httpx2.HTTPError, TypeError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     _show_intent(intent)
 
 
@@ -614,7 +614,7 @@ def _download_document(
             _evidence_path(f"files/{segment(artifact_ref)}/{kind}"), params=params
         )
     except (ApiError, httpx2.HTTPError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     expected = response.headers.get("etag", "").strip('"')
     digest = hashlib.sha256(response.content).hexdigest()
     if kind == "sbom" and expected:

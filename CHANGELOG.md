@@ -6,6 +6,15 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Added
+
+- `rvs art usage` shows the account's artifact reads this period against its monthly allowance, when reads reset, and its storage against the storage limit, in decimal units. Packages cached through private mirrors count toward storage. When a limit is reached it adds the billing link. `rvs --json art usage` returns the summary.
+- When `rvs pip`, `uv`, `twine`, `python`, `npm`, `pnpm`, or `mvn` fails, `rvs` checks once, with a short timeout, whether the target account has used its read allowance (or, for publishing, filled its storage) and then prints one line on standard error with the reset date and billing link. The tool's exit status never changes.
+
+### Changed
+
+- A refusal by the account's plan prints Ravenstash's explanation followed by its code, such as `(ArtifactReadLimitExceeded)`, instead of `HTTP 403 Code: message`. An error whose message only repeats its code no longer prints the code twice. With root `--json`, API errors also carry `http_status`, `code`, and `details`.
+
 ## [0.19.0] - 2026-12-03
 
 ### Added

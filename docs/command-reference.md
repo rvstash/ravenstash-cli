@@ -51,6 +51,7 @@ When a package tool must connect without an `rvs` wrapper, run `rvs art token mi
 | `rvs art clear` | Clears every format's choice without signing out. |
 | `rvs art clear --format FORMAT` | Clears only the named formats' choices. |
 | `rvs status` | Shows the profile, who is signed in, the account, each format's target, and the API. |
+| `rvs art usage` | Shows the account's artifact reads and storage against its plan limits. |
 
 `rvs status` and `rvs art status` only read: they never select, switch, or save anything. A choice made by `RVS_PROFILE`, `RVS_ACCOUNT_REF`, a shell session, or a command option is shown next to its value. Each format's line shows its selected repository or mirror, the default mirror used automatically (see below), or `not selected`. With root `--json`, `rvs status` nests the targets under `targets`: `targets.artifacts_by_format` has one entry per format with its `target`, `type`, and `source` (`selected`, `default_mirror`, or `none`), and `targets.artifacts` keeps the earlier single-target shape, filled only when one target is selected for every selected format. `rvs art status --json` returns the same per-format entries under `formats`.
 
@@ -164,6 +165,12 @@ Listings such as `repo list`, `mirror list`, `package list`, and `account list` 
 
 When Ravenstash asks `rvs` to slow down or is briefly unavailable, read commands wait for the time the server asks for (up to 30 seconds) and retry a limited number of times. Values `rvs` does not yet recognize, such as a new format, status, or account type, are shown as Ravenstash reports them.
 
+## Plan usage and limits
+
+`rvs art usage` shows the selected account's artifact reads this period, against the monthly allowance when the plan has one and whether that allowance is a hard limit, the date reads reset (UTC), and the storage used, against the storage limit when the plan has one. Sizes use decimal units: 1 GB is 1,000,000,000 bytes. Packages cached through private mirrors count toward storage. When a limit is reached, the output names it and adds the link to the account's billing settings. Use `--account` for another account and `--profile/-p` for another profile. With root `--json`, `rvs --json art usage` returns the summary as Ravenstash reports it under `values`, with `account`, `storage` (`used_bytes`, `limit_bytes`, `limit_reached`), `artifact_reads` (`available`, `used`, `allowance`, `hard_limit`, `limit_reached`, `period_start_at`, `reset_at`), and `billing_url`. A limit or allowance is null when the plan has none; `artifact_reads.available` is false when the read count cannot be reported right now.
+
+When the account's plan refuses a command, for example because the monthly read allowance is used, storage is full, or a feature is not included, `rvs` prints Ravenstash's explanation followed by the error code, as in `Error: This account has used its monthly artifact read allowance. ... (ArtifactReadLimitExceeded)`. With root `--json`, every API error on standard error also carries `http_status`, `code`, and `details` (such as `capability`, `reason`, `reset_at`, `limit_bytes`, and `billing_url`).
+
 ## Package-tool commands
 
 `rvs` can run these tools with temporary Ravenstash access:
@@ -188,6 +195,8 @@ Each run gets its own native credential, which `rvs` passes to the tool through 
 Each wrapper uses the target selected for its format: pypi for `pip`, `uv`, `twine`, and `python`; npm for `npm` and `pnpm`; maven for `mvn`; and oci for `docker`, `helm`, and `oras`. Without a selection, reads by a personal account signed in with `rvs auth login` use the default mirror of the format, as described under [Accounts and the current repository](#accounts-and-the-current-repository). Container images and Helm charts have no mirror, so `rvs docker`, `rvs helm`, and `rvs oras` always need a private repository with the oci format.
 
 These are native-tool passthroughs rather than a second package-management API. For example, use `rvs pip install PACKAGE`, `rvs twine upload dist/*`, `rvs npm publish`, or `rvs mvn deploy`. Publishing commands ask for confirmation unless `--rvs-yes` is supplied.
+
+Package tools such as pip and Maven often hide the reason Ravenstash gives for a refusal. When a wrapped tool exits with an error, `rvs` therefore reads the usage of the account that owns the target once, with a 2.5-second timeout, and prints one line on standard error if a plan limit explains the failure: the read allowance for any command, and the storage limit for publishing commands. The line says when reads resume and gives the billing link. Nothing is printed when no limit is reached or usage cannot be read, the check runs in CI as well as in a terminal, and the tool's exit status is always kept. `rvs docker`, `rvs helm`, and `rvs oras` show the registry's own message instead.
 
 A `--help` after the tool's first argument is the tool's: `rvs uv run pytest --help` shows pytest's help, and `rvs uv --help` shows the wrapper's. A `--` separator after the tool's arguments reaches the tool where you put it, and `rvs` reads its own `--rvs-*` options only before it. Everything after it is passed unchanged, so `rvs uv run pytest -- -k foo` passes `-- -k foo` to pytest as `uv run` does. A `--` right after the wrapper's options, as in `rvs uv --rvs-target NAME -- pip install x`, only ends them. For example, `rvs npm exec -- eslint --fix` runs `npm exec --registry ADDRESS -- eslint --fix`, so `--fix` goes to eslint, not npm.
 

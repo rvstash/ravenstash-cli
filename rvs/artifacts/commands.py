@@ -53,6 +53,7 @@ from .targets import (
     resolve_target_formats,
 )
 from .trash import moved_to_trash
+from .usage import fetch_usage, render_usage
 
 
 if TYPE_CHECKING:
@@ -248,6 +249,24 @@ def target_status(
     )
 
 
+@app.command("usage")
+def usage(
+    account: str | None = typer.Option(None, "--account", help=_ACCOUNT_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Show the account's artifact reads and storage against its plan limits."""
+    client = _client(profile)
+    selected_account_ref = _account_ref(profile, account_ref)
+    try:
+        summary = fetch_usage(client, selected_account_ref)
+    except (ApiError, ValueError) as exc:
+        output.fatal_exception(exc)
+    render_usage(summary, _selected_account_handle(profile, selected_account_ref, []))
+
+
 @app.command("clear")
 def target_clear(
     kinds: list[str] | None = typer.Option(
@@ -379,7 +398,7 @@ def _resolve_repository_entry(
             _client(profile), selector, _account_ref(profile, account_ref), kind
         )
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
 
 
 def _package_lane(
@@ -545,7 +564,7 @@ def repo_list(
     try:
         items = collection_all(client, artifacts_path("repositories"), params)
     except (ApiError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
 
     if output.is_json():
         account_handle = (
@@ -647,7 +666,7 @@ def repo_create(
         }
         repo = client.post(artifacts_path("repositories"), json=payload).json()
     except (ApiError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
 
     output.success(f"Created repository '{repo['name']}' with formats: {', '.join(kinds)}.")
 
@@ -662,7 +681,7 @@ def repo_show(
     try:
         item = _resolve_repository_entry(repo, profile)
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
 
     account_handle = payload_display_name(item["account"])
     repository_name = item["name"]
@@ -771,7 +790,7 @@ def upstream_list(
         destination = _resolve_repository_entry(repository, profile, kind=package_format)
         items = collection_all(client, _upstream_path(destination["ref"], package_format))
     except (ApiError, KeyError, TypeError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     _print_upstreams(items)
 
 
@@ -813,7 +832,7 @@ def remote_list(
     try:
         items = collection_all(client, artifacts_path("remote-caches"), params)
     except (ApiError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     if not items:
         output.info("No private mirrors found.")
         return
@@ -936,7 +955,7 @@ def remote_create(
                     raise
                 item, existed = found, True
     except (ApiError, KeyError, TypeError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     target_name = remote_target_name(item)
     if existed:
         output.success(f"Private mirror '{target_name}' already exists.")
@@ -968,7 +987,7 @@ def remote_show(
     try:
         item = client.get(_remote_cache_path(remote)).json()
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     if kind and item.get("format") != kind:
         output.fatal(f"Private mirror '{remote}' is for {item.get('format')}, not {kind}.")
     output.kv(
@@ -1016,7 +1035,7 @@ def package_list(
     try:
         items = collection_all(client, _format_path(repository_ref, package_format, "packages"))
     except (ApiError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
 
     if not items:
         output.info(f"No {package_format} packages found in '{display}'.")
@@ -1196,7 +1215,7 @@ def package_show(
                 max_items=None if all_versions else limit or _DEFAULT_VERSION_LIMIT,
             )
     except (ApiError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     tag_details = (
         None
         if version is not None
@@ -1363,7 +1382,7 @@ def package_delete_version(
             params={"package_name": name, "version": version},
         )
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     output.success(moved_to_trash(f"{name}@{version}", f"'{display}'"))
 
 
@@ -1403,7 +1422,7 @@ def package_yank(
     try:
         _update_package_version(client, repository_ref, package_format, name, version, body)
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     output.success(f"Yanked {name}@{version} in '{display}'.")
 
 
@@ -1426,7 +1445,7 @@ def package_unyank(
             client, repository_ref, package_format, name, version, {"yanked": False}
         )
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     output.success(f"Unyanked {name}@{version} in '{display}'.")
 
 
@@ -1463,7 +1482,7 @@ def package_deprecate(
             {"deprecated": True, "deprecated_reason": normalized_message},
         )
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     output.success(f"Deprecated {name}@{version} in '{display}'.")
 
 
@@ -1486,7 +1505,7 @@ def package_undeprecate(
             client, repository_ref, package_format, name, version, {"deprecated": False}
         )
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     output.success(f"Undeprecated {name}@{version} in '{display}'.")
 
 
@@ -1554,7 +1573,7 @@ def package_tag_list(
             {"package_name": name},
         )
     except ApiError as exc:
-        output.fatal(_tag_error(exc))
+        output.fatal(_tag_error(exc), fields=exc.error_fields())
     except ValueError as exc:
         output.fatal(str(exc))
     if output.is_json():
@@ -1624,7 +1643,7 @@ def package_tag_set(
             params={"package_name": name},
         ).json()
     except ApiError as exc:
-        output.fatal(_tag_error(exc))
+        output.fatal(_tag_error(exc), fields=exc.error_fields())
     if output.is_json():
         click.echo(json.dumps({"repository": repository_ref, "package": name, **payload}))
         return
@@ -1682,5 +1701,5 @@ def package_tag_delete(
             },
         )
     except ApiError as exc:
-        output.fatal(_tag_error(exc))
+        output.fatal(_tag_error(exc), fields=exc.error_fields())
     output.success(f"Deleted tag '{tag}' of {name} in '{display}'.")

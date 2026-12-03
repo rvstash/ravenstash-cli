@@ -1,0 +1,495 @@
+"""Plan-limit errors, `rvs art usage`, and the usage request used by native hints."""
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import httpx2 as httpx
+import pytest
+from rvs import config as cfg_mod
+from rvs import output
+from rvs.artifacts import usage as usage_mod
+from rvs.cli import app
+from rvs.client import ApiClient, ApiError
+from typer.testing import CliRunner
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+runner = CliRunner()
+BILLING_URL = "https://app.example.test/billing?customer_id=cu_23456789"
+READ_LIMIT_MESSAGE = (
+    "This account has used its monthly artifact read allowance. Downloads and installs "
+    f"resume on 2027-01-01 00:00 UTC. To continue now, choose a paid plan: {BILLING_URL}"
+)
+
+
+def _usage(
+    *,
+    used: int = 1200,
+    allowance: int | None = 5000,
+    reads_reached: bool = False,
+    hard_limit: bool | None = True,
+    available: bool = True,
+    used_bytes: int = 612_400_000,
+    limit_bytes: int | None = 1_000_000_000,
+    storage_reached: bool = False,
+    billing_url: str | None = BILLING_URL,
+) -> dict[str, Any]:
+    return {
+        "account_ref": "ac_23456789",
+        "storage": {
+            "used_bytes": used_bytes,
+            "limit_bytes": limit_bytes,
+            "limit_reached": storage_reached,
+        },
+        "artifact_reads": {
+            "available": available,
+            "used": used if available else 0,
+            "allowance": allowance,
+            "hard_limit": hard_limit,
+            "limit_reached": reads_reached,
+            "period_start_at": "2026-12-01T00:00:00Z" if available else None,
+            "reset_at": "2027-01-01T00:00:00Z" if available else None,
+        },
+        "billing_url": billing_url,
+    }
+
+
+class _Response:
+    def __init__(self, payload: Any) -> None:
+        self.payload = payload
+
+    def json(self) -> Any:
+        return self.payload
+
+
+class _FakeApi:
+    def __init__(self, payload: Any = None, error: Exception | None = None) -> None:
+        self.payload = payload
+        self.error = error
+        self.calls: list[tuple[str, Any]] = []
+
+    def get(self, path: str, params: dict | None = None) -> _Response:
+        self.calls.append((path, params))
+        if self.error is not None:
+            raise self.error
+        return _Response(self.payload)
+
+
+@pytest.fixture
+def fake_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _FakeApi:
+    output.set_json(False)
+    config_dir = tmp_path / ".rvs"
+    config_dir.mkdir()
+    config_file = config_dir / "config.toml"
+    config_file.write_text(
+        """
+schema_version = 1
+default_profile = "default"
+
+[profiles.default]
+api_url = "https://api.example.test"
+account_ref = "ac_23456789"
+active_account_ref = "ac_23456789"
+
+[profiles.default.accounts.ac_23456789]
+account_type = "personal"
+account_handle = "alice"
+""".strip(),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cfg_mod, "CONFIG_DIR", config_dir)
+    monkeypatch.setattr(cfg_mod, "CONFIG_FILE", config_file)
+    monkeypatch.setattr(cfg_mod, "PROFILE_ENV_FILE", config_dir / "profiles.env")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("RVS_ENV_FILE", raising=False)
+    monkeypatch.delenv("RVS_TOKEN", raising=False)
+    fake = _FakeApi(_usage())
+    monkeypatch.setattr(ApiClient, "from_profile", staticmethod(lambda profile=None: fake))
+    return fake
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+# ── error rendering ──────────────────────────────────────────────────────────
+
+
+def test_plan_refusals_show_the_server_message_once_with_the_code() -> None:
+    error = ApiError(
+        403,
+        {
+            "code": "ArtifactReadLimitExceeded",
+            "message": READ_LIMIT_MESSAGE,
+            "reset_at": "2027-01-01T00:00:00Z",
+            "billing_url": BILLING_URL,
+        },
+    )
+
+    assert str(error) == f"{READ_LIMIT_MESSAGE} (ArtifactReadLimitExceeded)"
+    assert "HTTP 403" not in str(error)
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (
+            {"reset_at": "2027-01-01T00:00:00Z"},
+            "This account has used its monthly artifact read allowance. Downloads and "
+            "installs resume on 2027-01-01 00:00 UTC. (ArtifactReadLimitExceeded)",
+        ),
+        (
+            {"code": "StorageQuotaExceeded", "limit_bytes": 1_000_000_000},
+            "This account has reached its 1 GB storage limit. Packages cached through "
+            "private mirrors count toward it. (StorageQuotaExceeded)",
+        ),
+        (
+            {"code": "RepositoryLimitReached"},
+            "This account's plan does not include more repositories. (RepositoryLimitReached)",
+        ),
+        (
+            {
+                "code": "FeatureNotAvailable",
+                "capability": "artifacts.remote_cache.custom.use",
+                "reason": "plan_required",
+            },
+            "This feature is not included in this account's plan "
+            "(artifacts.remote_cache.custom.use). (FeatureNotAvailable)",
+        ),
+        (
+            {"code": "FeatureNotAvailable", "reason": "suspended", "billing_url": BILLING_URL},
+            "This feature is not available for this account (suspended). "
+            f"Billing: {BILLING_URL} (FeatureNotAvailable)",
+        ),
+    ],
+)
+def test_plan_refusals_from_older_servers_are_explained_locally(
+    detail: dict[str, Any], expected: str
+) -> None:
+    code = detail.get("code", "ArtifactReadLimitExceeded")
+    # Older servers repeat the code as the message.
+    error = ApiError(403, {"code": code, "message": code, **detail})
+
+    assert str(error) == expected
+
+
+def test_a_message_that_only_repeats_the_code_is_not_echoed() -> None:
+    error = ApiError(
+        403, {"code": "Forbidden", "message": "Forbidden", "reason": "membership_required"}
+    )
+
+    assert str(error) == "HTTP 403 Forbidden (reason: membership_required)"
+    assert str(ApiError(404, {"code": "NotFound"})) == "HTTP 404 NotFound"
+
+
+def test_json_error_fields_carry_the_code_and_public_details() -> None:
+    error = ApiError(
+        403,
+        {
+            "code": "FeatureNotAvailable",
+            "message": "Custom remote caches are not included in this account's plan.",
+            "capability": "artifacts.remote_cache.custom.use",
+            "reason": "plan_required",
+            "billing_url": BILLING_URL,
+            "access_version": 7,
+            "capability_policy_version": 3,
+            "subscription_version": 9,
+        },
+    )
+
+    assert error.error_fields() == {
+        "http_status": 403,
+        "code": "FeatureNotAvailable",
+        "details": {
+            "capability": "artifacts.remote_cache.custom.use",
+            "reason": "plan_required",
+            "billing_url": BILLING_URL,
+        },
+    }
+    assert ApiError(503, "unavailable").error_fields() == {"http_status": 503}
+
+
+def test_json_command_errors_include_the_code_and_details(fake_api: _FakeApi) -> None:
+    fake_api.error = ApiError(
+        403,
+        {
+            "code": "StorageQuotaExceeded",
+            "message": "This account has reached its 1 GB storage limit.",
+            "limit_bytes": 1_000_000_000,
+            "billing_url": BILLING_URL,
+        },
+    )
+
+    result = runner.invoke(app, ["--json", "art", "usage"])
+
+    assert result.exit_code == 1
+    error = json.loads(result.stderr)
+    assert error == {
+        "level": "error",
+        "message": "This account has reached its 1 GB storage limit. (StorageQuotaExceeded)",
+        "http_status": 403,
+        "code": "StorageQuotaExceeded",
+        "details": {"limit_bytes": 1_000_000_000, "billing_url": BILLING_URL},
+    }
+
+
+def test_text_command_errors_show_the_plan_message(fake_api: _FakeApi) -> None:
+    fake_api.error = ApiError(
+        403,
+        {
+            "code": "ArtifactReadLimitExceeded",
+            "message": READ_LIMIT_MESSAGE,
+            "billing_url": BILLING_URL,
+        },
+    )
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    assert result.exit_code == 1
+    assert _flat(result.stderr) == f"Error: {READ_LIMIT_MESSAGE} (ArtifactReadLimitExceeded)"
+
+
+# ── formatting ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("size", "expected"),
+    [
+        (0, "0 B"),
+        (999, "999 B"),
+        (1000, "1 kB"),
+        (612_400_000, "612.4 MB"),
+        (999_999_999, "999.99 MB"),
+        (1_000_000_000, "1 GB"),
+        (1_150_000_000, "1.15 GB"),
+        (2_500_000_000_000, "2.5 TB"),
+    ],
+)
+def test_sizes_use_decimal_units_rounded_down(size: int, expected: str) -> None:
+    assert output.decimal_bytes(size) == expected
+
+
+def test_timestamps_are_shown_in_utc() -> None:
+    assert output.utc_time("2027-01-01T07:30:00+07:00") == "2027-01-01 00:30 UTC"
+    assert output.utc_time("not a time") is None
+    assert output.utc_time(None) is None
+
+
+# ── rvs art usage ────────────────────────────────────────────────────────────
+
+
+def test_usage_shows_reads_storage_and_the_mirror_note(fake_api: _FakeApi) -> None:
+    result = runner.invoke(app, ["art", "usage"])
+
+    assert result.exit_code == 0, result.output
+    assert fake_api.calls == [("/v0/artifacts/usage", {"account_ref": "ac_23456789"})]
+    text = _flat(result.stdout)
+    assert "Account user:alice" in text
+    assert "Artifact reads 1,200 of 5,000 this period (hard limit)" in text
+    assert "Reads reset 2027-01-01 00:00 UTC" in text
+    assert "Storage 612.4 MB of 1 GB" in text
+    assert "Packages cached through private mirrors count toward storage." in text
+    assert BILLING_URL not in text
+    assert "paid plan" not in text
+
+
+def test_usage_shows_the_billing_link_when_a_limit_is_reached(fake_api: _FakeApi) -> None:
+    fake_api.payload = _usage(
+        used=5000, reads_reached=True, used_bytes=1_020_000_000, storage_reached=True
+    )
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    assert result.exit_code == 0, result.output
+    text = _flat(result.stdout)
+    assert "5,000 of 5,000 this period (hard limit, limit reached)" in text
+    assert "Storage 1.02 GB of 1 GB (limit reached)" in text
+    assert (
+        "This account has used its monthly artifact read allowance; downloads and installs "
+        "resume on 2027-01-01 00:00 UTC."
+    ) in text
+    assert "Free space by clearing a mirror cache or deleting packages." in text
+    assert text.count(BILLING_URL) == 1
+    assert text.endswith(f"To continue now, choose a paid plan: {BILLING_URL}")
+
+
+def test_usage_without_limits_or_read_counts(fake_api: _FakeApi) -> None:
+    fake_api.payload = _usage(available=False, allowance=None, hard_limit=None, limit_bytes=None)
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    assert result.exit_code == 0, result.output
+    text = _flat(result.stdout)
+    assert "Artifact reads not available right now" in text
+    assert "Reads reset" not in text
+    assert "Storage 612.4 MB" in text
+    assert "count toward storage" not in text
+    assert "unlimited" not in text.lower()
+
+
+def test_usage_without_an_allowance_shows_only_the_count(fake_api: _FakeApi) -> None:
+    fake_api.payload = _usage(allowance=None, hard_limit=None)
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    assert result.exit_code == 0, result.output
+    assert "Artifact reads 1,200 this period" in _flat(result.stdout)
+
+
+def test_usage_json_returns_the_summary(fake_api: _FakeApi) -> None:
+    fake_api.payload = _usage(reads_reached=True, used=5000)
+
+    result = runner.invoke(app, ["--json", "art", "usage"])
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    assert document == {
+        "title": "Usage",
+        "values": {"account": "user:alice", **_usage(reads_reached=True, used=5000)},
+    }
+
+
+def test_usage_rejects_an_invalid_summary(fake_api: _FakeApi) -> None:
+    fake_api.payload = {"storage": None}
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    assert result.exit_code == 1
+    assert "invalid usage summary" in result.stderr
+
+
+# ── the hint after a failed native run ───────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("payload", "publishing", "expected"),
+    [
+        (_usage(), False, None),
+        (_usage(reads_reached=True), False, "resume on 2027-01-01 00:00 UTC"),
+        (_usage(reads_reached=True, hard_limit=False), False, None),
+        (_usage(reads_reached=True, available=False), False, None),
+        (_usage(storage_reached=True), False, None),
+        (_usage(storage_reached=True), True, "reached its storage limit"),
+        (_usage(storage_reached=True, reads_reached=True), True, "reached its storage limit"),
+        (_usage(reads_reached=True, billing_url=None), False, "Run `rvs art usage`"),
+    ],
+)
+def test_limit_hint_names_only_a_reached_limit(
+    payload: dict[str, Any], publishing: bool, expected: str | None
+) -> None:
+    hint = usage_mod.limit_hint(payload, publishing=publishing)
+
+    if expected is None:
+        assert hint is None
+    else:
+        assert hint is not None
+        assert expected in hint
+
+
+class _FakeHttpClient:
+    requests: list[dict[str, Any]]
+    response: Any
+
+    def __init__(self, timeout: Any) -> None:
+        del timeout
+
+    def __enter__(self) -> _FakeHttpClient:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        type(self).requests.append({"method": method, "url": url, **kwargs})
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+
+def _hint_client(monkeypatch: pytest.MonkeyPatch, response: Any) -> type[_FakeHttpClient]:
+    client = type("_Client", (_FakeHttpClient,), {"requests": [], "response": response})
+    monkeypatch.setattr(httpx, "Client", client)
+    monkeypatch.setattr(
+        ApiClient,
+        "from_profile",
+        staticmethod(lambda profile=None: ApiClient("https://api.example.test", "token")),
+    )
+    return client
+
+
+def _usage_response(payload: Any, status: int = 200) -> httpx.Response:
+    return httpx.Response(
+        status,
+        json=payload,
+        headers={"X-API-Version": "v0"},
+        request=httpx.Request("GET", "https://api.example.test/v0/artifacts/usage"),
+    )
+
+
+def test_hint_reads_usage_once_with_a_short_timeout(monkeypatch, capsys) -> None:
+    output.set_json(False)
+    client = _hint_client(monkeypatch, _usage_response(_usage(reads_reached=True)))
+
+    usage_mod.print_limit_hint("default", "ac_23456789", publishing=False)
+
+    assert len(client.requests) == 1
+    request = client.requests[0]
+    assert request["method"] == "GET"
+    assert request["url"].endswith("/v0/artifacts/usage")
+    assert request["params"] == {"account_ref": "ac_23456789"}
+    assert request["timeout"] == usage_mod.HINT_TIMEOUT_SECONDS
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "downloads and installs resume on 2027-01-01 00:00 UTC" in _flat(captured.err)
+    assert BILLING_URL in _flat(captured.err)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.ConnectTimeout("timed out"),
+        httpx.ReadTimeout("timed out"),
+        httpx.ConnectError("refused"),
+    ],
+)
+def test_hint_is_silent_and_does_not_retry_when_the_request_fails(
+    monkeypatch, capsys, response
+) -> None:
+    client = _hint_client(monkeypatch, response)
+
+    usage_mod.print_limit_hint("default", "ac_23456789", publishing=False)
+
+    assert len(client.requests) == 1
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        _usage_response({"code": "NotFound", "message": "Not found"}, status=404),
+        _usage_response({"error": {"code": "RateLimited", "message": "Slow"}}, status=429),
+        _usage_response(["not", "a", "summary"]),
+        _usage_response(_usage()),
+    ],
+)
+def test_hint_is_silent_for_errors_and_unreached_limits(monkeypatch, capsys, response) -> None:
+    client = _hint_client(monkeypatch, response)
+
+    usage_mod.print_limit_hint("default", "ac_23456789", publishing=True)
+
+    assert len(client.requests) == 1
+    assert capsys.readouterr().err == ""
+
+
+def test_hint_is_silent_when_no_session_is_available(monkeypatch, capsys) -> None:
+    def no_session(profile=None):
+        output.fatal("No token for profile 'default'.")
+
+    monkeypatch.setattr(ApiClient, "from_profile", staticmethod(no_session))
+
+    usage_mod.print_limit_hint("default", "ac_23456789", publishing=False)
+
+    assert capsys.readouterr().err == ""
