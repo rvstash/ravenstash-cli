@@ -43,12 +43,25 @@ def requirement_includes(argv: list[str]) -> list[str]:
     return found
 
 
-def _pip_config_files(env: Mapping[str, str]) -> list[Path]:
+def _interpreter_prefix(interpreter: str) -> Path:
+    """Return the likely `sys.prefix` of *interpreter* without running it.
+
+    Virtual environments and standard installations keep the interpreter in
+    `bin` (`Scripts` in a Windows virtual environment) under the prefix.
+    """
+    directory = Path(interpreter).parent
+    return directory.parent if directory.name in {"bin", "Scripts"} else directory
+
+
+def _pip_config_files(env: Mapping[str, str], interpreter: str | None = None) -> list[Path]:
     candidates: list[Path] = []
     if env.get("PIP_CONFIG_FILE"):
         candidates.append(Path(env["PIP_CONFIG_FILE"]).expanduser())
-    if env.get("VIRTUAL_ENV"):
-        candidates.append(Path(env["VIRTUAL_ENV"]) / "pip.conf")
+    # pip reads a site file from its interpreter's prefix: the chosen
+    # interpreter's environment, or else the active virtual environment.
+    site = _interpreter_prefix(interpreter) if interpreter else env.get("VIRTUAL_ENV")
+    if site:
+        candidates.append(Path(site) / "pip.conf")
     candidates.extend(
         [
             Path.cwd() / "pip.conf",
@@ -102,7 +115,13 @@ class Pip(NativeAdapter):
     kind = "pypi"
     env_prefixes = ("PIP_",)
 
+    def __init__(self, interpreter: str | None = None) -> None:
+        # `--rvs-python`: run `INTERPRETER -m pip` instead of the first pip on PATH.
+        self.interpreter = interpreter
+
     def command_prefix(self) -> list[str]:
+        if self.interpreter:
+            return [self.interpreter, "-m", "pip"]
         return tools.pip_cmd()
 
     def inject(
@@ -129,7 +148,7 @@ class Pip(NativeAdapter):
 
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
         del argv
-        return _pip_config_files(env)
+        return _pip_config_files(env, self.interpreter)
 
     def extra_source_files(self, argv: list[str], base: Path) -> list[Path]:
         return [base / name for name in requirement_includes(argv) if "://" not in name]

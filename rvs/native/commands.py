@@ -89,12 +89,21 @@ def pip(
         "--rvs-native-config",
         help="Native config policy: respect, override, or isolate.",
     ),
+    rvs_python: str | None = typer.Option(
+        None,
+        "--rvs-python",
+        help="Run `PYTHON -m pip` with this interpreter (a path or a command on PATH) "
+        "instead of the first pip on PATH.",
+    ),
 ) -> None:
-    _run(
-        "pip",
-        ctx,
-        _options(rvs_profile, rvs_target, rvs_account, rvs_account_ref, rvs_native_config),
-    )
+    from dataclasses import replace
+
+    from ..runtime import tools
+
+    options = _options(rvs_profile, rvs_target, rvs_account, rvs_account_ref, rvs_native_config)
+    if rvs_python is not None:
+        options = replace(options, python=tools.interpreter(rvs_python))
+    _run("pip", ctx, options)
 
 
 def uv(

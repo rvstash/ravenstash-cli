@@ -81,6 +81,26 @@ def pip_cmd() -> list[str]:
     return ["pip"]
 
 
+def interpreter(value: str) -> str:
+    """Return the Python interpreter that `--rvs-python VALUE` names.
+
+    As in a shell, a bare name such as `python3` is looked up on PATH, and a
+    value with a path separator is a path, relative to the current directory.
+    """
+    from .. import output
+
+    separators = [os.sep, *([os.altsep] if os.altsep else [])]
+    if not any(separator in value for separator in separators):
+        found = shutil.which(value) if value else None
+        if found is None:
+            output.fatal(f"--rvs-python: '{value}' was not found on PATH.")
+        return str(Path(found).absolute())
+    path = Path(value).expanduser().absolute()
+    if not path.is_file() or not os.access(path, os.X_OK):
+        output.fatal(f"--rvs-python: '{value}' is not an executable file.")
+    return str(path)
+
+
 def python() -> str:
     """Return the interpreter that `python` runs here, preferring the active virtualenv."""
     virtual_env = os.environ.get("VIRTUAL_ENV")

@@ -44,6 +44,8 @@ class NativeOptions:
     account: str | None = None
     account_ref: str | None = None
     native_config: ConfigPolicy = "respect"
+    # `rvs pip --rvs-python`: the interpreter whose pip runs.
+    python: str | None = None
 
 
 @dataclass
@@ -63,7 +65,7 @@ def normalize_policy(value: str) -> ConfigPolicy:
 
 def run(tool: NativeTool, argv: list[str], options: NativeOptions) -> None:
     """Run *tool* with ephemeral Ravenstash credential injection."""
-    adapter = adapter_for(tool)
+    adapter = adapter_for(tool, options.python)
     with tempfile.TemporaryDirectory(prefix="rvs-native-") as temp_dir:
         plan = _build_plan(tool, argv, options, Path(temp_dir))
         targeted = bool(plan.native_command)
@@ -84,7 +86,7 @@ def _build_plan(
     options: NativeOptions,
     temp_dir: Path,
 ) -> ExecutionPlan:
-    adapter = adapter_for(tool)
+    adapter = adapter_for(tool, options.python)
     env = child_environment()
     native_args = adapter.native_args(argv)
     command_prefix = adapter.command_prefix()

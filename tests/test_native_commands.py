@@ -1,6 +1,9 @@
 import json
 import os
 import secrets
+import subprocess
+import sys
+import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -9,7 +12,7 @@ from rvs import config as cfg_mod
 from rvs.cli import app
 from rvs.client import ApiClient
 from rvs.native import runner as native_runner
-from rvs.native.adapters import ADAPTERS
+from rvs.native.adapters import ADAPTERS, adapter_for
 from rvs.native.npm import NPM_GRAMMAR, spec_has_version
 from rvs.runtime import tools as runtime_tools
 from typer.testing import CliRunner
@@ -2173,3 +2176,224 @@ def test_private_mirror_credential_for_code_runs_lasts_15_minutes(
     assert durations == [FIFTEEN_MINUTES]
     assert context.native_path == "o/pypiorg"
     assert context.read_base_url == PYPI_MIRROR_URL
+
+
+# --- rvs pip --rvs-python ------------------------------------------------------
+
+
+def _fake_interpreter(directory: Path, name: str = "python") -> Path:
+    """Create an executable file that stands in for an interpreter."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (f"{name}.exe" if os.name == "nt" else name)
+    path.write_text("", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _pip_index_args() -> list[str]:
+    return ["--index-url", f"{PYPI_READ_URL}/in/ar_xyzabcde/simple/"]
+
+
+def test_native_pip_rvs_python_runs_that_interpreters_pip(monkeypatch: Any, tmp_path: Path) -> None:
+    interpreter = _fake_interpreter(tmp_path / "venv" / "bin")
+
+    result, calls, durations = _run_native(
+        monkeypatch,
+        tmp_path,
+        ["pip", "--rvs-python", str(interpreter), "install", "demo"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls[0]["cmd"] == [str(interpreter), "-m", "pip", "install", *_pip_index_args(), "demo"]
+    # Everything else is what `rvs pip` does without the option.
+    env = calls[0]["env"]
+    assert env["PIP_INDEX_URL"] == f"{PYPI_READ_URL}/in/ar_xyzabcde/simple/"
+    assert "NETRC" in env
+    assert durations == [FOUR_HOURS]
+
+
+def test_native_pip_rvs_python_path_is_relative_to_the_current_directory(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    interpreter = _fake_interpreter(tmp_path / ".venv" / "bin")
+    relative = os.path.join(".venv", "bin", interpreter.name)
+
+    result, calls, _ = _run_native(
+        monkeypatch, tmp_path, ["pip", "--rvs-python", relative, "install", "demo"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls[0]["cmd"][:3] == [str(interpreter), "-m", "pip"]
+
+
+def test_native_pip_rvs_python_looks_up_a_bare_name_on_path(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    bin_dir = tmp_path / "path-bin"
+    interpreter = _fake_interpreter(bin_dir, "rvs-test-python")
+    # A file of that name in the current directory is not what a shell runs.
+    _fake_interpreter(tmp_path, "rvs-test-python")
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    result, calls, _ = _run_native(
+        monkeypatch, tmp_path, ["pip", "--rvs-python", "rvs-test-python", "install", "demo"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert Path(calls[0]["cmd"][0]) == interpreter
+    assert calls[0]["cmd"][1:3] == ["-m", "pip"]
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("missing-python-for-rvs-test", "'missing-python-for-rvs-test' was not found on PATH"),
+        (os.path.join("venv", "bin", "missing"), "is not an executable file"),
+        # A directory is a path, not an interpreter.
+        (os.path.join(".", "venv"), "is not an executable file"),
+        ("", "was not found on PATH"),
+    ],
+)
+def test_native_pip_rvs_python_must_name_an_executable(
+    monkeypatch: Any, tmp_path: Path, value: str, message: str
+) -> None:
+    (tmp_path / "venv" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+
+    result, calls, durations = _run_native(
+        monkeypatch, tmp_path, ["pip", "--rvs-python", value, "install", "demo"]
+    )
+
+    assert result.exit_code == 1
+    assert message in result.output
+    assert calls == []
+    assert durations == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no execute permission bit")
+def test_native_pip_rvs_python_refuses_a_file_that_is_not_executable(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    interpreter = _fake_interpreter(tmp_path / "venv" / "bin")
+    interpreter.chmod(0o644)
+
+    result, calls, _ = _run_native(
+        monkeypatch, tmp_path, ["pip", "--rvs-python", str(interpreter), "install", "demo"]
+    )
+
+    assert result.exit_code == 1
+    assert "is not an executable file" in result.output
+    assert calls == []
+
+
+def test_native_pip_rvs_python_reads_the_chosen_environments_pip_config(tmp_path: Path) -> None:
+    active = tmp_path / "active"
+    chosen = tmp_path / "chosen"
+    pip = adapter_for("pip", str(chosen / "bin" / "python"))
+    env = {"VIRTUAL_ENV": str(active)}
+
+    files = pip.config_files([], env)
+
+    # pip reads the site file of the interpreter that runs it, not of $VIRTUAL_ENV.
+    assert chosen / "pip.conf" in files
+    assert active / "pip.conf" not in files
+    assert active / "pip.conf" in adapter_for("pip").config_files([], env)
+    windows = adapter_for("pip", str(chosen / "Scripts" / "python.exe")).config_files([], {})
+    assert chosen / "pip.conf" in windows
+    system = adapter_for("pip", str(tmp_path / "usr" / "bin" / "python3")).config_files([], {})
+    assert tmp_path / "usr" / "pip.conf" in system
+
+
+def test_native_pip_rvs_python_warns_about_the_chosen_environments_sources(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    interpreter = _fake_interpreter(tmp_path / "chosen" / "bin")
+    argv = ["pip", "--rvs-python", str(interpreter), "install", "demo"]
+    before, calls, _ = _run_native(monkeypatch, tmp_path, argv)
+    (tmp_path / "chosen" / "pip.conf").write_text(
+        "[global]\nextra-index-url = https://elsewhere.example.test/simple/\n", encoding="utf-8"
+    )
+
+    result = runner.invoke(app, argv)
+
+    assert before.exit_code == 0, before.output
+    assert result.exit_code == 0, result.output
+    assert "Additional native sources" in result.output
+    if not Path("/etc/pip.conf").is_file():
+        assert "Additional native sources" not in before.output
+    assert len(calls) == 2
+
+
+def test_only_rvs_pip_takes_an_interpreter() -> None:
+    with pytest.raises(ValueError, match="does not take --rvs-python"):
+        adapter_for("npm", "/usr/bin/python3")
+
+
+def _write_wheel(directory: Path) -> Path:
+    """Build a minimal pure-Python wheel without any network or build backend."""
+    name, version = "rvs_interpreter_probe", "1.0.0"
+    dist_info = f"{name}-{version}.dist-info"
+    files = {
+        f"{name}/__init__.py": "VALUE = 1\n",
+        f"{dist_info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+        f"{dist_info}/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: rvs-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+    }
+    record = "".join(f"{path},,\n" for path in files) + f"{dist_info}/RECORD,,\n"
+    wheel = directory / f"{name}-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for path, text in files.items():
+            archive.writestr(path, text)
+        archive.writestr(f"{dist_info}/RECORD", record)
+    return wheel
+
+
+def _venv_python(venv: Path) -> Path:
+    return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def _has_module(python: Path, module: str) -> bool:
+    probe = f"import importlib.util, sys; sys.exit(importlib.util.find_spec({module!r}) is None)"
+    return subprocess.run([str(python), "-c", probe], check=False).returncode == 0
+
+
+def test_native_pip_rvs_python_installs_into_that_environment(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    for venv in (first, second):
+        created = subprocess.run(
+            [sys.executable, "-m", "venv", str(venv)], check=False, capture_output=True
+        )
+        if created.returncode != 0 or not _venv_python(venv).exists():
+            pytest.skip("this Python cannot create a virtual environment with pip")
+    wheel = _write_wheel(tmp_path)
+    # The first environment is active: its pip is the first one on PATH.
+    monkeypatch.setenv("VIRTUAL_ENV", str(first))
+    monkeypatch.setenv("PATH", f"{_venv_python(first).parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("PIP_DISABLE_PIP_VERSION_CHECK", "1")
+    monkeypatch.setenv("PIP_NO_CACHE_DIR", "1")
+    monkeypatch.setenv("PIP_NO_INPUT", "1")
+    _isolate_config(monkeypatch, tmp_path)
+
+    result = runner.invoke(
+        app,
+        [
+            "pip",
+            "--rvs-target",
+            "staging/repo",
+            "--rvs-native-config",
+            "isolate",
+            "--rvs-python",
+            str(_venv_python(second)),
+            "install",
+            "--no-index",
+            "--no-deps",
+            str(wheel),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _has_module(_venv_python(second), "rvs_interpreter_probe")
+    assert not _has_module(_venv_python(first), "rvs_interpreter_probe")

@@ -25,5 +25,10 @@ ADAPTERS: dict[NativeTool, NativeAdapter] = {
 }
 
 
-def adapter_for(tool: NativeTool) -> NativeAdapter:
-    return ADAPTERS[tool]
+def adapter_for(tool: NativeTool, python: str | None = None) -> NativeAdapter:
+    """Return *tool*'s adapter; *python* is the interpreter `rvs pip --rvs-python` names."""
+    if python is None:
+        return ADAPTERS[tool]
+    if tool != "pip":
+        raise ValueError(f"rvs {tool} does not take --rvs-python")
+    return Pip(interpreter=python)

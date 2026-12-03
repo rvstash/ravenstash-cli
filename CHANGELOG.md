@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Added
+
+- `rvs pip --rvs-python PYTHON` runs `PYTHON -m pip` instead of the first `pip` on `PATH`, so an install lands in the environment of the interpreter you name. `PYTHON` is a path, such as `.venv/bin/python`, or a command on `PATH`, such as `python3`. Everything else works as in `rvs pip`.
+
 ### Changed
 
 - `rvs uv run`, `rvs uv tool run`, `rvs npm exec` (and `npm x`), and `rvs pnpm dlx` get a 15-minute credential instead of a four-hour one, because the program they start keeps it in its environment for the whole run. A run that lasts longer than 15 minutes and then tries to download again gets a 401 from Ravenstash. Installs and every other command keep four hours.
