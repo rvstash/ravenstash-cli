@@ -255,7 +255,7 @@ def test_locked_vault_unlocks_interactively_once_then_retries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     responses: list[Any] = [
-        vault.VaultLockedError("Encrypted Ravenstash vault is locked."),
+        vault.VaultLockedError("The rvs vault is locked."),
         {"ok": True, "secret": "vault-secret"},
     ]
     unlocked: list[str] = []
@@ -283,10 +283,7 @@ def test_locked_vault_without_terminal_explains_how_to_unlock(
     with pytest.raises(vault.VaultLockedError) as raised:
         vault.unlock_interactive()
 
-    assert str(raised.value) == (
-        "The encrypted Ravenstash vault is locked. Run `rvs auth storage unlock` "
-        "interactively or provide RVS_TOKEN."
-    )
+    assert str(raised.value) == "The rvs vault is locked, and unlocking it needs a terminal."
 
 
 def test_cancelled_passphrase_prompt_keeps_vault_locked(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -304,7 +301,7 @@ def test_agent_status_and_lock_report_false_when_agent_is_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def unreachable(_request: dict[str, Any]) -> dict[str, Any]:
-        raise vault.VaultLockedError("Encrypted Ravenstash vault is locked.")
+        raise vault.VaultLockedError("The rvs vault is locked.")
 
     monkeypatch.setattr(vault, "_request", unreachable)
 
@@ -320,7 +317,7 @@ def test_request_reports_locked_vault_when_no_agent_listens(
     with pytest.raises(vault.VaultLockedError) as raised:
         vault._request({"operation": "ping"})
 
-    assert str(raised.value) == "Encrypted Ravenstash vault is locked."
+    assert str(raised.value) == "The rvs vault is locked."
 
 
 def test_read_line_returns_one_message_and_rejects_incomplete_ones() -> None:

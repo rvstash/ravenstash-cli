@@ -308,16 +308,16 @@ def test_vault_status_reflects_initialization_and_lock_state(
 
 def test_vault_adapter_translates_vault_errors(monkeypatch) -> None:
     def locked(*_args: Any) -> None:
-        raise vault.VaultLockedError("Encrypted Ravenstash vault is locked.")
+        raise vault.VaultLockedError("The rvs vault is locked.")
 
     for operation in ("get", "set", "delete"):
         monkeypatch.setattr(stores.vault, operation, locked)
 
-    with pytest.raises(stores.StoreLockedError, match=r"^Encrypted Ravenstash vault is locked\.$"):
+    with pytest.raises(stores.StoreLockedError, match=r"^The rvs vault is locked\.$"):
         stores.vault_get("default")
-    with pytest.raises(stores.StoreError, match=r"^Encrypted Ravenstash vault is locked\.$"):
+    with pytest.raises(stores.StoreError, match=r"^The rvs vault is locked\.$"):
         stores.vault_set("default", "vault-secret")
-    with pytest.raises(stores.StoreError, match=r"^Encrypted Ravenstash vault is locked\.$"):
+    with pytest.raises(stores.StoreError, match=r"^The rvs vault is locked\.$"):
         stores.vault_delete("default")
 
 

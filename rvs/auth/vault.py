@@ -79,10 +79,7 @@ def unlock(passphrase: str) -> None:
 
 def unlock_interactive() -> None:
     if not _interactive_terminal_available():
-        raise VaultLockedError(
-            "The encrypted Ravenstash vault is locked. Run `rvs auth storage unlock` "
-            "interactively or provide RVS_TOKEN."
-        )
+        raise VaultLockedError("The rvs vault is locked, and unlocking it needs a terminal.")
     try:
         passphrase = getpass.getpass("Ravenstash vault passphrase: ")
     except (EOFError, KeyboardInterrupt) as exc:
@@ -342,7 +339,7 @@ def _request(request: dict[str, Any]) -> dict[str, Any]:
         client.sendall(encoded)
         response_bytes = _read_line(client)
     except OSError as exc:
-        raise VaultLockedError("Encrypted Ravenstash vault is locked.") from exc
+        raise VaultLockedError("The rvs vault is locked.") from exc
     finally:
         client.close()
     try:
