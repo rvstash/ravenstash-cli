@@ -4,6 +4,7 @@
 say when a plan limit, rather than the package tool, stopped the command.
 """
 
+import threading
 from typing import TYPE_CHECKING, Any
 
 from .. import output
@@ -14,7 +15,9 @@ if TYPE_CHECKING:
     from ..client import ApiClient
 
 
-# The hint follows a failure that already happened; it must not hold up the exit.
+# The hint follows a failure that already happened; it must not hold up the exit
+# for longer than this, whatever the network, the name lookup, or the credential
+# store does.
 HINT_TIMEOUT_SECONDS = 2.5
 
 
@@ -80,28 +83,22 @@ def _storage_row(storage: dict[str, Any]) -> str:
     return f"{used} of {output.decimal_bytes(limit)}{reached}"
 
 
-def mirror_cache_counted(storage: dict[str, Any]) -> bool:
-    """Whether mirror caches count toward storage; servers that do not say count them."""
-    return storage.get("mirror_cache_counted") is not False
+def remote_cache_counted(storage: dict[str, Any]) -> bool:
+    """Whether remote caches count toward storage; servers that do not say count them."""
+    return storage.get("remote_cache_counted") is not False
 
 
 def _breakdown_rows(storage: dict[str, Any]) -> dict[str, str | None]:
-    """Split storage into private content and mirror caches when the server reports it."""
+    """Split storage into private content and remote caches when the server reports it."""
     rows: dict[str, str | None] = {}
     private = _count(storage.get("private_bytes"))
     if private is not None:
         rows["Private packages and images"] = output.decimal_bytes(private)
-    mirror = _count(storage.get("mirror_cache_bytes"))
-    if mirror is not None:
-        counted = storage.get("mirror_cache_counted")
-        note = (
-            " (counted)"
-            if counted is True
-            else " (not counted toward storage)"
-            if counted is False
-            else ""
-        )
-        rows["Mirror caches"] = f"{output.decimal_bytes(mirror)}{note}"
+    cached = _count(storage.get("remote_cache_bytes"))
+    if cached is not None:
+        counted = storage.get("remote_cache_counted")
+        note = " (counted)" if counted is True else " (not counted)" if counted is False else ""
+        rows["Remote cache"] = f"{output.decimal_bytes(cached)}{note}"
     return rows
 
 
@@ -124,8 +121,8 @@ def render_usage(usage: dict[str, Any], account: str) -> None:
     rows["Storage"] = _storage_row(storage)
     rows.update(_breakdown_rows(storage))
     output.kv(rows, title="Usage")
-    if _count(storage.get("limit_bytes")) is not None and mirror_cache_counted(storage):
-        output.info("Packages cached through private mirrors count toward storage.")
+    if _count(storage.get("limit_bytes")) is not None and remote_cache_counted(storage):
+        output.info("Packages in remote caches count toward storage.")
     if blocked:
         output.info(_reads_message(reads, None))
     if full:
@@ -145,10 +142,10 @@ def _reads_message(reads: dict[str, Any], billing_url: str | None) -> str:
 
 
 def _storage_message(storage: dict[str, Any], billing_url: str | None) -> str:
-    if mirror_cache_counted(storage):
+    if remote_cache_counted(storage):
         message = (
-            "This account has reached its storage limit; packages cached through private "
-            "mirrors count toward it. Free space by clearing a mirror cache or deleting packages"
+            "This account has reached its storage limit; packages in remote caches count "
+            "toward it. Free space by clearing a remote cache or deleting packages"
         )
     else:
         message = (
@@ -178,13 +175,34 @@ def limit_hint(usage: dict[str, Any], *, publishing: bool) -> str | None:
 def print_limit_hint(profile_name: str, account_ref: str, *, publishing: bool) -> None:
     """After a failed native run, say on stderr when a plan limit stopped it.
 
-    Best effort: one quick request, and any failure, including an interrupt,
-    prints nothing. The native tool's exit status is never changed.
+    Best effort: one quick request in a background thread that is abandoned after
+    ``HINT_TIMEOUT_SECONDS``. Any failure, including an interrupt, prints nothing,
+    and the native tool's exit status is never changed.
     """
+    hints: list[str] = []
+    worker = threading.Thread(
+        target=_read_limit_hint,
+        args=(profile_name, account_ref, publishing, hints),
+        name="rvs-plan-limit-hint",
+        daemon=True,
+    )
+    try:
+        worker.start()
+        worker.join(HINT_TIMEOUT_SECONDS)
+    except KeyboardInterrupt:
+        return
+    if hints:
+        output.warn(hints[0])
+
+
+def _read_limit_hint(
+    profile_name: str, account_ref: str, publishing: bool, hints: list[str]
+) -> None:
     from ..client import ApiClient
 
     try:
         # Session and request problems were already reported, or do not matter here.
+        # Rich buffers a capture per thread, so this hides only this thread's output.
         with output.err_console.capture():
             client = ApiClient.from_profile(profile_name)
             response = client.get_once(
@@ -193,7 +211,7 @@ def print_limit_hint(profile_name: str, account_ref: str, *, publishing: bool) -
                 timeout=HINT_TIMEOUT_SECONDS,
             )
             hint = limit_hint(_checked(response.json()), publishing=publishing)
-    except Exception, SystemExit, KeyboardInterrupt:
+    except Exception, SystemExit:
         return
     if hint:
-        output.warn(hint)
+        hints.append(hint)

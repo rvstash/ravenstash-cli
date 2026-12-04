@@ -1,6 +1,8 @@
 """Plan-limit errors, `rvs art usage`, and the usage request used by native hints."""
 
 import json
+import threading
+import time
 from typing import TYPE_CHECKING, Any
 
 import httpx2 as httpx
@@ -143,8 +145,8 @@ def test_plan_refusals_show_the_server_message_once_with_the_code() -> None:
         ),
         (
             {"code": "StorageQuotaExceeded", "limit_bytes": 1_000_000_000},
-            "This account has reached its 1 GB storage limit. Packages cached through "
-            "private mirrors count toward it. (StorageQuotaExceeded)",
+            "This account has reached its 1.0 GB storage limit. Packages in remote caches "
+            "count toward it. (StorageQuotaExceeded)",
         ),
         (
             {"code": "RepositoryLimitReached"},
@@ -260,12 +262,16 @@ def test_text_command_errors_show_the_plan_message(fake_api: _FakeApi) -> None:
     [
         (0, "0 B"),
         (999, "999 B"),
-        (1000, "1 kB"),
-        (612_400_000, "612.4 MB"),
-        (999_999_999, "999.99 MB"),
-        (1_000_000_000, "1 GB"),
-        (1_150_000_000, "1.15 GB"),
+        (1000, "1.0 kB"),
+        (9_999, "9.9 kB"),
+        (612_400_000, "612 MB"),
+        (999_999_999, "999 MB"),
+        (1_000_000_000, "1.0 GB"),
+        (1_150_000_000, "1.1 GB"),
+        (1_999_999_999, "1.9 GB"),
+        (12_345_000_000, "12 GB"),
         (2_500_000_000_000, "2.5 TB"),
+        (1_234_000_000_000_000_000, "1,234 PB"),
     ],
 )
 def test_sizes_use_decimal_units_rounded_down(size: int, expected: str) -> None:
@@ -281,7 +287,7 @@ def test_timestamps_are_shown_in_utc() -> None:
 # ── rvs art usage ────────────────────────────────────────────────────────────
 
 
-def test_usage_shows_reads_storage_and_the_mirror_note(fake_api: _FakeApi) -> None:
+def test_usage_shows_reads_storage_and_the_remote_cache_note(fake_api: _FakeApi) -> None:
     result = runner.invoke(app, ["art", "usage"])
 
     assert result.exit_code == 0, result.output
@@ -290,8 +296,8 @@ def test_usage_shows_reads_storage_and_the_mirror_note(fake_api: _FakeApi) -> No
     assert "Account user:alice" in text
     assert "Artifact reads 1,200 of 5,000 this period (hard limit)" in text
     assert "Reads reset 2027-01-01 00:00 UTC" in text
-    assert "Storage 612.4 MB of 1 GB" in text
-    assert "Packages cached through private mirrors count toward storage." in text
+    assert "Storage 612 MB of 1.0 GB" in text
+    assert "Packages in remote caches count toward storage." in text
     assert BILLING_URL not in text
     assert "paid plan" not in text
 
@@ -306,12 +312,12 @@ def test_usage_shows_the_billing_link_when_a_limit_is_reached(fake_api: _FakeApi
     assert result.exit_code == 0, result.output
     text = _flat(result.stdout)
     assert "5,000 of 5,000 this period (hard limit, limit reached)" in text
-    assert "Storage 1.02 GB of 1 GB (limit reached)" in text
+    assert "Storage 1.0 GB of 1.0 GB (limit reached)" in text
     assert (
         "This account has used its monthly artifact read allowance; downloads and installs "
         "resume on 2027-01-01 00:00 UTC."
     ) in text
-    assert "Free space by clearing a mirror cache or deleting packages." in text
+    assert "Free space by clearing a remote cache or deleting packages." in text
     assert text.count(BILLING_URL) == 1
     assert text.endswith(f"To continue now, choose a paid plan: {BILLING_URL}")
 
@@ -325,7 +331,7 @@ def test_usage_without_limits_or_read_counts(fake_api: _FakeApi) -> None:
     text = _flat(result.stdout)
     assert "Artifact reads not available right now" in text
     assert "Reads reset" not in text
-    assert "Storage 612.4 MB" in text
+    assert "Storage 612 MB" in text
     assert "count toward storage" not in text
     assert "unlimited" not in text.lower()
 
@@ -350,6 +356,29 @@ def test_usage_json_returns_the_summary(fake_api: _FakeApi) -> None:
         "title": "Usage",
         "values": {"account": "user:alice", **_usage(reads_reached=True, used=5000)},
     }
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_usage_explains_who_may_read_it(fake_api: _FakeApi, json_mode: bool) -> None:
+    # Organization members use the account but may not read its plan usage.
+    fake_api.error = ApiError(403, {"code": "Forbidden", "message": "Forbidden"})
+
+    result = runner.invoke(app, [*(["--json"] if json_mode else []), "art", "usage"])
+
+    assert result.exit_code == 1
+    expected = (
+        "HTTP 403 Forbidden: only personal accounts and organization owners and "
+        "administrators can read usage."
+    )
+    if json_mode:
+        assert json.loads(result.stderr) == {
+            "level": "error",
+            "message": expected,
+            "http_status": 403,
+            "code": "Forbidden",
+        }
+    else:
+        assert _flat(result.stderr) == f"Error: {expected}"
 
 
 def test_usage_rejects_an_invalid_summary(fake_api: _FakeApi) -> None:
@@ -495,7 +524,39 @@ def test_hint_is_silent_when_no_session_is_available(monkeypatch, capsys) -> Non
     assert capsys.readouterr().err == ""
 
 
-# ── storage split: private content and mirror caches ─────────────────────────
+def test_hint_gives_up_after_its_timeout(monkeypatch, capsys) -> None:
+    # A stalled name lookup or credential store is not bounded by the HTTP timeout.
+    release = threading.Event()
+
+    def stalled(profile=None):
+        release.wait(5)
+        raise RuntimeError("released")
+
+    monkeypatch.setattr(ApiClient, "from_profile", staticmethod(stalled))
+    monkeypatch.setattr(usage_mod, "HINT_TIMEOUT_SECONDS", 0.05)
+
+    started = time.monotonic()
+    usage_mod.print_limit_hint("default", "ac_23456789", publishing=False)
+    elapsed = time.monotonic() - started
+    release.set()
+
+    assert elapsed < 1
+    assert capsys.readouterr().err == ""
+
+
+def test_hint_never_refreshes_an_expired_session(monkeypatch) -> None:
+    client = ApiClient("https://api.example.test", "token", refresh_before_request=True)
+    monkeypatch.setattr(
+        client, "_request", lambda *args, **kwargs: pytest.fail("no request expected")
+    )
+
+    with pytest.raises(ApiError) as raised:
+        client.get_once("/v0/artifacts/usage", timeout=1)
+
+    assert raised.value.status_code == 401
+
+
+# ── storage split: private content and remote caches ─────────────────────────
 
 
 def _split_usage(*, counted: bool, storage_reached: bool = False) -> dict[str, Any]:
@@ -503,36 +564,36 @@ def _split_usage(*, counted: bool, storage_reached: bool = False) -> dict[str, A
     usage["storage"].update(
         {
             "private_bytes": 1_000_000_000 if storage_reached else 312_000_000,
-            "mirror_cache_bytes": 2_100_000_000,
-            "mirror_cache_counted": counted,
+            "remote_cache_bytes": 2_100_000_000,
+            "remote_cache_counted": counted,
             "limit_reached": storage_reached,
         }
     )
     return usage
 
 
-def test_usage_shows_mirror_caches_that_do_not_count(fake_api: _FakeApi) -> None:
+def test_usage_shows_remote_caches_that_do_not_count(fake_api: _FakeApi) -> None:
     fake_api.payload = _split_usage(counted=False)
 
     result = runner.invoke(app, ["art", "usage"])
 
     assert result.exit_code == 0, result.output
     text = _flat(result.stdout)
-    assert "Storage 312 MB of 1 GB" in text
+    assert "Storage 312 MB of 1.0 GB" in text
     assert "Private packages and images 312 MB" in text
-    assert "Mirror caches 2.1 GB (not counted toward storage)" in text
+    assert "Remote cache 2.1 GB (not counted)" in text
     assert "count toward storage." not in text
 
 
-def test_usage_shows_mirror_caches_that_count(fake_api: _FakeApi) -> None:
+def test_usage_shows_remote_caches_that_count(fake_api: _FakeApi) -> None:
     fake_api.payload = _split_usage(counted=True)
 
     result = runner.invoke(app, ["art", "usage"])
 
     assert result.exit_code == 0, result.output
     text = _flat(result.stdout)
-    assert "Mirror caches 2.1 GB (counted)" in text
-    assert "Packages cached through private mirrors count toward storage." in text
+    assert "Remote cache 2.1 GB (counted)" in text
+    assert "Packages in remote caches count toward storage." in text
 
 
 def test_usage_from_older_servers_has_no_breakdown(fake_api: _FakeApi) -> None:
@@ -540,11 +601,13 @@ def test_usage_from_older_servers_has_no_breakdown(fake_api: _FakeApi) -> None:
 
     text = _flat(result.stdout)
     assert "Private packages" not in text
-    assert "Mirror caches" not in text
-    assert "Packages cached through private mirrors count toward storage." in text
+    assert "Remote cache " not in text
+    assert "Packages in remote caches count toward storage." in text
 
 
-def test_full_storage_without_counted_mirrors_names_private_content(fake_api: _FakeApi) -> None:
+def test_full_storage_without_counted_remote_caches_names_private_content(
+    fake_api: _FakeApi,
+) -> None:
     fake_api.payload = _split_usage(counted=False, storage_reached=True)
 
     result = runner.invoke(app, ["art", "usage"])
@@ -556,12 +619,13 @@ def test_full_storage_without_counted_mirrors_names_private_content(fake_api: _F
         "Free space by deleting packages or images"
     )
     assert f"{expected}." in text
-    assert "mirror" not in text.replace("Mirror caches 2.1 GB", "")
+    assert "remote cache" not in text.replace("Remote cache 2.1 GB", "").lower()
     assert hint == f"{expected}, or choose a paid plan: {BILLING_URL}"
 
 
-def test_full_storage_with_counted_mirrors_keeps_the_mirror_wording() -> None:
+def test_full_storage_with_counted_remote_caches_keeps_the_remote_cache_wording() -> None:
     hint = usage_mod.limit_hint(_split_usage(counted=True, storage_reached=True), publishing=True)
 
     assert hint is not None
-    assert "packages cached through private mirrors count toward it" in hint
+    assert "packages in remote caches count toward it" in hint
+    assert "clearing a remote cache" in hint

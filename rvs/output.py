@@ -119,20 +119,24 @@ _DECIMAL_UNITS = ("B", "kB", "MB", "GB", "TB", "PB")
 
 
 def decimal_bytes(size: int) -> str:
-    """Format a byte count in decimal units: 1 GB is 1,000,000,000 bytes.
+    """Format a byte count in decimal units as the web app does: "1.0 GB", "541 GB".
 
-    Amounts are rounded down, so usage just under a limit never reads as the limit.
+    1 GB is 1,000,000,000 bytes. Amounts under 10 of a unit keep one decimal and
+    larger ones are whole. They are rounded down, so usage just under a limit
+    never reads as the limit.
     """
     size = max(int(size), 0)
     exponent = 0
     while exponent < len(_DECIMAL_UNITS) - 1 and size >= 1000 ** (exponent + 1):
         exponent += 1
     if exponent == 0:
-        return f"{size:,} B"
-    hundredths = size * 100 // 1000**exponent
-    whole, fraction = divmod(hundredths, 100)
-    number = f"{whole:,}.{fraction:02d}".rstrip("0").rstrip(".")
-    return f"{number} {_DECIMAL_UNITS[exponent]}"
+        return f"{size} B"
+    scale = 1000**exponent
+    unit = _DECIMAL_UNITS[exponent]
+    if size >= 10 * scale:
+        return f"{size // scale:,} {unit}"
+    tenths = size * 10 // scale
+    return f"{tenths // 10}.{tenths % 10} {unit}"
 
 
 def utc_time(value: object) -> str | None:

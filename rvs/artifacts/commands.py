@@ -262,7 +262,16 @@ def usage(
     selected_account_ref = _account_ref(profile, account_ref)
     try:
         summary = fetch_usage(client, selected_account_ref)
-    except (ApiError, ValueError) as exc:
+    except ApiError as exc:
+        if exc.status_code == 403 and exc.code in {None, "Forbidden"}:
+            # Organization members may use the account but not read its plan usage.
+            output.fatal(
+                f"{exc}: only personal accounts and organization owners and "
+                "administrators can read usage.",
+                fields=exc.error_fields(),
+            )
+        output.fatal_exception(exc)
+    except ValueError as exc:
         output.fatal_exception(exc)
     render_usage(summary, _selected_account_handle(profile, selected_account_ref, []))
 

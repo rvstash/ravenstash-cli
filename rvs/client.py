@@ -189,7 +189,7 @@ class ApiError(Exception):
             size = f"{decimal_bytes(limit)} " if isinstance(limit, int) and limit >= 0 else ""
             message = (
                 f"This account has reached its {size}storage limit. "
-                "Packages cached through private mirrors count toward it."
+                "Packages in remote caches count toward it."
             )
         elif self.code == REPOSITORY_LIMIT_REACHED:
             message = "This account's plan does not include more repositories."
@@ -452,8 +452,11 @@ class ApiClient:
         """Send one read with a short timeout and no retry, wait, or session refresh.
 
         For optional information, such as a hint after a failed command, that must
-        never hold up the command.
+        never hold up the command. An expired session is not refreshed: a refresh
+        rotates the stored credential and must not be cut short.
         """
+        if self._refresh_before_request:
+            raise ApiError(401, "The CLI session must be refreshed first")
         return self._request("GET", path, params=params, retry=False, repeat=False, timeout=timeout)
 
     def put(self, path: str, json: Any = None, params: dict | None = None) -> httpx.Response:
