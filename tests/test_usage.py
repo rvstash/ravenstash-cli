@@ -572,28 +572,52 @@ def _split_usage(*, counted: bool, storage_reached: bool = False) -> dict[str, A
     return usage
 
 
-def test_usage_shows_remote_caches_that_do_not_count(fake_api: _FakeApi) -> None:
+def test_usage_shows_the_total_and_puts_the_limit_on_private_content_when_cache_is_free(
+    fake_api: _FakeApi,
+) -> None:
     fake_api.payload = _split_usage(counted=False)
 
     result = runner.invoke(app, ["art", "usage"])
 
     assert result.exit_code == 0, result.output
     text = _flat(result.stdout)
-    assert "Storage 312 MB of 1.0 GB" in text
-    assert "Private packages and images 312 MB" in text
+    assert "Storage 2.4 GB Private" in text
+    assert "Private packages and images 312 MB of 1.0 GB" in text
     assert "Remote cache 2.1 GB (not counted)" in text
     assert "count toward storage." not in text
+    assert text.count("of 1.0 GB") == 1
 
 
-def test_usage_shows_remote_caches_that_count(fake_api: _FakeApi) -> None:
+def test_usage_shows_the_total_against_the_limit_when_remote_caches_count(
+    fake_api: _FakeApi,
+) -> None:
     fake_api.payload = _split_usage(counted=True)
+    fake_api.payload["storage"]["used_bytes"] = 2_412_000_000
+    fake_api.payload["storage"]["limit_bytes"] = 50_000_000_000
 
     result = runner.invoke(app, ["art", "usage"])
 
     assert result.exit_code == 0, result.output
     text = _flat(result.stdout)
-    assert "Remote cache 2.1 GB (counted)" in text
+    assert "Storage 2.4 GB of 50 GB" in text
+    assert "Private packages and images 312 MB Remote" in text
+    assert "Remote cache 2.1 GB" in text
+    assert "counted)" not in text
     assert "Packages in remote caches count toward storage." in text
+
+
+def test_usage_total_falls_back_to_the_counted_figure_without_a_full_split(
+    fake_api: _FakeApi,
+) -> None:
+    fake_api.payload = _split_usage(counted=False)
+    del fake_api.payload["storage"]["remote_cache_bytes"]
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    text = _flat(result.stdout)
+    assert "Storage 312 MB Private" in text
+    assert "Private packages and images 312 MB of 1.0 GB" in text
+    assert "Remote cache" not in text
 
 
 def test_usage_from_older_servers_has_no_breakdown(fake_api: _FakeApi) -> None:
@@ -614,6 +638,8 @@ def test_full_storage_without_counted_remote_caches_names_private_content(
     hint = usage_mod.limit_hint(fake_api.payload, publishing=True)
 
     text = _flat(result.stdout)
+    assert "Storage 3.1 GB Private" in text
+    assert "Private packages and images 1.0 GB of 1.0 GB (limit reached)" in text
     expected = (
         "This account has reached its storage limit for private packages and images. "
         "Free space by deleting packages or images"

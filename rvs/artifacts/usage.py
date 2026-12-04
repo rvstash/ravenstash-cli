@@ -74,30 +74,44 @@ def _reads_row(reads: dict[str, Any]) -> str:
     return f"{used:,} of {allowance:,} this period{suffix}"
 
 
-def _storage_row(storage: dict[str, Any]) -> str:
-    used = output.decimal_bytes(_count(storage.get("used_bytes")) or 0)
-    limit = _count(storage.get("limit_bytes"))
-    if limit is None:
-        return used
-    reached = " (limit reached)" if storage.get("limit_reached") is True else ""
-    return f"{used} of {output.decimal_bytes(limit)}{reached}"
-
-
 def remote_cache_counted(storage: dict[str, Any]) -> bool:
     """Whether remote caches count toward storage; servers that do not say count them."""
     return storage.get("remote_cache_counted") is not False
 
 
-def _breakdown_rows(storage: dict[str, Any]) -> dict[str, str | None]:
-    """Split storage into private content and remote caches when the server reports it."""
-    rows: dict[str, str | None] = {}
+def _against_limit(size: int, storage: dict[str, Any] | None) -> str:
+    """Format a size, against the storage limit when ``storage`` carries one."""
+    text = output.decimal_bytes(size)
+    if storage is None:
+        return text
+    limit = _count(storage.get("limit_bytes"))
+    if limit is None:
+        return text
+    reached = " (limit reached)" if storage.get("limit_reached") is True else ""
+    return f"{text} of {output.decimal_bytes(limit)}{reached}"
+
+
+def _storage_rows(storage: dict[str, Any]) -> dict[str, str | None]:
+    """Show the total stored, then the split when the server reports it.
+
+    The total is private content plus remote cache, whatever the plan counts. The
+    limit sits on the total when the remote cache counts toward it, and on the
+    private line when it does not.
+    """
     private = _count(storage.get("private_bytes"))
-    if private is not None:
-        rows["Private packages and images"] = output.decimal_bytes(private)
     cached = _count(storage.get("remote_cache_bytes"))
+    used = _count(storage.get("used_bytes")) or 0
+    total = private + cached if private is not None and cached is not None else used
+    limit_on_private = private is not None and not remote_cache_counted(storage)
+    rows: dict[str, str | None] = {
+        "Storage": _against_limit(total, None if limit_on_private else storage)
+    }
+    if private is not None:
+        rows["Private packages and images"] = _against_limit(
+            private, storage if limit_on_private else None
+        )
     if cached is not None:
-        counted = storage.get("remote_cache_counted")
-        note = " (counted)" if counted is True else " (not counted)" if counted is False else ""
+        note = "" if remote_cache_counted(storage) else " (not counted)"
         rows["Remote cache"] = f"{output.decimal_bytes(cached)}{note}"
     return rows
 
@@ -118,8 +132,7 @@ def render_usage(usage: dict[str, Any], account: str) -> None:
     }
     if reads.get("available") is not False:
         rows["Reads reset"] = output.utc_time(reads.get("reset_at"))
-    rows["Storage"] = _storage_row(storage)
-    rows.update(_breakdown_rows(storage))
+    rows.update(_storage_rows(storage))
     output.kv(rows, title="Usage")
     if _count(storage.get("limit_bytes")) is not None and remote_cache_counted(storage):
         output.info("Packages in remote caches count toward storage.")
