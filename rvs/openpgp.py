@@ -6,11 +6,14 @@ binary or ASCII-armored OpenPGP packets, GnuPG keybox (``.kbx``) keyrings,
 and v4 detached binary-document signatures made with RSA (PKCS #1 v1.5) or
 legacy-format Ed25519 keys.  Anything else fails closed.
 
-Keys come only from files whose bytes are pinned by the caller, so self- and
-binding signatures inside a keyring are read for key flags and revocation but
-are not re-verified.  Like ``gpgv``, which trusts every key of its keyring,
-verification does not enforce key expiry: the pin is the trust decision, and a
-pinned keyring can predate a signer's extended expiry.
+Keys come only from files whose bytes are pinned by the caller.  Even so, every
+self-signature in a keyring is verified before it counts, as GnuPG does: user-ID
+certifications and direct-key signatures validate the primary key, subkey
+bindings and their back-signatures bind signing subkeys, and only verified
+revocations revoke.  An unbound subkey appended to a keyring is never trusted.
+Like ``gpgv``, which trusts every key of its keyring, verification does not
+enforce key expiry: the pin is the trust decision, and a pinned keyring can
+predate a signer's extended expiry.
 """
 
 import base64
@@ -32,6 +35,7 @@ SIGNATURE_TAG = 2
 PUBLIC_KEY_TAG = 6
 USER_ID_TAG = 13
 PUBLIC_SUBKEY_TAG = 14
+USER_ATTRIBUTE_TAG = 17
 
 _RSA_ALGORITHMS = frozenset({1, 3})  # RSA (encrypt or sign), RSA sign-only
 _EDDSA_LEGACY = 22
@@ -49,21 +53,35 @@ HASH_ALGORITHMS: dict[int, tuple[Callable[[bytes], Any], bytes]] = {
 _BINARY_DOCUMENT = 0x00
 _CERTIFICATIONS = frozenset({0x10, 0x11, 0x12, 0x13})
 _SUBKEY_BINDING = 0x18
+_PRIMARY_KEY_BINDING = 0x19
 _DIRECT_KEY = 0x1F
 _KEY_REVOCATION = 0x20
 _SUBKEY_REVOCATION = 0x28
+_PRIMARY_SELF_SIGNATURES = _CERTIFICATIONS | {_DIRECT_KEY}
 
 # Signature subpacket types.
 _CREATION_TIME = 2
 _SIGNATURE_EXPIRATION = 3
+_KEY_EXPIRATION = 9
 _ISSUER = 16
+_PRIMARY_USER_ID = 25
 _KEY_FLAGS = 27
+_REVOCATION_REASON = 29
+_EMBEDDED_SIGNATURE = 32
 _ISSUER_FINGERPRINT = 33
 _SIGN_DATA_FLAG = 0x02
 # Critical subpackets a data signature may carry; any other critical one fails.
 _UNDERSTOOD_CRITICAL = frozenset(
     {_CREATION_TIME, _SIGNATURE_EXPIRATION, _ISSUER, _ISSUER_FINGERPRINT}
 )
+# Key signatures may also mark these critical; they are read or have no effect here.
+_UNDERSTOOD_KEY_CRITICAL = _UNDERSTOOD_CRITICAL | {
+    _KEY_EXPIRATION,
+    _PRIMARY_USER_ID,
+    _KEY_FLAGS,
+    _REVOCATION_REASON,
+    _EMBEDDED_SIGNATURE,
+}
 
 
 # ── Packets ───────────────────────────────────────────────────────────────────
@@ -272,7 +290,8 @@ class PublicKey:
 @dataclass
 class _KeyState:
     body: bytes
-    signatures: list[bytes]
+    # (framed user ID or subkey the signature follows, signature packet body)
+    signatures: list[tuple[bytes, bytes]]
 
 
 @dataclass(frozen=True)
@@ -287,6 +306,7 @@ class _Signature:
     key_flags: int | None
     issuers: frozenset[bytes]
     unknown_critical: bool
+    embedded: tuple[bytes, ...]
     signature_offset: int
 
 
@@ -313,7 +333,9 @@ def _subpackets(area: bytes) -> Iterator[tuple[int, bool, bytes]]:
         offset += length
 
 
-def _parse_signature(body: bytes) -> _Signature:
+def _parse_signature(
+    body: bytes, understood_critical: frozenset[int] = _UNDERSTOOD_CRITICAL
+) -> _Signature:
     if len(body) < 6 or body[0] != 4:
         raise VerificationError("unsupported OpenPGP signature version")
     hashed_end = 6 + int.from_bytes(body[4:6])
@@ -324,15 +346,20 @@ def _parse_signature(body: bytes) -> _Signature:
         raise VerificationError("truncated OpenPGP signature")
     created = expires_after = key_flags = None
     issuers: set[bytes] = set()
+    embedded: list[bytes] = []
     unknown_critical = False
     for area, hashed in ((body[6:hashed_end], True), (body[hashed_end + 2 : unhashed_end], False)):
         for kind, critical, value in _subpackets(area):
-            if hashed and critical and kind not in _UNDERSTOOD_CRITICAL:
+            if hashed and critical and kind not in understood_critical:
                 unknown_critical = True
             if kind == _ISSUER and len(value) == 8:
                 issuers.add(value)
             elif kind == _ISSUER_FINGERPRINT and len(value) == 21 and value[0] == 4:
                 issuers.add(value[-8:])
+            elif kind == _EMBEDDED_SIGNATURE:
+                # The primary-key binding of a signing subkey is usually unhashed;
+                # it is only trusted after its own signature verifies.
+                embedded.append(value)
             elif not hashed:
                 continue
             elif kind == _CREATION_TIME and len(value) == 4:
@@ -352,6 +379,7 @@ def _parse_signature(body: bytes) -> _Signature:
         key_flags=key_flags,
         issuers=frozenset(issuers),
         unknown_critical=unknown_critical,
+        embedded=tuple(embedded),
         signature_offset=unhashed_end,
     )
 
@@ -367,6 +395,9 @@ def _key_material(body: bytes) -> tuple[int, int, tuple[int, int] | None, bytes 
         exponent, _offset = read_mpi(body, offset)
         if modulus.bit_length() < _MIN_RSA_BITS:
             return None
+        # An even or tiny public exponent makes signatures forgeable.
+        if exponent < 3 or not exponent & 1:
+            return None
         return created, algorithm, (modulus, exponent), None
     if algorithm == _EDDSA_LEGACY:
         oid_length = body[6] if len(body) > 6 else 0
@@ -380,77 +411,152 @@ def _key_material(body: bytes) -> tuple[int, int, tuple[int, int] | None, bytes 
     return None
 
 
+def _public_key(body: bytes) -> PublicKey | None:
+    material = _key_material(body)
+    if material is None:
+        return None
+    created, algorithm, rsa, ed25519 = material
+    return PublicKey(v4_fingerprint(body), algorithm, created, rsa, ed25519)
+
+
+def _framed(tag: int, body: bytes) -> bytes:
+    """Frame a key or user-ID packet as it is hashed into a key signature."""
+    if tag in {PUBLIC_KEY_TAG, PUBLIC_SUBKEY_TAG}:
+        return b"\x99" + len(body).to_bytes(2, "big") + body
+    marker = 0xB4 if tag == USER_ID_TAG else 0xD1
+    return bytes([marker]) + len(body).to_bytes(4, "big") + body
+
+
+def _digest(signature: _Signature, signed: bytes) -> bytes | None:
+    """Return the v4 digest of ``signed`` and the signature's hashed header."""
+    algorithm = HASH_ALGORITHMS.get(signature.hash_algorithm)
+    if algorithm is None:
+        return None
+    header = signature.version_body[: signature.hashed_end]
+    return algorithm[0](signed + header + b"\x04\xff" + len(header).to_bytes(4, "big")).digest()
+
+
+def _verified_key_signature(
+    body: bytes, signed: bytes, signer: PublicKey, types: frozenset[int], *, not_before: int
+) -> _Signature | None:
+    """Return a key signature of one of ``types`` only when ``signer`` made it over ``signed``.
+
+    Malformed, unsupported, unverifiable, and unknown-critical signatures, and
+    signatures dated before the key they cover, are ignored, as GnuPG does.
+    """
+    try:
+        signature = _parse_signature(body, _UNDERSTOOD_KEY_CRITICAL)
+    except VerificationError:
+        return None
+    if (
+        signature.signature_type not in types
+        or signature.unknown_critical
+        or signature.created is None
+        or signature.created < not_before
+    ):
+        return None
+    digest = _digest(signature, signed)
+    if digest is None:
+        return None
+    try:
+        matches = _signature_matches(signer, signature, digest)
+    except VerificationError:
+        return None
+    return signature if matches else None
+
+
 def _newest(signatures: Sequence[_Signature]) -> _Signature | None:
     return max(signatures, key=lambda signature: signature.created or 0, default=None)
 
 
-def _signing_key(state: _KeyState, binding: _Signature | None) -> PublicKey | None:
-    material = _key_material(state.body)
-    if material is None or binding is None:
-        return None
-    created, algorithm, rsa, ed25519 = material
+def _can_sign(binding: _Signature) -> bool:
     # A missing key-flags subpacket predates key flags and permits signing.
-    if binding.key_flags is not None and not binding.key_flags & _SIGN_DATA_FLAG:
-        return None
-    return PublicKey(v4_fingerprint(state.body), algorithm, created, rsa, ed25519)
+    return binding.key_flags is None or bool(binding.key_flags & _SIGN_DATA_FLAG)
 
 
 def _transferable_key_signing_keys(block: bytes) -> list[PublicKey]:
+    """Return the signing keys of one transferable public key.
+
+    Every self-signature is verified before it counts: user-ID certifications
+    and direct-key signatures make the primary key valid, subkey bindings bind
+    subkeys, and only verified revocations revoke.  A signing subkey also needs
+    a valid primary-key binding (back-signature) made by the subkey itself.
+    """
     primary: _KeyState | None = None
     subkeys: list[_KeyState] = []
     current: _KeyState | None = None
+    context = b""
     for tag, body in packets(block):
         if tag == PUBLIC_KEY_TAG:
             if primary is not None:
                 raise VerificationError("keyring block holds more than one primary key")
-            # User-ID packets do not change ``current``, so certifications
-            # that follow them stay with the primary key.
             primary = current = _KeyState(body, [])
+            context = b""
+        elif tag in {USER_ID_TAG, USER_ATTRIBUTE_TAG}:
+            if primary is None:
+                raise VerificationError("keyring user ID precedes its primary key")
+            current, context = primary, _framed(tag, body)
         elif tag == PUBLIC_SUBKEY_TAG:
             if primary is None:
                 raise VerificationError("keyring subkey precedes its primary key")
-            current = _KeyState(body, [])
+            current, context = _KeyState(body, []), _framed(tag, body)
             subkeys.append(current)
         elif tag == SIGNATURE_TAG and current is not None:
-            current.signatures.append(body)
+            current.signatures.append((context, body))
     if primary is None:
         raise VerificationError("keyring block has no primary key")
 
-    primary_id = v4_fingerprint(primary.body)[-8:]
-
-    def self_signatures(state: _KeyState) -> list[_Signature]:
-        parsed = []
-        for body in state.signatures:
-            try:
-                signature = _parse_signature(body)
-            except VerificationError:
-                continue
-            if primary_id in signature.issuers:
-                parsed.append(signature)
-        return parsed
-
-    primary_signatures = self_signatures(primary)
-    if any(sig.signature_type == _KEY_REVOCATION for sig in primary_signatures):
+    primary_key = _public_key(primary.body)
+    if primary_key is None:
         return []
-    keys = []
-    primary_binding = _newest(
-        [
-            sig
-            for sig in primary_signatures
-            if sig.signature_type in _CERTIFICATIONS or sig.signature_type == _DIRECT_KEY
-        ]
-    )
-    key = _signing_key(primary, primary_binding)
-    if key is not None:
-        keys.append(key)
+    framed_primary = _framed(PUBLIC_KEY_TAG, primary.body)
+
+    def verified(state: _KeyState, types: frozenset[int], not_before: int) -> list[_Signature]:
+        found = []
+        for context, body in state.signatures:
+            # Direct-key signatures and key revocations cover the primary key
+            # alone, wherever they appear; the others also cover their context.
+            alone = state is primary and body[1:2] in {
+                bytes([_DIRECT_KEY]),
+                bytes([_KEY_REVOCATION]),
+            }
+            signed = framed_primary if alone else framed_primary + context
+            signature = _verified_key_signature(
+                body, signed, primary_key, types, not_before=not_before
+            )
+            if signature is not None:
+                found.append(signature)
+        return found
+
+    if verified(primary, frozenset({_KEY_REVOCATION}), primary_key.created):
+        return []
+    primary_binding = _newest(verified(primary, _PRIMARY_SELF_SIGNATURES, primary_key.created))
+    if primary_binding is None:
+        return []
+    keys = [primary_key] if _can_sign(primary_binding) else []
     for subkey in subkeys:
-        signatures = self_signatures(subkey)
-        if any(sig.signature_type == _SUBKEY_REVOCATION for sig in signatures):
+        subkey_key = _public_key(subkey.body)
+        if subkey_key is None:
             continue
-        binding = _newest([sig for sig in signatures if sig.signature_type == _SUBKEY_BINDING])
-        key = _signing_key(subkey, binding)
-        if key is not None:
-            keys.append(key)
+        not_before = max(primary_key.created, subkey_key.created)
+        if verified(subkey, frozenset({_SUBKEY_REVOCATION}), not_before):
+            continue
+        binding = _newest(verified(subkey, frozenset({_SUBKEY_BINDING}), not_before))
+        if binding is None or not _can_sign(binding):
+            continue
+        signed_pair = framed_primary + _framed(PUBLIC_SUBKEY_TAG, subkey.body)
+        if not any(
+            _verified_key_signature(
+                embedded,
+                signed_pair,
+                subkey_key,
+                frozenset({_PRIMARY_KEY_BINDING}),
+                not_before=not_before,
+            )
+            for embedded in binding.embedded
+        ):
+            continue
+        keys.append(subkey_key)
     return keys
 
 

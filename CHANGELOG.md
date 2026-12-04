@@ -17,7 +17,7 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Fixed
 
-- `rvs runtime install node` works on Windows, macOS, and Linux systems without GnuPG. It used to stop with "Node.js installation requires gpgv" on a clean Windows or macOS machine. `rvs` now checks the signature of the Node.js release's `SHASUMS256.txt` itself, against the same pinned Node.js release keyring, and accepts the same releases `gpgv` did. When the check fails, the error now says why, for example when a release was signed by a key outside the pinned keyring.
+- `rvs runtime install node` works on Windows, macOS, and Linux systems without GnuPG. It used to stop with "Node.js installation requires gpgv" on a clean Windows or macOS machine. `rvs` now checks the signature of the Node.js release's `SHASUMS256.txt` itself, against the same pinned Node.js release keyring, and accepts the same releases `gpgv` did. Like `gpgv`, it trusts a key or subkey of that keyring only when its self-signatures, subkey bindings, and signing-subkey back-signatures verify. When the check fails, the error now says why, for example when a release was signed by a key outside the pinned keyring.
 
 ## [0.19.0] - 2026-12-03
 

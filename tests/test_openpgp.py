@@ -56,25 +56,6 @@ def _keybox(*blocks: bytes) -> bytes:
     return header + b"".join(blobs)
 
 
-def _keyblock_for(key_id: str) -> bytes:
-    for block in openpgp._keybox_blocks(KEYBOX):
-        if key_id in _key_ids(openpgp._transferable_key_signing_keys(block)):
-            return block
-    raise AssertionError(key_id)
-
-
-def _self_signature(signature_type: int, issuer: bytes, *extra: bytes) -> bytes:
-    hashed = _subpacket(2, (NOW - 10).to_bytes(4, "big")) + _subpacket(33, b"\x04" + issuer)
-    hashed += b"".join(extra)
-    body = bytes([4, signature_type, 22, 8]) + len(hashed).to_bytes(2, "big") + hashed
-    return _packet(openpgp.SIGNATURE_TAG, body + b"\x00\x00\x00\x00" + b"\x00\x01\x01" * 2)
-
-
-def _primary_fingerprint(block: bytes) -> bytes:
-    body = next(body for tag, body in openpgp.packets(block) if tag == openpgp.PUBLIC_KEY_TAG)
-    return openpgp.v4_fingerprint(body)
-
-
 def _resigned(signature: bytes, hashed: bytes) -> bytes:
     """Replace the hashed area of a real signature; its cryptography then no longer matches."""
     ((_tag, body),) = openpgp.packets(signature)
@@ -145,12 +126,25 @@ def test_fixture_is_the_keyring_rvs_pins() -> None:
     assert hashlib.sha256(KEYBOX).hexdigest() == node_rt._RELEASE_KEYRING_SHA256
 
 
-def test_keyring_yields_signing_keys_but_not_encryption_subkeys() -> None:
-    ids = _key_ids(KEYS)
-
-    assert {"20B1A390B168D356", "4DAA80D1E737BC9F", "27F5E38D5B0A215F", "04CD3F2FDE079578"} <= ids
+def test_keyring_yields_exactly_the_bound_signing_keys() -> None:
+    # Every key and signing subkey of the pinned keyring has valid self-signatures
+    # and back-signatures.  A keyring pin change that alters this set needs review.
+    assert _key_ids(KEYS) == {
+        "04CD3F2FDE079578",
+        "1F10027AF002F8B0",
+        "20B1A390B168D356",
+        "27F5E38D5B0A215F",
+        "3C7824F39A895758",
+        "4DAA80D1E737BC9F",
+        "770F7A9A5AE15600",
+        "8BEAB4DFCF555EF4",
+        "97B01419BD92F80A",
+        "C43CEC45C17AB93C",
+        "C77ABFA00DDBF2B7",
+        "E4A7D232B936D2FD",
+    }
     # Encryption-only subkeys: cv25519 and RSA.
-    assert not {"039F94E89826F891", "C0AB7FA4DC8F4063", "900A296076CFC675"} & ids
+    assert not {"039F94E89826F891", "C0AB7FA4DC8F4063", "900A296076CFC675"} & _key_ids(KEYS)
 
 
 @pytest.mark.parametrize(
@@ -213,46 +207,322 @@ def test_key_with_a_forged_digest_prefix_still_fails_the_signature_check() -> No
 
 
 # ── Key state from the keyring ────────────────────────────────────────────────
+#
+# These tests build small keyrings from Ed25519 keys whose secrets they know, so
+# each self-signature is either real or forged on purpose.
+
+KEY_CREATED = NOW - 1000
+USER_ID = b"Release Signer <release@example.invalid>"
 
 
-def test_revoked_subkey_cannot_sign() -> None:
-    block = _keyblock_for("4DAA80D1E737BC9F")
-    issuer = _primary_fingerprint(block)
-    revoked = block + _self_signature(0x28, issuer)
-    keys = keybox_signing_keys(_keybox(revoked))
-    manifest, signature = _manifest("24.12.0")
+def _ed25519_secret(seed: bytes) -> int:
+    digest = hashlib.sha512(seed).digest()
+    return (int.from_bytes(digest[:32], "little") & ((1 << 254) - 8)) | (1 << 254)
 
-    assert "4DAA80D1E737BC9F" not in _key_ids(keys)
-    assert _key_ids(keys)  # The primary key still signs.
+
+def _encode_point(point: tuple[int, int, int, int]) -> bytes:
+    inverse = pow(point[2], openpgp._P - 2, openpgp._P)
+    x, y = point[0] * inverse % openpgp._P, point[1] * inverse % openpgp._P
+    return (y | (x & 1) << 255).to_bytes(32, "little")
+
+
+def _ed25519_public(seed: bytes) -> bytes:
+    return _encode_point(openpgp._point_multiply(_ed25519_secret(seed), openpgp._BASE))
+
+
+def _ed25519_sign(seed: bytes, message: bytes) -> bytes:
+    """RFC 8032 signing, for test keys only."""
+    secret = _ed25519_secret(seed)
+    prefix = hashlib.sha512(seed).digest()[32:]
+    public = _ed25519_public(seed)
+    nonce = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % openpgp._L
+    r = _encode_point(openpgp._point_multiply(nonce, openpgp._BASE))
+    challenge = int.from_bytes(hashlib.sha512(r + public + message).digest(), "little")
+    s = (nonce + challenge % openpgp._L * secret) % openpgp._L
+    return r + s.to_bytes(32, "little")
+
+
+def _mpi(value: bytes) -> bytes:
+    number = int.from_bytes(value)
+    bits = number.bit_length()
+    return bits.to_bytes(2, "big") + number.to_bytes((bits + 7) // 8, "big")
+
+
+class _Key:
+    def __init__(self, seed: int, created: int = KEY_CREATED) -> None:
+        self.seed = bytes([seed]) * 32
+        self.body = (
+            b"\x04"
+            + created.to_bytes(4, "big")
+            + b"\x16\x09"
+            + openpgp._ED25519_OID
+            + _mpi(b"\x40" + _ed25519_public(self.seed))
+        )
+        self.fingerprint = openpgp.v4_fingerprint(self.body)
+        self.key_id = self.fingerprint[-8:].hex().upper()
+
+    def framed(self) -> bytes:
+        return b"\x99" + len(self.body).to_bytes(2, "big") + self.body
+
+
+PRIMARY = _Key(1)
+SUBKEY = _Key(2)
+OTHER = _Key(3)
+
+
+def _sign(
+    signer: _Key,
+    signature_type: int,
+    signed: bytes,
+    *hashed_extra: bytes,
+    issuer: _Key | None = None,
+    unhashed: bytes = b"",
+    created: int = NOW - 10,
+    hash_algorithm: int = 8,
+) -> bytes:
+    """Return a v4 signature packet body; ``issuer`` names a key other than the signer."""
+    claimed = issuer or signer
+    hashed = _subpacket(2, created.to_bytes(4, "big"))
+    hashed += _subpacket(33, b"\x04" + claimed.fingerprint) + b"".join(hashed_extra)
+    header = bytes([4, signature_type, 22, hash_algorithm]) + len(hashed).to_bytes(2, "big")
+    header += hashed
+    hasher = {2: hashlib.sha1, 8: hashlib.sha256}[hash_algorithm]
+    digest = hasher(signed + header + b"\x04\xff" + len(header).to_bytes(4, "big")).digest()
+    signature = _ed25519_sign(signer.seed, digest)
+    return (
+        header
+        + len(unhashed).to_bytes(2, "big")
+        + unhashed
+        + digest[:2]
+        + _mpi(signature[:32])
+        + _mpi(signature[32:])
+    )
+
+
+def _user_id(user_id: bytes = USER_ID) -> bytes:
+    return b"\xb4" + len(user_id).to_bytes(4, "big") + user_id
+
+
+def _certification(
+    *extra: bytes,
+    signer: _Key = PRIMARY,
+    user_id: bytes = USER_ID,
+    created: int = NOW - 10,
+    hash_algorithm: int = 8,
+) -> bytes:
+    signed = PRIMARY.framed() + _user_id(user_id)
+    flags = _subpacket(27, b"\x03")
+    body = _sign(
+        signer,
+        0x13,
+        signed,
+        flags,
+        *extra,
+        issuer=PRIMARY,
+        created=created,
+        hash_algorithm=hash_algorithm,
+    )
+    return _packet(openpgp.SIGNATURE_TAG, body)
+
+
+def _binding(
+    flags: int = 0x02,
+    *,
+    signer: _Key = PRIMARY,
+    back_signer: _Key | None = SUBKEY,
+    back_type: int = 0x19,
+    created: int = NOW - 10,
+) -> bytes:
+    signed = PRIMARY.framed() + SUBKEY.framed()
+    unhashed = b""
+    if back_signer is not None:
+        back = _sign(back_signer, back_type, signed, issuer=SUBKEY, created=created)
+        unhashed = bytes([255]) + (len(back) + 1).to_bytes(4, "big") + b"\x20" + back
+    body = _sign(
+        signer,
+        0x18,
+        signed,
+        _subpacket(27, bytes([flags])),
+        issuer=PRIMARY,
+        unhashed=unhashed,
+        created=created,
+    )
+    return _packet(openpgp.SIGNATURE_TAG, body)
+
+
+def _revocation(signature_type: int, *, signer: _Key = PRIMARY) -> bytes:
+    signed = PRIMARY.framed() + (SUBKEY.framed() if signature_type == 0x28 else b"")
+    return _packet(openpgp.SIGNATURE_TAG, _sign(signer, signature_type, signed, issuer=PRIMARY))
+
+
+def _primary_packets(certification: bytes | None = None) -> bytes:
+    return (
+        _packet(openpgp.PUBLIC_KEY_TAG, PRIMARY.body)
+        + _packet(openpgp.USER_ID_TAG, USER_ID)
+        + (_certification() if certification is None else certification)
+    )
+
+
+def _subkey_packets(*signatures: bytes) -> bytes:
+    return _packet(openpgp.PUBLIC_SUBKEY_TAG, SUBKEY.body) + b"".join(signatures or (_binding(),))
+
+
+def _signers(block: bytes) -> set[str]:
+    return _key_ids(keybox_signing_keys(_keybox(block)))
+
+
+def _data_signature(signer: _Key, subject: bytes) -> bytes:
+    return _packet(openpgp.SIGNATURE_TAG, _sign(signer, 0x00, subject))
+
+
+def test_the_test_signer_matches_rfc8032() -> None:
+    seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    public, _message, signature = RFC8032[0]
+
+    assert _ed25519_public(seed).hex() == public
+    assert _ed25519_sign(seed, b"").hex() == signature
+
+
+def test_bound_primary_key_and_subkey_sign() -> None:
+    keys = keybox_signing_keys(_keybox(_primary_packets() + _subkey_packets()))
+
+    assert _key_ids(keys) == {PRIMARY.key_id, SUBKEY.key_id}
+    for signer in (PRIMARY, SUBKEY):
+        key = verify_detached_with_keys(b"data", _data_signature(signer, b"data"), keys, now=NOW)
+        assert key.key_id.hex().upper() == signer.key_id
+
+
+def test_direct_key_signature_validates_the_primary_key() -> None:
+    direct = _sign(PRIMARY, 0x1F, PRIMARY.framed(), _subpacket(27, b"\x03"))
+    block = _packet(openpgp.PUBLIC_KEY_TAG, PRIMARY.body) + _packet(openpgp.SIGNATURE_TAG, direct)
+
+    assert _signers(block) == {PRIMARY.key_id}
+
+
+@pytest.mark.parametrize(
+    "certification",
+    [
+        pytest.param(_certification(signer=OTHER), id="forged"),
+        pytest.param(_certification(user_id=b"Someone Else"), id="other-user-id"),
+        pytest.param(_certification(hash_algorithm=2), id="sha1"),
+        pytest.param(
+            _certification(_subpacket(20, bytes(8), critical=True)), id="unknown-critical"
+        ),
+        pytest.param(_certification(created=KEY_CREATED - 1), id="older-than-key"),
+    ],
+)
+def test_key_without_a_valid_self_signature_is_not_trusted(certification: bytes) -> None:
+    # Not even its correctly bound subkey: the whole key is invalid.
+    assert _signers(_primary_packets(certification) + _subkey_packets()) == set()
+
+
+def test_understood_critical_key_flags_are_accepted() -> None:
+    critical = _subpacket(27, b"\x03", critical=True)
+    body = _sign(PRIMARY, 0x13, PRIMARY.framed() + _user_id(), critical)
+
+    assert _signers(_primary_packets(_packet(openpgp.SIGNATURE_TAG, body))) == {PRIMARY.key_id}
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        pytest.param(_binding(signer=OTHER), id="forged-binding"),
+        pytest.param(_binding(back_signer=None), id="no-back-signature"),
+        pytest.param(_binding(back_signer=OTHER), id="forged-back-signature"),
+        pytest.param(_binding(back_type=0x18), id="wrong-back-signature-type"),
+        pytest.param(_binding(created=KEY_CREATED - 1), id="older-than-subkey"),
+        pytest.param(_binding(0x0C), id="encryption-only"),
+    ],
+)
+def test_subkey_signs_only_with_a_valid_binding_and_back_signature(binding: bytes) -> None:
+    block = _primary_packets() + _subkey_packets(binding)
+    keys = keybox_signing_keys(_keybox(block))
+
+    assert _key_ids(keys) == {PRIMARY.key_id}
     with pytest.raises(VerificationError, match="outside the pinned keyring"):
-        verify_detached_with_keys(manifest, signature, keys, now=NOW)
+        verify_detached_with_keys(b"data", _data_signature(SUBKEY, b"data"), keys, now=NOW)
 
 
-def test_revoked_primary_key_revokes_its_subkeys() -> None:
-    block = _keyblock_for("4DAA80D1E737BC9F")
-    issuer = _primary_fingerprint(block)
-    (primary, *rest) = openpgp.packets(block)
-    revoked = _packet(*primary) + _self_signature(0x20, issuer)
-    revoked += b"".join(_packet(tag, body) for tag, body in rest)
+def test_encryption_subkey_needs_no_back_signature() -> None:
+    block = _primary_packets() + _subkey_packets(_binding(0x0C, back_signer=None))
 
-    assert keybox_signing_keys(_keybox(revoked)) == []
+    assert _signers(block) == {PRIMARY.key_id}
 
 
-def test_revocation_by_another_key_is_ignored() -> None:
-    block = _keyblock_for("4DAA80D1E737BC9F")
-    revoked = block + _self_signature(0x28, bytes(20))
+@pytest.mark.parametrize(("signer", "trusted"), [(PRIMARY, False), (OTHER, True)])
+def test_only_a_verified_subkey_revocation_revokes(signer: _Key, *, trusted: bool) -> None:
+    block = _primary_packets() + _subkey_packets(_binding(), _revocation(0x28, signer=signer))
 
-    assert "4DAA80D1E737BC9F" in _key_ids(keybox_signing_keys(_keybox(revoked)))
+    assert (SUBKEY.key_id in _signers(block)) is trusted
+    assert PRIMARY.key_id in _signers(block)
 
 
-def test_newest_binding_without_the_sign_flag_disables_the_subkey() -> None:
-    block = _keyblock_for("4DAA80D1E737BC9F")
-    issuer = _primary_fingerprint(block)
-    encrypt_only = _subpacket(27, b"\x0c")
-    rebound = block + _self_signature(0x18, issuer, encrypt_only)
-    # The appended binding's creation time is later than the original one.
+@pytest.mark.parametrize("after_user_id", [False, True])
+@pytest.mark.parametrize(("signer", "trusted"), [(PRIMARY, False), (OTHER, True)])
+def test_only_a_verified_key_revocation_revokes_the_key_and_subkeys(
+    signer: _Key, *, trusted: bool, after_user_id: bool
+) -> None:
+    revocation = _revocation(0x20, signer=signer)
+    primary = _packet(openpgp.PUBLIC_KEY_TAG, PRIMARY.body)
+    user_id = _packet(openpgp.USER_ID_TAG, USER_ID) + _certification()
+    head = primary + user_id + revocation if after_user_id else primary + revocation + user_id
 
-    assert "4DAA80D1E737BC9F" not in _key_ids(keybox_signing_keys(_keybox(rebound)))
+    expected = {PRIMARY.key_id, SUBKEY.key_id} if trusted else set()
+    assert _signers(head + _subkey_packets()) == expected
+
+
+@pytest.mark.parametrize(("signer", "trusted"), [(PRIMARY, False), (OTHER, True)])
+def test_newest_verified_binding_decides_whether_a_subkey_signs(
+    signer: _Key, *, trusted: bool
+) -> None:
+    newer = _binding(0x0C, signer=signer, back_signer=None, created=NOW - 5)
+    block = _primary_packets() + _subkey_packets(_binding(), newer)
+
+    assert (SUBKEY.key_id in _signers(block)) is trusted
+
+
+def test_malformed_self_signatures_are_ignored() -> None:
+    certification = _certification()
+    ((_tag, body),) = openpgp.packets(certification)
+    truncated = _packet(openpgp.SIGNATURE_TAG, body[:8])
+    bad_mpi = _packet(openpgp.SIGNATURE_TAG, body[:-1])
+
+    assert _signers(_primary_packets(truncated + bad_mpi + certification)) == {PRIMARY.key_id}
+    assert _signers(_primary_packets(truncated + bad_mpi)) == set()
+
+
+def test_key_with_an_unsupported_primary_algorithm_is_skipped() -> None:
+    dsa = b"\x04" + KEY_CREATED.to_bytes(4, "big") + b"\x11" + _mpi(b"\x01")
+
+    assert _signers(_packet(openpgp.PUBLIC_KEY_TAG, dsa) + _subkey_packets()) == set()
+
+
+@pytest.mark.parametrize(
+    ("block", "message"),
+    [
+        (_packet(openpgp.USER_ID_TAG, USER_ID), "user ID precedes its primary key"),
+        (_packet(openpgp.PUBLIC_SUBKEY_TAG, SUBKEY.body), "subkey precedes its primary key"),
+        (_packet(openpgp.SIGNATURE_TAG, b""), "has no primary key"),
+        (_primary_packets() + _primary_packets(), "more than one primary key"),
+    ],
+    ids=["user-id-first", "subkey-first", "no-primary", "two-primaries"],
+)
+def test_malformed_keyblock_fails_closed(block: bytes, message: str) -> None:
+    with pytest.raises(VerificationError, match=message):
+        keybox_signing_keys(_keybox(block))
+
+
+@pytest.mark.parametrize(
+    ("exponent", "supported"), [(1, False), (2, False), (65536, False), (3, True), (65537, True)]
+)
+def test_rsa_keys_need_an_odd_public_exponent_of_at_least_three(
+    exponent: int, *, supported: bool
+) -> None:
+    modulus = (1 << 2047) | 1
+    body = b"\x04" + KEY_CREATED.to_bytes(4, "big") + b"\x01"
+    body += _mpi(modulus.to_bytes(256, "big")) + _mpi(exponent.to_bytes(4, "big"))
+
+    assert (openpgp._key_material(body) is not None) is supported
 
 
 # ── Signature policy ──────────────────────────────────────────────────────────
