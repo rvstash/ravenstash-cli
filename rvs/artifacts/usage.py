@@ -96,7 +96,9 @@ def _storage_rows(storage: dict[str, Any]) -> dict[str, str | None]:
 
     The total is private content plus remote cache, whatever the plan counts. The
     limit sits on the total when the remote cache counts toward it, and on the
-    private line when it does not.
+    private line when it does not. There the line shows what the limit measures
+    (``used_bytes``), as the web app does: it can include remote caches the plan
+    still counts, so it agrees with ``limit_reached``.
     """
     private = _count(storage.get("private_bytes"))
     cached = _count(storage.get("remote_cache_bytes"))
@@ -107,8 +109,9 @@ def _storage_rows(storage: dict[str, Any]) -> dict[str, str | None]:
         "Storage": _against_limit(total, None if limit_on_private else storage)
     }
     if private is not None:
-        rows["Private packages and images"] = _against_limit(
-            private, storage if limit_on_private else None
+        limited = limit_on_private and _count(storage.get("limit_bytes")) is not None
+        rows["Private packages and images"] = (
+            _against_limit(used, storage) if limited else output.decimal_bytes(private)
         )
     if cached is not None:
         note = "" if remote_cache_counted(storage) else " (not counted)"

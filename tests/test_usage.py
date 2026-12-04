@@ -620,6 +620,59 @@ def test_usage_total_falls_back_to_the_counted_figure_without_a_full_split(
     assert "Remote cache" not in text
 
 
+def test_usage_private_line_shows_what_the_limit_measures(fake_api: _FakeApi) -> None:
+    # A remote cache the plan still counts is part of used_bytes but not of
+    # private_bytes; the limit line must agree with limit_reached.
+    fake_api.payload = _split_usage(counted=False, storage_reached=True)
+    fake_api.payload["storage"]["private_bytes"] = 600_000_000
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    text = _flat(result.stdout)
+    assert "Storage 2.7 GB Private" in text
+    assert "Private packages and images 1.0 GB of 1.0 GB (limit reached)" in text
+
+
+def test_usage_split_without_a_limit_shows_values_only(fake_api: _FakeApi) -> None:
+    fake_api.payload = _split_usage(counted=True)
+    fake_api.payload["storage"].update({"used_bytes": 2_412_000_000, "limit_bytes": None})
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    text = _flat(result.stdout)
+    assert "Storage 2.4 GB Private" in text
+    assert "Private packages and images 312 MB Remote" in text
+    assert " of " not in text.split("Storage", 1)[1]
+    assert "count toward storage" not in text
+
+
+def test_usage_with_nothing_stored(fake_api: _FakeApi) -> None:
+    fake_api.payload = _split_usage(counted=False)
+    fake_api.payload["storage"].update(
+        {"used_bytes": 0, "private_bytes": 0, "remote_cache_bytes": 0}
+    )
+
+    result = runner.invoke(app, ["art", "usage"])
+
+    text = _flat(result.stdout)
+    assert "Storage 0 B Private" in text
+    assert "Private packages and images 0 B of 1.0 GB" in text
+    assert "Remote cache 0 B (not counted)" in text
+
+
+def test_usage_json_returns_the_split_unchanged(fake_api: _FakeApi) -> None:
+    fake_api.payload = _split_usage(counted=False)
+
+    result = runner.invoke(app, ["--json", "art", "usage"])
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    assert document == {
+        "title": "Usage",
+        "values": {"account": "user:alice", **_split_usage(counted=False)},
+    }
+
+
 def test_usage_from_older_servers_has_no_breakdown(fake_api: _FakeApi) -> None:
     result = runner.invoke(app, ["art", "usage"])
 
