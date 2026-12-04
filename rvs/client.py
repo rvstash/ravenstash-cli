@@ -187,10 +187,9 @@ class ApiError(Exception):
 
             limit = detail.get("limit_bytes")
             size = f"{decimal_bytes(limit)} " if isinstance(limit, int) and limit >= 0 else ""
-            message = (
-                f"This account has reached its {size}storage limit. "
-                "Packages in remote caches count toward it."
-            )
+            # Whether remote caches count depends on the plan, which the code alone
+            # does not say.
+            message = f"This account has reached its {size}storage limit."
         elif self.code == REPOSITORY_LIMIT_REACHED:
             message = "This account's plan does not include more repositories."
         elif reason == "plan_required":

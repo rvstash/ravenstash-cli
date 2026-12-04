@@ -145,8 +145,7 @@ def test_plan_refusals_show_the_server_message_once_with_the_code() -> None:
         ),
         (
             {"code": "StorageQuotaExceeded", "limit_bytes": 1_000_000_000},
-            "This account has reached its 1.0 GB storage limit. Packages in remote caches "
-            "count toward it. (StorageQuotaExceeded)",
+            "This account has reached its 1.0 GB storage limit. (StorageQuotaExceeded)",
         ),
         (
             {"code": "RepositoryLimitReached"},
