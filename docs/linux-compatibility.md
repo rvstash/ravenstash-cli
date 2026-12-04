@@ -37,7 +37,7 @@ Platform certification runs `rvs auth storage doctor` against the real credentia
 
 ## Managed runtimes and native clients
 
-Python runtime installation selects python-build-standalone assets for Linux glibc, Linux musl, macOS, and Windows on both architectures. Java selects the corresponding Temurin build. Node.js supports the official Linux glibc, macOS, and Windows archives. On every musl system, including Alpine on amd64 and arm64, install Node.js through the system package manager or another version manager; `rvs` resolves it from `PATH`.
+Python runtime installation selects python-build-standalone assets for Linux glibc, Linux musl, macOS, and Windows on both architectures. Java selects the corresponding Temurin build. Node.js supports the official Linux glibc, macOS, and Windows archives. `rvs` checks the release's signed `SHASUMS256.txt` against a pinned copy of the Node.js release keyring itself, so no GnuPG installation is needed. On every musl system, including Alpine on amd64 and arm64, install Node.js through the system package manager or another version manager; `rvs` resolves it from `PATH`.
 
 Native pip, uv, twine, `python -m build`, npm, pnpm, Maven, Docker, Helm, and ORAS wrappers inherit terminal I/O and use temporary credentials. Windows uses native executable suffixes and command shims. If Windows policy prevents directory symlinks, the Docker context and plugin metadata are copied into the temporary overlay instead.
 

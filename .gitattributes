@@ -4,3 +4,5 @@
 *.asc text eol=lf
 # Bash sources this file and workflows append it to the job environment.
 packaging/identity.env text eol=lf
+# Signed release material: verified byte for byte, so never convert line endings.
+tests/fixtures/nodejs/** -text

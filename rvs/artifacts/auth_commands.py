@@ -138,4 +138,4 @@ def mint(
         else:
             click.echo(secret)
     except (ApiError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)

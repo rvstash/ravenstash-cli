@@ -239,7 +239,7 @@ jobs:
           pattern: ${{ env.RAVENSTASH_CLI_PACKAGE }}-target-*-${{ inputs.source_sha }}
           path: build/targets
       - name: Install pinned Sigstore signer
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v3.0.6
       - name: Assemble a collision-free release inventory
@@ -388,7 +388,7 @@ jobs:
       - name: Load release identity
         run: grep -E '^[A-Z_]+=' packaging/identity.env >> "$GITHUB_ENV"
       - name: Install pinned Sigstore verifier
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v3.0.6
       - name: Install signing tools
@@ -811,7 +811,7 @@ jobs:
       - name: Load release identity
         run: grep -E '^[A-Z_]+=' packaging/identity.env >> "$GITHUB_ENV"
       - name: Install pinned Sigstore verifier
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v3.0.6
       - name: Install signing tools and materialize trusted keyring
@@ -1059,7 +1059,7 @@ jobs:
           node-version: "24"
 
       - name: Install pinned Sigstore verifier
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v3.0.6
 

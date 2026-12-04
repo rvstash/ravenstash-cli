@@ -50,5 +50,7 @@ packaging/.installer-worker-check/
 # Pinned public keys are source, not build output.
 !packaging/repository/keys/*.asc
 !rvs/resources/*.asc
+# Public Node.js release signatures that the verifier tests check.
+!tests/fixtures/nodejs/*.sig
 *.buildinfo
 *.changes

@@ -321,12 +321,6 @@ def test_node_install_rejects_unpublished_musl_archive(monkeypatch) -> None:
         node_rt.install("22")
 
 
-def test_node_converts_windows_paths_for_msys_gpgv() -> None:
-    path = node_rt.Path(r"C:\Users\runneradmin\AppData\Local\Temp\SHASUMS256.txt")
-
-    assert node_rt._msys_path(path) == "/c/Users/runneradmin/AppData/Local/Temp/SHASUMS256.txt"
-
-
 def _isolate_home(monkeypatch, tmp_path: Path) -> Path:
     """Give setup-shell an empty home and rvs directory under tmp_path."""
     home = tmp_path / "home"

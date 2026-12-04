@@ -32,6 +32,9 @@ class RegistryRoute:
     # Maven looks up credentials by repository ID. A per-run random ID cannot be
     # claimed in advance by a project POM that points elsewhere.
     maven_server_id: str = field(default_factory=lambda: f"rvs-{secrets.token_hex(12)}")
+    # The profile and the account that own the target, for the plan-limit hint.
+    profile_name: str | None = field(default=None, kw_only=True)
+    account_ref: str | None = field(default=None, kw_only=True)
 
     @property
     def pypi_index_url(self) -> str:

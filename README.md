@@ -46,7 +46,7 @@ rvs npm ci
 rvs mvn verify
 ```
 
-`platform/packages` means the `packages` repository in the `platform` namespace. Run `rvs art repo list` to see the repositories available to the selected account, and `rvs status` or `rvs art status` to see what `rvs` acts on.
+`platform/packages` means the `packages` repository in the `platform` namespace. Run `rvs art repo list` to see the repositories available to the selected account, and `rvs status` or `rvs art status` to see what `rvs` acts on. `rvs art usage` shows the account's artifact reads and storage against its plan limits.
 
 ## One selection per format
 

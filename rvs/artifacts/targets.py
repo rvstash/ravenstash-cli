@@ -347,7 +347,7 @@ def resolve_target_formats(
                 f"or has no {selected_for} format: {exc} Select another target with "
                 f"`rvs art select`, or clear it with `rvs art clear --format {selected_for}`."
             )
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     return profile_name, account, target, formats
 
 
@@ -471,7 +471,7 @@ def effective_target(
     try:
         mirror = default_mirror_target(ApiClient.from_profile(profile_name), account, kind)
     except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
-        output.fatal(f"Could not look up the default {kind} mirror: {exc}")
+        output.fatal_exception(exc, prefix=f"Could not look up the default {kind} mirror: ")
     if mirror is None:
         output.fatal(
             f"No {kind} target is selected and this account has no default {kind} mirror. "
@@ -564,7 +564,7 @@ def registry_context(
             route_path = remote_cache_native_path(credential, selected.remote_cache_ref, kind)
         native_token = validate_public_token(credential["access_token"], native=True)
     except (ApiError, KeyError, TypeError, ValueError) as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     # Minting may refresh the session and its registry discovery; read the profile
     # afterwards so this invocation uses the current endpoints.
     endpoints = (

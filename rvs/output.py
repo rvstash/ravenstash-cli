@@ -7,6 +7,7 @@ replaced before anything reaches the console.
 
 import json
 import re
+from datetime import UTC, datetime
 from typing import NoReturn
 
 from rich.console import Console
@@ -105,6 +106,50 @@ def fatal(msg: str, *, exit_code: int = 1, fields: dict[str, object] | None = No
         raise SystemExit(exit_code)
     err_console.print(_message("Error:", "bold red", msg))
     raise SystemExit(exit_code)
+
+
+def fatal_exception(exc: BaseException, *, prefix: str = "") -> NoReturn:
+    """Exit with *exc*'s message; an API error adds its code and details to JSON output."""
+    error_fields = getattr(exc, "error_fields", None)
+    fields = error_fields() if callable(error_fields) else None
+    fatal(f"{prefix}{exc}", fields=fields if isinstance(fields, dict) else None)
+
+
+_DECIMAL_UNITS = ("B", "kB", "MB", "GB", "TB", "PB")
+
+
+def decimal_bytes(size: int) -> str:
+    """Format a byte count in decimal units as the web app does: "1.0 GB", "541 GB".
+
+    1 GB is 1,000,000,000 bytes. Amounts under 10 of a unit keep one decimal and
+    larger ones are whole. They are rounded down, so usage just under a limit
+    never reads as the limit.
+    """
+    size = max(int(size), 0)
+    exponent = 0
+    while exponent < len(_DECIMAL_UNITS) - 1 and size >= 1000 ** (exponent + 1):
+        exponent += 1
+    if exponent == 0:
+        return f"{size} B"
+    scale = 1000**exponent
+    unit = _DECIMAL_UNITS[exponent]
+    if size >= 10 * scale:
+        return f"{size // scale:,} {unit}"
+    tenths = size * 10 // scale
+    return f"{tenths // 10}.{tenths % 10} {unit}"
+
+
+def utc_time(value: object) -> str | None:
+    """Format an ISO 8601 timestamp as ``YYYY-MM-DD HH:MM UTC``; ``None`` if unreadable."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(UTC)
+    return moment.strftime("%Y-%m-%d %H:%M UTC")
 
 
 def table(

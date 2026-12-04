@@ -29,7 +29,7 @@ def accounts(profile: str | None = None) -> list[dict]:
     try:
         items = collection_all(ApiClient.from_profile(profile), platform_path("accounts"))
     except ApiError as exc:
-        output.fatal(str(exc))
+        output.fatal_exception(exc)
     except ValueError:
         output.fatal("Ravenstash returned an invalid account list.")
     return [item for item in items if isinstance(item, dict)]

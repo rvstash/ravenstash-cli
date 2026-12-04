@@ -6,6 +6,19 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Added
+
+- `rvs art usage` shows the account's artifact reads this period against its monthly allowance, when reads reset, and its total storage, in decimal units. When Ravenstash reports it, the total is split into private packages and images and remote cache. The storage limit is shown on the total when the plan counts the remote cache, and on the private packages and images line when it does not, with the remote cache marked as not counted. When a limit is reached it adds the billing link. `rvs --json art usage` returns the summary.
+- When `rvs pip`, `uv`, `twine`, `python`, `npm`, `pnpm`, or `mvn` fails, `rvs` checks once, waiting at most 2.5 seconds, whether the target account has used its read allowance (or, for publishing, filled its storage) and then prints one line on standard error with the reset date and billing link. The tool's exit status never changes.
+
+### Changed
+
+- A refusal by the account's plan prints Ravenstash's explanation followed by its code, such as `(ArtifactReadLimitExceeded)`, instead of `HTTP 403 Code: message`. An error whose message only repeats its code no longer prints the code twice. With root `--json`, API errors also carry `http_status`, `code`, and `details`.
+
+### Fixed
+
+- `rvs runtime install node` works on Windows, macOS, and Linux systems without GnuPG. It used to stop with "Node.js installation requires gpgv" on a clean Windows or macOS machine. `rvs` now checks the signature of the Node.js release's `SHASUMS256.txt` itself, against the same pinned Node.js release keyring, and accepts the same releases `gpgv` did. When the check fails, the error now says why, for example when a release was signed by a key outside the pinned keyring.
+
 ## [0.19.0] - 2026-12-03
 
 ### Added
