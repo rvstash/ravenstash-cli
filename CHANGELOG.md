@@ -13,6 +13,7 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Changed
 
+- Updated the bundled httpx2 to 2.18.0, cryptography to 51.0.1, and idna to 3.21. On Linux, HTTPS connections that use the system certificate store now apply the same strict X.509 checks as Python's default TLS context, which `SSL_CERT_FILE` and `SSL_CERT_DIR` already used. A proxy or private certificate authority that issues certificates without the extensions those checks require will be refused. Following a redirect to a different origin no longer forwards a `Proxy-Authorization` header.
 - A refusal by the account's plan prints Ravenstash's explanation followed by its code, such as `(ArtifactReadLimitExceeded)`, instead of `HTTP 403 Code: message`. An error whose message only repeats its code no longer prints the code twice. With root `--json`, API errors also carry `http_status`, `code`, and `details`.
 
 ### Fixed

@@ -15,12 +15,12 @@ requires-python = ">=3.14"
 dependencies = [
     "typer==0.28.0",
     "click==8.5.1",
-    "httpx2==2.17.0",
+    "httpx2==2.18.0",
     "rich==15.0.0",
     "tomli-w==1.2.0",
     "keyring==25.7.0",
-    "cryptography==51.0.0; sys_platform != 'win32'",
-    "idna==3.20",
+    "cryptography==51.0.1; sys_platform != 'win32'",
+    "idna==3.21",
     "pyyaml==6.0.4",
     "packaging==26.4",
 ]
