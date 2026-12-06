@@ -6,6 +6,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-06
+
 ### Added
 
 - `rvs art usage` shows the account's artifact reads this period against its monthly allowance, when reads reset, and its total storage, in decimal units. When Ravenstash reports it, the total is split into private packages and images and remote cache. The storage limit is shown on the total when the plan counts the remote cache, and on the private packages and images line when it does not, with the remote cache marked as not counted. When a limit is reached it adds the billing link. `rvs --json art usage` returns the summary.
@@ -19,6 +21,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 ### Fixed
 
 - `rvs runtime install node` works on Windows, macOS, and Linux systems without GnuPG. It used to stop with "Node.js installation requires gpgv" on a clean Windows or macOS machine. `rvs` now checks the signature of the Node.js release's `SHASUMS256.txt` itself, against the same pinned Node.js release keyring, and accepts the same releases `gpgv` did. Like `gpgv`, it trusts a key or subkey of that keyring only when its self-signatures, subkey bindings, and signing-subkey back-signatures verify. When the check fails, the error now says why, for example when a release was signed by a key outside the pinned keyring.
+
+Detailed release notes: [Ravenstash CLI 0.20.0](docs/releases/0.20.0.md).
 
 ## [0.19.0] - 2026-12-03
 
@@ -151,7 +155,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.20.0
 [0.19.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.19.0
 [0.18.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.18.0
 [0.17.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.17.0
