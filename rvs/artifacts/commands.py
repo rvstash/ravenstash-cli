@@ -814,7 +814,10 @@ def remote_select(
     account: str | None = typer.Option(None, "--account", help=_ACCOUNT_HELP),
     profile: str | None = typer.Option(None, "--profile", "-p"),
 ) -> None:
-    """Select a Ravenstash-provided or custom private mirror for its format."""
+    """Select a Ravenstash-provided or custom private mirror for its format.
+
+    Same as `rvs art select mirror:SOURCE` or `rvs art select custom-mirror:NAME`.
+    """
     prefix = "custom-mirror" if custom else "mirror"
     target_select(
         f"{prefix}:{mirror}", kinds=[kind] if kind else None, account=account, profile=profile

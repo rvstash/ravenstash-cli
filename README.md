@@ -74,7 +74,7 @@ rvs pip install requests
 `rvs` prints which mirror it uses on standard error. This automatic default applies only to a personal account signed in with `rvs auth login`, only to installs and other reads, and only to pypi, npm, and maven. Organization accounts, `RVS_TOKEN` automation, and publishing always use an explicit selection or `--rvs-target`. Choose a mirror explicitly, or another Ravenstash-provided source, with:
 
 ```bash
-rvs art mirror select pypiorg
+rvs art select mirror:pypiorg
 ```
 
 If you deleted a mirror, `rvs` does not recreate it; `rvs art mirror create --format pypi --select` adds it again. Select a private repository again at any time:

@@ -69,7 +69,7 @@ A personal account has a private mirror of each Ravenstash-provided source. When
 To make the choice explicit, or to use another Ravenstash-provided source:
 
 ```bash
-rvs art mirror select pypiorg
+rvs art select mirror:pypiorg
 rvs pip install requests
 ```
 

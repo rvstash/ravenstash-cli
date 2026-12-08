@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Changed
+
+- The README, quickstart, and command reference select mirrors with `rvs art select mirror:SOURCE` (or `custom-mirror:NAME`), the same command used for repositories. `rvs art mirror select` still works, and its help now names the equivalent `rvs art select` form.
+
 ## [0.20.0] - 2026-12-06
 
 ### Added

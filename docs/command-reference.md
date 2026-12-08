@@ -91,8 +91,9 @@ The repository's own packages are always checked first and have no stored positi
 | `rvs art mirror create SOURCE` | Adds a Ravenstash-provided mirror, or reports the one the account already has. |
 | `rvs art mirror create --format FORMAT` | Adds the default mirror for a package format. |
 | `rvs art mirror show REMOTE_CACHE_ID` | Shows a private mirror through its owning remote-cache permanent ID. |
-| `rvs art mirror select SOURCE` | Chooses a Ravenstash-provided mirror for its format. |
-| `rvs art mirror select --custom NAME` | Chooses a custom mirror for its format. |
+| `rvs art select mirror:SOURCE` | Chooses a Ravenstash-provided mirror for its format. |
+| `rvs art select custom-mirror:NAME` | Chooses a custom mirror for its format. |
+| `rvs art mirror select SOURCE` | Same as `rvs art select mirror:SOURCE`; add `--custom` for a custom mirror. |
 
 Add `--select` to `mirror create` to choose the mirror for its format at once.
 
