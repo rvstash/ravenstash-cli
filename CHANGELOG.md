@@ -6,6 +6,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-08
+
 ### Added
 
 - `rvs art repo create --select` selects the new repository for the formats it was created with, as `rvs art mirror create --select` does for a mirror.
@@ -21,6 +23,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 ### Fixed
 
 - `rvs art repo create --account` creates the repository in the named account; the option was accepted but the acting account was used.
+
+Detailed release notes: [Ravenstash CLI 0.21.0](docs/releases/0.21.0.md).
 
 ## [0.20.0] - 2026-12-06
 
@@ -171,7 +175,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.21.0
 [0.20.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.20.0
 [0.19.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.19.0
 [0.18.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.18.0
