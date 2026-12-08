@@ -175,8 +175,22 @@ def target_select(
     Without --format the target is selected for every format it has; formats it
     lacks keep their current selection.
     """
-    requested = _requested_formats(kinds)
-    account_ref = _context_account_ref(profile, account)
+    _select_target(
+        target,
+        _requested_formats(kinds),
+        profile=profile,
+        account_ref=_context_account_ref(profile, account),
+    )
+
+
+def _select_target(
+    target: str,
+    requested: list[cfg_mod.Format],
+    *,
+    profile: str | None,
+    account_ref: str | None,
+) -> None:
+    """Save *target* for the *requested* formats, or for every format it has."""
     profile_name, selected_account = ensure_active_account(profile, account_ref)
     _, _, selected, formats = resolve_target_formats(
         target,
@@ -633,6 +647,9 @@ def repo_create(
         "-f",
         help="Formats to enable, comma-separated or with repeated --format flags.",
     ),
+    select: bool = typer.Option(
+        False, "--select", help="Select the repository for its formats after creating it."
+    ),
     profile: str | None = typer.Option(None, "--profile", "-p"),
     account_ref: str | None = typer.Option(
         None, "--account-ref", help="Typed owner account reference.", hidden=True
@@ -646,7 +663,9 @@ def repo_create(
         output.fatal(str(exc))
     client = _client(profile)
     try:
-        selected_account_ref = _account_ref(profile, account_ref)
+        selected_account_ref = _context_account_ref(profile, account) or _account_ref(
+            profile, account_ref
+        )
         namespaces = collection_all(
             client, platform_path("namespaces"), {"account_ref": selected_account_ref}
         )
@@ -678,6 +697,13 @@ def repo_create(
         output.fatal_exception(exc)
 
     output.success(f"Created repository '{repo['name']}' with formats: {', '.join(kinds)}.")
+    if select:
+        _select_target(
+            f"{matches[0]['name']}/{repo['name']}",
+            kinds,
+            profile=profile,
+            account_ref=selected_account_ref,
+        )
 
 
 @repo_app.command("show")
@@ -806,7 +832,7 @@ def upstream_list(
 # ── private mirrors and their remote caches ──────────────────────────────────
 
 
-@remote_app.command("select")
+@remote_app.command("select", hidden=True)
 def remote_select(
     mirror: str = typer.Argument(..., help="Official source slug or custom mirror name."),
     custom: bool = typer.Option(False, "--custom", help="Select a custom mirror."),
@@ -814,11 +840,10 @@ def remote_select(
     account: str | None = typer.Option(None, "--account", help=_ACCOUNT_HELP),
     profile: str | None = typer.Option(None, "--profile", "-p"),
 ) -> None:
-    """Select a Ravenstash-provided or custom private mirror for its format.
-
-    Same as `rvs art select mirror:SOURCE` or `rvs art select custom-mirror:NAME`.
-    """
+    """Deprecated: use `rvs art select mirror:SOURCE` or `custom-mirror:NAME`."""
     prefix = "custom-mirror" if custom else "mirror"
+    replacement = f"rvs art select {prefix}:{mirror}" + (f" --format {kind}" if kind else "")
+    output.warn(f"`rvs art mirror select` is deprecated; use `{replacement}`.")
     target_select(
         f"{prefix}:{mirror}", kinds=[kind] if kind else None, account=account, profile=profile
     )

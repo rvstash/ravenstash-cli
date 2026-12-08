@@ -115,6 +115,14 @@ class FakeApi:
             return Response({"items": items, "next_cursor": None})
         if path == "/v0/artifacts/official-sources":
             return Response({"items": self.sources, "next_cursor": None})
+        if path == "/v0/platform/namespaces":
+            assert self.repo is not None
+            namespace = {
+                **self.repo["namespace"],
+                "account": self.repo["account"],
+                "is_default": True,
+            }
+            return Response({"items": [namespace], "next_cursor": None})
         if path == "/v0/artifacts/repositories/resolve":
             assert self.repo is not None
             kind = params.get("format")
@@ -128,6 +136,9 @@ class FakeApi:
 
     def post(self, path: str, json: dict[str, Any] | None = None) -> Response:
         self.calls.append(("POST", path, json))
+        if path == "/v0/artifacts/repositories":
+            assert self.repo is not None
+            return Response(self.repo)
         if path == "/v0/artifacts/remote-caches":
             if isinstance(self.create, Exception):
                 raise self.create
@@ -226,7 +237,7 @@ def test_select_without_format_selects_every_format_the_repository_has(monkeypat
             repository(PERSONAL, "pypi", "npm", "oci"),
         ),
     )
-    assert runner.invoke(app, ["art", "mirror", "select", "maven-central"]).exit_code == 0
+    assert runner.invoke(app, ["art", "select", "mirror:maven-central"]).exit_code == 0
 
     result = runner.invoke(app, ["art", "select", "engineering/packages"])
 
@@ -292,10 +303,64 @@ def test_mirror_select_replaces_only_its_format(monkeypatch, tmp_path):
     )
     assert runner.invoke(app, ["art", "select", "engineering/packages"]).exit_code == 0
 
-    result = runner.invoke(app, ["art", "mirror", "select", "npmjs"])
+    result = runner.invoke(app, ["art", "select", "mirror:npmjs"])
 
     assert result.exit_code == 0, result.output
     assert selected() == {"pypi": "repo:engineering/packages", "npm": "mirror:npmjs"}
+
+
+def test_deprecated_mirror_select_still_selects_and_names_the_replacement(monkeypatch, tmp_path):
+    isolate(monkeypatch, tmp_path)
+    serve(monkeypatch, FakeApi([PERSONAL], [official(PERSONAL, "npm", "npmjs")]))
+
+    result = runner.invoke(app, ["art", "mirror", "select", "npmjs"])
+    listing = runner.invoke(app, ["art", "mirror", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert selected() == {"npm": "mirror:npmjs"}
+    assert "deprecated; use `rvs art select mirror:npmjs`" in " ".join(result.stderr.split())
+    assert " select " not in listing.output
+
+
+def test_repo_create_select_selects_every_created_format(monkeypatch, tmp_path):
+    isolate(monkeypatch, tmp_path)
+    serve(
+        monkeypatch,
+        FakeApi(
+            [PERSONAL],
+            [official(PERSONAL, "maven", "maven-central")],
+            repository(PERSONAL, "pypi", "npm"),
+        ),
+    )
+    assert runner.invoke(app, ["art", "select", "mirror:maven-central"]).exit_code == 0
+
+    result = runner.invoke(app, ["art", "repo", "create", "packages", "-f", "pypi,npm", "--select"])
+
+    assert result.exit_code == 0, result.output
+    assert "Selected 'repo:engineering/packages' for pypi, npm" in text(result)
+    assert selected() == {
+        "pypi": "repo:engineering/packages",
+        "npm": "repo:engineering/packages",
+        "maven": "mirror:maven-central",
+    }
+
+
+def test_repo_create_uses_the_account_option(monkeypatch, tmp_path):
+    isolate(monkeypatch, tmp_path)
+    fake = serve(
+        monkeypatch, FakeApi([PERSONAL, ORGANIZATION], [], repository(ORGANIZATION, "pypi"))
+    )
+
+    result = runner.invoke(
+        app, ["art", "repo", "create", "packages", "-f", "pypi", "--account", "acme", "--select"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert ("GET", "/v0/platform/namespaces", {"account_ref": "ac_acme", "limit": 100}) in (
+        fake.calls
+    )
+    assert selected("ac_acme") == {"pypi": "repo:engineering/packages"}
+    assert selected() == {}
 
 
 def test_clear_removes_one_format_or_all(monkeypatch, tmp_path):
@@ -489,7 +554,7 @@ def test_explicit_selection_wins_over_the_default_mirror(monkeypatch, tmp_path):
         ),
     )
     calls = capture_pip(monkeypatch)
-    assert runner.invoke(app, ["art", "mirror", "select", "pytorch"]).exit_code == 0
+    assert runner.invoke(app, ["art", "select", "mirror:pytorch"]).exit_code == 0
 
     result = runner.invoke(app, ["pip", "install", "torch"])
 
@@ -522,7 +587,7 @@ def test_endpoint_uses_the_selection_of_the_requested_format(monkeypatch, tmp_pa
         FakeApi([PERSONAL], [official(PERSONAL, "npm", "npmjs")], repository(PERSONAL, "pypi")),
     )
     assert runner.invoke(app, ["art", "select", "engineering/packages"]).exit_code == 0
-    assert runner.invoke(app, ["art", "mirror", "select", "npmjs"]).exit_code == 0
+    assert runner.invoke(app, ["art", "select", "mirror:npmjs"]).exit_code == 0
 
     npm = runner.invoke(app, ["--json", "art", "endpoint", "--format", "npm"])
     ambiguous = runner.invoke(app, ["art", "endpoint"])
@@ -553,7 +618,7 @@ def test_package_commands_need_one_repository_across_formats(monkeypatch, tmp_pa
         FakeApi([PERSONAL], [official(PERSONAL, "npm", "npmjs")], repository(PERSONAL, "pypi")),
     )
     assert runner.invoke(app, ["art", "select", "engineering/packages"]).exit_code == 0
-    assert runner.invoke(app, ["art", "mirror", "select", "npmjs"]).exit_code == 0
+    assert runner.invoke(app, ["art", "select", "mirror:npmjs"]).exit_code == 0
     other = targets._repository_target(
         {**repository(PERSONAL, "maven"), "ref": "ar_zzzzzzzz", "name": "jars"}
     )

@@ -71,6 +71,7 @@ Use `--account user:USERNAME`, `--account org:HANDLE`, or `--target TARGET` on a
 | --- | --- |
 | `rvs art repo list` | Lists repositories and your access to each: Reader, Publisher, Maintainer, or Admin. |
 | `rvs art repo create NAME --format FORMAT` | Creates a repository for one or more package formats. |
+| `rvs art repo create NAME --format FORMAT --select` | Creates the repository and selects it for those formats. |
 | `rvs art repo show TARGET` | Shows repository details. |
 
 Supported formats are `pypi`, `npm`, `maven`, and `oci`. Container images and Helm charts are content types within OCI. Use commas or repeat `--format` to enable more than one format.
@@ -93,9 +94,8 @@ The repository's own packages are always checked first and have no stored positi
 | `rvs art mirror show REMOTE_CACHE_ID` | Shows a private mirror through its owning remote-cache permanent ID. |
 | `rvs art select mirror:SOURCE` | Chooses a Ravenstash-provided mirror for its format. |
 | `rvs art select custom-mirror:NAME` | Chooses a custom mirror for its format. |
-| `rvs art mirror select SOURCE` | Same as `rvs art select mirror:SOURCE`; add `--custom` for a custom mirror. |
 
-Add `--select` to `mirror create` to choose the mirror for its format at once.
+Add `--select` to `mirror create` to choose the mirror for its format at once. The earlier `rvs art mirror select SOURCE` is deprecated: it still works and prints the `rvs art select` command to use instead.
 
 ## Browser-only operations
 

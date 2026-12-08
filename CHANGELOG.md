@@ -6,9 +6,21 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Added
+
+- `rvs art repo create --select` selects the new repository for the formats it was created with, as `rvs art mirror create --select` does for a mirror.
+
 ### Changed
 
-- The README, quickstart, and command reference select mirrors with `rvs art select mirror:SOURCE` (or `custom-mirror:NAME`), the same command used for repositories. `rvs art mirror select` still works, and its help now names the equivalent `rvs art select` form.
+- The README, quickstart, and command reference select mirrors with `rvs art select mirror:SOURCE` (or `custom-mirror:NAME`), the same command used for repositories.
+
+### Deprecated
+
+- `rvs art mirror select` is hidden from help and prints the equivalent `rvs art select mirror:SOURCE` (or `custom-mirror:NAME`) command on standard error. It still selects the mirror and will be removed in a later release.
+
+### Fixed
+
+- `rvs art repo create --account` creates the repository in the named account; the option was accepted but the acting account was used.
 
 ## [0.20.0] - 2026-12-06
 
