@@ -46,7 +46,7 @@ jobs:
       - name: Load release identity
         shell: bash
         run: grep -E '^[A-Z_]+=' packaging/identity.env >> "$GITHUB_ENV"
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.11.24"
           enable-cache: true
@@ -164,7 +164,7 @@ jobs:
       - name: Load release identity
         shell: bash
         run: grep -E '^[A-Z_]+=' packaging/identity.env >> "$GITHUB_ENV"
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.11.24"
           enable-cache: true
