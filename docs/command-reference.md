@@ -9,8 +9,10 @@ Run `rvs COMMAND --help` for every option accepted by an installed version.
 | `rvs auth login` | Signs in through a browser. |
 | `rvs auth logout` | Signs out of the selected profile. |
 | `rvs auth logout --all` | Signs out of every local profile. |
-| `rvs auth status` | Shows whether local sign-in information is available. |
-| `rvs auth whoami` | Shows the signed-in Ravenstash user or automation token. |
+| `rvs auth status` | Shows whether local sign-in information is available; with CI federation, how the job signs in. |
+| `rvs auth status --check` | With CI federation, also exchanges the job's OIDC token once and shows the account, trust, and access ceiling. |
+| `rvs auth whoami` | Shows the signed-in Ravenstash user, automation token, or CI workload. |
+| `rvs auth ci check` | Exchanges a CI job's OIDC token once and shows the account, workload, trust, provider, access ceiling, and authorization expiry. |
 | `rvs auth storage doctor` | Shows where the profile's session is kept, what this machine offers, and each store's trade-off. |
 | `rvs auth storage set STORE` | Moves the profile's session to `keyring`, `file`, or `vault` without signing in again. |
 | `rvs auth storage set STORE --default` | Sets the store for future logins of new profiles (`auto`, `keyring`, `file`, or `vault`). |
@@ -29,13 +31,82 @@ Each profile keeps its session in one store, chosen when you sign in:
 - **file**: an obfuscated file only your user can read, `~/.rvs/credentials.json` with its key in `~/.rvs/credentials.key`. `rvs auth login` uses it only where no keyring exists, such as WSL, servers, containers, and SSH sessions without a desktop session. This is obfuscation, not encryption: anything running as your user can read it. It is not used on Windows.
 - **vault**: the rvs vault, protected by its own passphrase. It must be unlocked after each reboot or 8 idle hours, and while it is locked, commands that need the session stop, including those started by an AI agent. It is never chosen automatically.
 
-`rvs auth login --credential-store STORE` chooses explicitly. `RVS_CREDENTIAL_STORE` chooses a store only for a profile that has none yet; for a profile that already has one, naming another is an error. A locked, unreachable, or read-only store is never replaced by another one. In a terminal, a locked store asks to be unlocked; otherwise the command stops, prints the fix, and exits with status 69. `rvs auth status` shows the profile's `Session state`: `ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, or `token_env`, also as `session_state` with `--json`.
+`rvs auth login --credential-store STORE` chooses explicitly. `RVS_CREDENTIAL_STORE` chooses a store only for a profile that has none yet; for a profile that already has one, naming another is an error. A locked, unreachable, or read-only store is never replaced by another one. In a terminal, a locked store asks to be unlocked; otherwise the command stops, prints the fix, and exits with status 69. `rvs auth status` shows the profile's `Session state`: `ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, `token_env`, or `ci_federation`, also as `session_state` with `--json`.
 
 If your Linux keyring is locked, unlock it (log in to your desktop session) before starting an agent; agents never unlock a store. Claude Code's sandbox cannot reach the macOS Keychain, or the Linux Secret Service unless Unix sockets are allowed: exclude `rvs` from the sandbox or use the file store.
 
 `rvs auth logout`, `rvs profile delete`, and `rvs profile rename` also end the profile's device session on the Ravenstash server. If the server cannot be reached, local credentials are still removed and `rvs` warns that the session stays valid on the server until it expires. A saved profile keeps the Ravenstash API it was created for, and its stored sign-in is only ever sent to the API that issued it; to use another API, sign in with a new profile.
 
 When a package tool must connect without an `rvs` wrapper, run `rvs art token mint --target NAMESPACE/REPOSITORY`. The `--access` and `--duration` flags default to read and four hours. Select formats explicitly when the target enables more than one.
+
+### CI sign-in
+
+A CI job signs in without a person in one of two ways:
+
+- **CI federation** (recommended; `rvs` 0.22.0 or later): the job names a Ravenstash *workload* in `RVS_WORKLOAD`, and `rvs` exchanges the CI provider's OIDC identity token for a workload session that lasts 15 minutes. No long-lived Ravenstash secret is stored in CI. The workload's trust rules, managed in the Ravenstash web app, decide which repositories, branches, tags, and environments may sign in, and its access ceiling limits what the session can do.
+- **Access token**: a personal access token or organization automation token, stored as a CI secret and exposed as `RVS_TOKEN`.
+
+0.22.0 is the first release with CI federation; earlier releases ignore `RVS_WORKLOAD`.
+
+| Variable | Meaning |
+| --- | --- |
+| `RVS_WORKLOAD` | Workload reference (`wk_...`). Setting it selects CI federation. Not a secret. |
+| `RVS_AUTH` | Optional: `token` or `oidc` pins the sign-in method. Any other non-empty value is an error. |
+| `RVS_OIDC_TOKEN` | The provider's OIDC token, for GitLab's `id_tokens:` block or any provider that hands the job a token. It is a short-lived credential; keep it masked. |
+| `RVS_OIDC_AUDIENCE` | Audience to request. The default is the profile's API origin, for example `https://api.ravenstash.com`. |
+| `RVS_API_URL` | Ravenstash API of a profile that is not saved yet, such as on a fresh CI runner. |
+
+`rvs` chooses the credential when a command first needs one, and stops on a conflict. Commands that need none, such as `--version` and local profile commands, still work.
+
+| `RVS_AUTH` | `RVS_TOKEN` | `RVS_WORKLOAD` | Result |
+| --- | --- | --- | --- |
+| unset | set | unset | Access token |
+| unset | unset | set | CI federation |
+| unset | set | set | Error: both are set |
+| unset | unset | unset | Stored login session |
+| `token` | set | unset | Access token |
+| `token` | unset or empty | any | Error: `RVS_TOKEN` is empty |
+| `token` | set | set | Error: remove `RVS_WORKLOAD` |
+| `oidc` | unset or empty | set | CI federation |
+| `oidc` | non-empty | any | Error: remove `RVS_TOKEN` |
+| `oidc` | unset or empty | unset | Error: `RVS_WORKLOAD` is required |
+
+An empty `RVS_TOKEN` counts as unset only with `RVS_AUTH=oidc`; otherwise it is a token that fails validation. CI federation never falls back to `RVS_TOKEN` or a stored login, and a stored login is never used while `RVS_AUTH` is set.
+
+`rvs` gets the OIDC token from `RVS_OIDC_TOKEN` when it is set. Otherwise, in GitHub Actions, it requests one for the audience from `ACTIONS_ID_TOKEN_REQUEST_URL` with `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which GitHub sets only for jobs with `permissions: id-token: write` (never for pull requests from forks), and requests a fresh one for every exchange. Without either, the command stops before any network call and says what the job needs: the `id-token: write` permission in GitHub Actions, an `id_tokens:` block named `RVS_OIDC_TOKEN` in GitLab CI, or `RVS_OIDC_TOKEN` elsewhere. `rvs` does not verify the token; Ravenstash does.
+
+The exchange happens once per `rvs` process, when a command first needs the credential, and its session is used for that profile's API only. When the API reports the session expired, `rvs` exchanges again once and repeats the call. The session, the OIDC token, and the registry addresses the exchange returns stay in the process's memory: nothing is written to the profile, a credential store, a file, or the environment. The session acts for the workload's account only, as an access token does; there is no device refresh, no default mirror, and no account switch. `rvs auth login`, `rvs auth logout`, and `rvs account switch` refuse to run while `RVS_WORKLOAD` selects CI federation.
+
+`rvs auth status` shows the workload, how the OIDC token is obtained (requested from GitHub Actions, or `RVS_OIDC_TOKEN`), and the audience without exchanging; `--check` adds the exchange's account, trust, provider, access ceiling, and authorization expiry. `rvs auth storage doctor --check` shows the same rows. Neither ever prints the OIDC token or the session.
+
+`rvs auth ci check` performs one exchange. With `--json` (or root `--json`) it prints one object on stdout:
+
+```json
+{"account": {"ref": "ac_...", "kind": "organization", "handle": "acme"},
+ "workload": {"ref": "wk_...", "name": "release", "scenario": "organization_workload"},
+ "trust": {"ref": "ft_...", "provider": "github_actions", "access_ceiling": "read_publish"},
+ "expires_at": "2026-12-11T10:15:00+00:00", "authorization_expires_at": "2026-12-11T16:00:00+00:00",
+ "audience": "https://api.ravenstash.com", "assertion_source": "github_actions",
+ "api_url": "https://api.ravenstash.com"}
+```
+
+`assertion_source` is `github_actions` or `RVS_OIDC_TOKEN`. Registry tokens minted with the session never outlive `authorization_expires_at`.
+
+When CI federation cannot sign in, the command stops with a message on stderr. With `--json` the message is one JSON object on stderr with `level`, `message`, `code`, `http_status` (for an API answer), `details`, `request_id` when Ravenstash sent one, and `retryable`:
+
+| Code | Meaning | Exit status |
+| --- | --- | --- |
+| `federation_config_invalid` | The variables conflict, or `RVS_WORKLOAD` or `RVS_AUTH` is malformed. | 78 |
+| `oidc_token_missing` | The job has no OIDC token; the message names the fix for GitHub Actions or GitLab CI. | 78 |
+| `oidc_token_request_failed` | GitHub Actions refused the token request (78) or failed after two retries (75). | 78 or 75 |
+| `workload_assertion_invalid` | Ravenstash refused the OIDC token; `details.reason` says why. For `audience_mismatch`, `details` also has `expected_audience` and `received_audience`. | 78 |
+| `workload_trust_denied` | No trust rule of the workload matches the job. `details.denial_ref` (`dn_...`) finds the denial in the workload's activity in the web app. | 78 |
+| `workload_not_found`, `workload_unavailable` | The workload does not exist at this API, or is disabled, revoked, or deleted. | 78 |
+| `workload_request_invalid` | Ravenstash refused the request's shape. | 78 |
+| `workload_issuer_unavailable`, `workload_exchange_disabled`, `rate_limited` | Temporary; retry the job. A `Retry-After` of up to 30 seconds is waited for first. | 75 |
+| `workload_exchange_unreachable`, `workload_exchange_invalid_response` | The API could not be reached, or answered unexpectedly. | 75 |
+
+Status 78 means the job's configuration or the workload's trust must change, and 75 that a retry may succeed. Status 69 stays reserved for credential-store states.
 
 ## Accounts and the current repository
 
@@ -55,11 +126,11 @@ When a package tool must connect without an `rvs` wrapper, run `rvs art token mi
 
 `rvs status` and `rvs art status` only read: they never select, switch, or save anything. A choice made by `RVS_PROFILE`, `RVS_ACCOUNT_REF`, a shell session, or a command option is shown next to its value. Each format's line shows its selected repository or mirror, the default mirror used automatically (see below), or `not selected`. With root `--json`, `rvs status` nests the targets under `targets`: `targets.artifacts_by_format` has one entry per format with its `target`, `type`, and `source` (`selected`, `default_mirror`, or `none`), and `targets.artifacts` keeps the earlier single-target shape, filled only when one target is selected for every selected format. `rvs art status --json` returns the same per-format entries under `formats`.
 
-With a personal access token or organization automation token in `RVS_TOKEN`, commands act for the one account that owns the token, so a CI job needs no account selection. A saved or shell selection does not apply while the token is set, and `RVS_ACCOUNT_REF`, if set, must name the same account.
+With a personal access token or organization automation token in `RVS_TOKEN`, or a CI workload in `RVS_WORKLOAD`, commands act for the one account that owns the token or workload, so a CI job needs no account selection. A saved or shell selection does not apply while either is set, and `RVS_ACCOUNT_REF`, if set, must name the same account.
 
 `rvs art select` keeps one choice per format: pypi, npm, maven, and oci. Without `--format` it selects the target for every format the target has; a mirror has exactly one format. With `--format` or `-f` (repeated or comma-separated) it selects only those formats, and each must be enabled on the target. Formats the target lacks, or that you did not name, keep their current choice. The formats are recorded when you select, so select a repository again after it gains a format. `rvs pip` uses the pypi choice, `rvs npm` the npm choice, and so on. Running a wrapper never changes a selection.
 
-When nothing is selected for pypi, npm, or maven, a personal account signed in with `rvs auth login` reads from its default Ravenstash-provided mirror of that format: Ravenstash creates these mirrors for every personal account. `rvs` prints the mirror it uses on standard error and saves nothing. This automatic default applies only to installs and other reads through the native wrappers. It never applies to publishing or deletion, to organization accounts, to commands authenticated with `RVS_TOKEN`, to OCI content, or to commands that print addresses, setup templates, or tokens (`rvs art endpoint`, `rvs art native config`, `rvs art token mint`), which always use a selected or explicit target. A deleted mirror is not recreated; `rvs art mirror create --format FORMAT --select` adds it again.
+When nothing is selected for pypi, npm, or maven, a personal account signed in with `rvs auth login` reads from its default Ravenstash-provided mirror of that format: Ravenstash creates these mirrors for every personal account. `rvs` prints the mirror it uses on standard error and saves nothing. This automatic default applies only to installs and other reads through the native wrappers. It never applies to publishing or deletion, to organization accounts, to commands authenticated with `RVS_TOKEN` or CI federation, to OCI content, or to commands that print addresses, setup templates, or tokens (`rvs art endpoint`, `rvs art native config`, `rvs art token mint`), which always use a selected or explicit target. A deleted mirror is not recreated; `rvs art mirror create --format FORMAT --select` adds it again.
 
 Account resources are always displayed as `user:USERNAME` or `org:HANDLE` so they remain distinct from unprefixed namespace names. A bare account handle is also accepted as a selector.
 
@@ -191,7 +262,7 @@ rvs oras ORAS_ARGUMENTS...
 
 The commands accept `--rvs-profile`, `--rvs-account`, and `--rvs-target` where applicable. Advanced integrations may pass a typed `--rvs-account-ref`. Publishing commands also accept `--rvs-yes` for protected automation.
 
-Each run gets its own native credential, which `rvs` passes to the tool through its environment and temporary files, never through project files. It lasts four hours, except for commands that run code: `rvs uv run`, `rvs uv tool run`, `rvs npm exec` (or `npm x`), `rvs npm init PACKAGE` (or `npm create`), `rvs pnpm dlx`, `rvs pnpm create`, `rvs pnpm exec`, and the script commands `run`, `test`, `start`, `restart`, and `stop` of `rvs npm` and `rvs pnpm` get a 15-minute credential. The program they start, such as tests, a script, or a downloaded tool, keeps the credential in its environment for the whole run. A run that lasts longer than 15 minutes and then tries to download again, for example a test that installs a package, gets a 401 from Ravenstash. The first download must also finish within those 15 minutes, so for a large environment run the install first (`rvs uv sync`, `rvs npm ci`) and then the command. Install-time scripts, such as npm lifecycle scripts and Python source builds, also see the read credential while an install runs; any code a package tool runs during an install has the access that install has.
+Each run gets its own native credential, which `rvs` passes to the tool through its environment and temporary files, never through project files. The tool never receives the credential `rvs` itself signs in with: `RVS_TOKEN`, `RVS_OIDC_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, and `ACTIONS_ID_TOKEN_REQUEST_URL` are removed from its environment, so install scripts, tests, and `npm exec` cannot sign in to Ravenstash through `rvs`. This protects only the wrapped tool: other steps of the same CI job run outside `rvs`, and in GitHub Actions any step of a job with `id-token: write` can request an OIDC token. The workload's trust rules and access ceiling are the boundary; give publishing rights only to a job that runs no project or dependency code. `npm publish --provenance` and `pnpm publish --provenance` are therefore not supported through `rvs`: they need the GitHub token-request variables, and Ravenstash npm repositories accept one package file per publish, without a provenance bundle. It lasts four hours, except for commands that run code: `rvs uv run`, `rvs uv tool run`, `rvs npm exec` (or `npm x`), `rvs npm init PACKAGE` (or `npm create`), `rvs pnpm dlx`, `rvs pnpm create`, `rvs pnpm exec`, and the script commands `run`, `test`, `start`, `restart`, and `stop` of `rvs npm` and `rvs pnpm` get a 15-minute credential. The program they start, such as tests, a script, or a downloaded tool, keeps the credential in its environment for the whole run. A run that lasts longer than 15 minutes and then tries to download again, for example a test that installs a package, gets a 401 from Ravenstash. The first download must also finish within those 15 minutes, so for a large environment run the install first (`rvs uv sync`, `rvs npm ci`) and then the command. Install-time scripts, such as npm lifecycle scripts and Python source builds, also see the read credential while an install runs; any code a package tool runs during an install has the access that install has.
 
 Each wrapper uses the target selected for its format: pypi for `pip`, `uv`, `twine`, and `python`; npm for `npm` and `pnpm`; maven for `mvn`; and oci for `docker`, `helm`, and `oras`. Without a selection, reads by a personal account signed in with `rvs auth login` use the default mirror of the format, as described under [Accounts and the current repository](#accounts-and-the-current-repository). Container images and Helm charts have no mirror, so `rvs docker`, `rvs helm`, and `rvs oras` always need a private repository with the oci format.
 
@@ -241,12 +312,12 @@ Use `rvs art reference --format oci` to print the readable repository-qualified 
   - `rvs art token mint`;
   - `rvs auth storage set|setup|change-passphrase`;
   - `rvs auth login --credential-store`;
-  - assignments of `RVS_TOKEN`, `RVS_CREDENTIAL_STORE`, or `RVS_HOME`;
+  - assignments of `RVS_TOKEN`, `RVS_CREDENTIAL_STORE`, `RVS_HOME`, `RVS_AUTH`, `RVS_WORKLOAD`, `RVS_OIDC_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_URL`, or `ACTIONS_ID_TOKEN_REQUEST_TOKEN`;
   - reads of the credential files in `~/.rvs` (or `RVS_HOME`), and commands that copy or search the whole directory;
-  - reads of the value of `RVS_TOKEN`, such as `echo $RVS_TOKEN` (checking whether it is set is allowed);
+  - reads of the value of `RVS_TOKEN`, `RVS_OIDC_TOKEN`, or `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, such as `echo $RVS_TOKEN` (checking whether it is set is allowed);
   - wrapper runs that print their environment or netrc file;
   - reads of the session from pass, the Secret Service, or the macOS Keychain.
-- **`SessionStart`:** reports the selected profile's local session state (`ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, `token_env`, or `unknown`) as context, with the action to take. It reads only profile metadata and store state, never a secret, and never starts an unlock.
+- **`SessionStart`:** reports the selected profile's local session state (`ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, `token_env`, `ci_federation`, or `unknown`) as context, with the action to take. It reads only profile metadata and store state, never a secret, and never starts an unlock.
 
 ## Local runtimes and CLI updates
 
@@ -273,7 +344,7 @@ See the [public CLI documentation](https://docs.ravenstash.com/cli/overview/) fo
 
 `rvs art native config TOOL` prints setup snippets and commands for `pip`, `uv`, `twine`, `npm`, `mvn` (`maven` also accepted), `docker`, `helm`, or `oras`. It does not mint credentials, execute tools, write files, select a target, or create mirrors. Pip always reads and Twine always publishes; both reject `--access`. Other tools default to read + publish for repositories and read for mirrors; `--access read` reduces the instructions. Explicit mirror publication is rejected. ORAS uses the single enabled OCI format; `--format`, when needed, accepts `oci`.
 
-Mint separately with `rvs art token mint --format oci --access publish`. Repeat `--format/-f` or use comma-separated values; `--all-formats` snapshots every enabled format on the exact repository. The selected target is used by default. Mirrors have one format and read access. Lifetimes are 15 minutes through 12 hours, default four hours, shortened by source expiry. `admin` adds native deletion.
+Mint separately with `rvs art token mint --format oci --access publish`. In CI, this is how a job feeds tools `rvs` does not wrap, such as `docker/login-action`, BuildKit secret mounts, or Gradle; with CI federation it mints with the workload session. The printed token is a secret: mask it in the CI log. Repeat `--format/-f` or use comma-separated values; `--all-formats` snapshots every enabled format on the exact repository. The selected target is used by default. Mirrors have one format and read access. Lifetimes are 15 minutes through 12 hours, default four hours, shortened by source expiry. `admin` adds native deletion.
 
 Use root `--json` for one structured result. Plain endpoint/reference/token output is one value; plain template output is a labelled document. Native wrappers keep the native tool's output. Diagnostics go to stderr for these capture-friendly commands.
 
