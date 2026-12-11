@@ -22,7 +22,12 @@ from ..artifacts.targets import (
 )
 from ..auth.token_format import CODE_RUN_NATIVE_DURATION_SECONDS, STATIC_NATIVE_DURATION_SECONDS
 from ..publishing import PublishItem, confirm_change, confirm_context
-from ..subprocesses import child_environment, exit_like, spawn_and_wait
+from ..subprocesses import (
+    child_environment,
+    exit_like,
+    spawn_and_wait,
+    terminate_after_cleanup,
+)
 from ..tool_advisories import warn_if_old
 from .adapters import NativeTool, adapter_for
 from .common import PackageOperation, RegistryRoute
@@ -69,7 +74,7 @@ def normalize_policy(value: str) -> ConfigPolicy:
 def run(tool: NativeTool, argv: list[str], options: NativeOptions) -> None:
     """Run *tool* with ephemeral Ravenstash credential injection."""
     adapter = adapter_for(tool, options.python)
-    with tempfile.TemporaryDirectory(prefix="rvs-native-") as temp_dir:
+    with terminate_after_cleanup(), tempfile.TemporaryDirectory(prefix="rvs-native-") as temp_dir:
         plan = _build_plan(adapter, argv, options, Path(temp_dir))
         targeted = bool(plan.native_command)
         if targeted:

@@ -60,10 +60,6 @@ def _native_endpoints() -> cfg_mod.NativeRegistryEndpoints:
     )
 
 
-class _Completed:
-    returncode = 0
-
-
 class _JsonResponse:
     def __init__(self, payload: Any) -> None:
         self.payload = payload
@@ -504,12 +500,7 @@ def test_native_npm_unpublish_mints_delete_authority_and_explains_refusals(
 
     monkeypatch.setattr(_FakeApi, "post", recording_post)
 
-    class _Refused:
-        returncode = 1
-
-    monkeypatch.setattr(
-        native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=_Refused.returncode)
-    )
+    monkeypatch.setattr(native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=1))
 
     result = runner.invoke(
         app,
@@ -1858,12 +1849,7 @@ def test_pnpm_unpublish_explains_trash_and_refusals(monkeypatch: Any, tmp_path: 
     _isolate_config(monkeypatch, tmp_path)
     _mock_native_tools(monkeypatch)
 
-    class _Refused:
-        returncode = 1
-
-    monkeypatch.setattr(
-        native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=_Refused.returncode)
-    )
+    monkeypatch.setattr(native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=1))
 
     result = runner.invoke(
         app, ["pnpm", "--rvs-target", "staging/repo-npm", "unpublish", "demo", "--force"]
@@ -2529,10 +2515,6 @@ def _failing_run(
 
     monkeypatch.setattr(_FakeApi, "get_once", get_once, raising=False)
 
-    class _Failed:
-        pass
-
-    _Failed.returncode = returncode  # type: ignore[attr-defined]
     monkeypatch.setattr(
         native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=returncode)
     )

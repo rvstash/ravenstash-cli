@@ -377,9 +377,6 @@ def test_native_wrapper_uses_selected_cache_and_one_shot_does_not_mutate_it(
 
     calls: list[tuple[list[str], dict[str, str]]] = []
 
-    class Completed:
-        returncode = 0
-
     monkeypatch.setattr(runtime_tools, "pip_cmd", lambda: ["/bin/pip"])
     monkeypatch.setattr(
         native_runner,

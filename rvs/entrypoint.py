@@ -37,28 +37,25 @@ def main() -> None:
 
         raise SystemExit(hook_main())
 
-    from .subprocesses import (
-        SignalExit,
-        die_from_signal,
-        install_termination_handlers,
-        interrupted_by_keyboard,
-    )
+    import signal
 
-    install_termination_handlers()
+    from .subprocesses import SignalExit, die_from_signal, interrupted_by_keyboard
+
     try:
         _run_app()
     except SignalExit as exc:
-        # A wrapped tool died from a signal, or rvs received SIGTERM or SIGHUP:
-        # every cleanup has run, so rvs now ends the same way.
+        # A wrapped tool died from a signal, or a wrapper received SIGTERM or
+        # SIGHUP: every cleanup has run, so rvs now ends the same way.
         die_from_signal(exc.signum)
     except SystemExit as exc:
         # Typer turns Ctrl-C into exit status 130; a shell loop only stops when
         # the command died from SIGINT.
         if exc.code == 130 and interrupted_by_keyboard(exc):
-            import signal
-
             die_from_signal(signal.SIGINT)
         raise
+    except KeyboardInterrupt:
+        # Ctrl-C outside Typer's handling, such as while the CLI imports.
+        die_from_signal(signal.SIGINT)
 
 
 def _run_app() -> None:

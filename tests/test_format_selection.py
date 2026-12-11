@@ -201,9 +201,6 @@ def serve(monkeypatch, fake: FakeApi) -> FakeApi:
 def capture_pip(monkeypatch) -> list[list[str]]:
     calls: list[list[str]] = []
 
-    class Completed:
-        returncode = 0
-
     monkeypatch.setattr(runtime_tools, "pip_cmd", lambda: ["/bin/pip"])
     monkeypatch.setattr(runtime_tools, "require", lambda name, *, install_kind: f"/bin/{name}")
     monkeypatch.setattr(

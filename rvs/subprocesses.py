@@ -5,19 +5,24 @@ shell through `exit_like`:
 
 - The child stays in rvs's process group, so the terminal delivers Ctrl-C,
   Ctrl-\\ and a hangup to both processes once. rvs ignores those signals while
-  it is in the terminal's foreground process group and forwards them otherwise
-  (CI, containers, supervisors, background jobs).
+  it is in the terminal's foreground process group, and a hangup after its
+  terminal has gone; it forwards them otherwise (CI, containers, supervisors,
+  background jobs).
 - SIGTERM, SIGUSR1 and SIGUSR2 are always forwarded. As PID 1, rvs reaps every
   orphan while it waits, so `docker stop` reaches the tool.
 - A tool that dies from a signal makes rvs die from the same signal, after the
   caller's cleanup has run, so shells and scripts see what they would have seen
   without rvs (a Ctrl-C ends a shell loop).
+
+Wrappers that keep credentials on disk run inside `terminate_after_cleanup`, so a
+SIGTERM or hangup before the tool starts also removes them before rvs dies.
 """
 
 import os
 import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NoReturn
 
@@ -58,8 +63,9 @@ _CORE_SIGNALS = frozenset(
 )
 # Their disposition cannot change; the kernel delivers them as they are.
 _UNCATCHABLE_SIGNALS = frozenset(_signals("SIGKILL", "SIGSTOP"))
-# Signals that end rvs itself through `SignalExit`, so cleanup runs first.
+# Signals that end a wrapper through `SignalExit`, so its cleanup runs first.
 _TERMINATING_SIGNALS = _signals("SIGTERM", "SIGHUP")
+_SIGHUP = getattr(signal, "SIGHUP", None)
 
 
 @dataclass(frozen=True)
@@ -130,10 +136,17 @@ def spawn_and_wait(argv: Sequence[str], env: Mapping[str, str]) -> ChildStatus:
     process: subprocess.Popen[bytes] | None = None
     pending: list[int] = []
     as_init = os.getpid() == 1
+    had_terminal = _terminal_state() is not None
 
     def relay(signum: int, _frame: object) -> None:
-        if signum in _TERMINAL_SIGNALS and _in_terminal_foreground():
-            return  # The terminal already delivered it to the child.
+        if signum in _TERMINAL_SIGNALS:
+            state = _terminal_state()
+            if state == "foreground":
+                return  # The terminal already delivered it to the child.
+            if state is None and had_terminal and signum == _SIGHUP:
+                # The terminal hung up: the kernel signals its foreground job and
+                # the shell signals its jobs, the child included.
+                return
         if process is None:
             pending.append(signum)
         else:
@@ -182,15 +195,19 @@ def _wait_as_init(process: subprocess.Popen[bytes]) -> int:
             return process.returncode
 
 
-def _in_terminal_foreground() -> bool:
+def _terminal_state() -> str | None:
+    """'foreground' or 'background' for rvs's controlling terminal; None without one.
+
+    After a hangup the terminal can no longer be opened, so it reads as None.
+    """
     try:
         terminal = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
     except OSError:
-        return False
+        return None
     try:
-        return os.tcgetpgrp(terminal) == os.getpgrp()
+        return "foreground" if os.tcgetpgrp(terminal) == os.getpgrp() else "background"
     except OSError:
-        return False
+        return None
     finally:
         os.close(terminal)
 
@@ -235,20 +252,32 @@ def exit_like(status: ChildStatus) -> NoReturn:
     raise SystemExit(code)
 
 
-def install_termination_handlers() -> None:
-    """Turn SIGTERM and SIGHUP into `SignalExit`, so cleanup runs before rvs dies.
+@contextmanager
+def terminate_after_cleanup() -> Iterator[None]:
+    """Inside the block, SIGTERM and SIGHUP raise `SignalExit`, so cleanup runs.
 
-    Without this, a signal that arrives before a tool starts (for example during
-    an API call) ends rvs at once and leaves its temporary directory behind.
+    Without it, a signal that arrives before a wrapper's tool starts (for example
+    during an API call) ends rvs at once and leaves its temporary credentials
+    behind. It is scoped to the wrappers on purpose: an exception inside
+    `subprocess.run` makes Python kill the child with SIGKILL, which must never
+    reach a package manager that `rvs update` runs. `spawn_and_wait` replaces
+    these handlers while the tool runs.
     """
     if _WINDOWS:
+        yield
         return
 
+    terminating = False
+
     def terminate(signum: int, _frame: object) -> None:
+        nonlocal terminating
+        if terminating:
+            return  # A repeated signal must not interrupt the cleanup it started.
+        terminating = True
         raise SignalExit(signum)
 
-    for signum in _SignalHandlers._installable(_TERMINATING_SIGNALS):
-        signal.signal(signum, terminate)
+    with _SignalHandlers(_TERMINATING_SIGNALS, terminate):
+        yield
 
 
 def die_from_signal(signum: int) -> NoReturn:
@@ -295,7 +324,7 @@ __all__ = [
     "child_environment",
     "die_from_signal",
     "exit_like",
-    "install_termination_handlers",
     "interrupted_by_keyboard",
     "spawn_and_wait",
+    "terminate_after_cleanup",
 ]

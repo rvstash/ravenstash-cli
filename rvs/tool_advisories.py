@@ -7,6 +7,7 @@ from subprocess import PIPE, Popen, TimeoutExpired
 from tempfile import TemporaryDirectory
 
 from . import output
+from .subprocesses import child_environment
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,14 @@ def _read_version(command: tuple[str, ...]) -> str | None:
     # package.json pins, even for `--version`, and may download it first.
     with TemporaryDirectory(prefix="rvs-version-") as neutral:
         try:
-            process = Popen(command, stdout=PIPE, stderr=PIPE, text=True, cwd=neutral)
+            process = Popen(
+                command,
+                stdout=PIPE,
+                stderr=PIPE,
+                text=True,
+                cwd=neutral,
+                env=child_environment(),
+            )
         except OSError:
             return None
         return _communicate(process)

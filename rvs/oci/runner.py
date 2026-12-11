@@ -27,7 +27,12 @@ from ..auth.token_format import STATIC_NATIVE_DURATION_SECONDS, validate_public_
 from ..client import ApiClient, ApiError
 from ..publishing import confirm_publish, oci_artifacts
 from ..runtime import tools
-from ..subprocesses import child_environment, exit_like, spawn_and_wait
+from ..subprocesses import (
+    child_environment,
+    exit_like,
+    spawn_and_wait,
+    terminate_after_cleanup,
+)
 from ..tool_advisories import warn_if_old
 from . import docker, helm, oras
 from .registry import normalized_registry_host
@@ -348,6 +353,12 @@ def _operations_for(
 
 
 def run(tool: OciTool, argv: list[str], options: OciOptions) -> None:
+    """Run *tool* against the exact target with an ephemeral credential broker."""
+    with terminate_after_cleanup():
+        _run(tool, argv, options)
+
+
+def _run(tool: OciTool, argv: list[str], options: OciOptions) -> None:
     if tool == "oras" and oras.local_only(argv):
         _run_process([_executable(tool), *argv], child_environment({}))
         return

@@ -53,8 +53,15 @@ if mode == "term":
 if mode == "dispositions":
     hup = "ignored" if signal.getsignal(signal.SIGHUP) == signal.SIG_IGN else "default"
     say(f"SIGHUP {hup}")
-if mode == "environment":
-    say(f"LD_LIBRARY_PATH={os.environ.get('LD_LIBRARY_PATH')!r}")
+if mode == "hangup":
+    received = []
+    signal.signal(signal.SIGHUP, lambda signum, frame: received.append(signum))
+    say("ready")
+    while not received:
+        time.sleep(0.01)
+    time.sleep(0.5)
+    with open(os.environ["STUB_LOG"], "w") as log:
+        log.write(f"{len(received)} SIGHUP")
 """
 
 # (wrapper arguments, stub name): one native wrapper and one OCI wrapper,
@@ -89,9 +96,14 @@ def _rvs(*args: str) -> list[str]:
 
 
 def _run_in_terminal(
-    argv: list[str], env: dict[str, str], *, marker: bytes, timeout: float = 30
+    argv: list[str],
+    env: dict[str, str],
+    *,
+    marker: bytes,
+    hang_up: bool = False,
+    timeout: float = 30,
 ) -> tuple[str, int]:
-    """Run *argv* as the foreground job of a new terminal and press Ctrl-C at *marker*."""
+    """Run *argv* in a new terminal; at *marker*, press Ctrl-C or hang the terminal up."""
     import pty
 
     pid, terminal = pty.fork()
@@ -101,7 +113,7 @@ def _run_in_terminal(
         finally:
             os._exit(127)
     received = b""
-    pressed = False
+    open_terminal: int | None = terminal
     status = None
     deadline = time.monotonic() + timeout
     try:
@@ -110,27 +122,33 @@ def _run_in_terminal(
                 os.kill(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
                 pytest.fail(f"timed out; terminal output: {received!r}")
-            if select.select([terminal], [], [], 0.02)[0]:
+            if open_terminal is not None and select.select([open_terminal], [], [], 0.02)[0]:
                 try:
-                    received += os.read(terminal, 4096)
+                    received += os.read(open_terminal, 4096)
                 except OSError:
                     pass
-            if not pressed and marker in received:
-                os.write(terminal, b"\x03")
-                pressed = True
+                if marker in received and not hang_up:
+                    os.write(open_terminal, b"\x03")
+                    marker = b"\0never"
+                elif marker in received:
+                    os.close(open_terminal)
+                    open_terminal = None
+            elif open_terminal is None:
+                time.sleep(0.02)
             done, wait_status = os.waitpid(pid, os.WNOHANG)
             if done:
                 status = wait_status
-        while select.select([terminal], [], [], 0.2)[0]:
+        while open_terminal is not None and select.select([open_terminal], [], [], 0.2)[0]:
             try:
-                chunk = os.read(terminal, 4096)
+                chunk = os.read(open_terminal, 4096)
             except OSError:
                 break
             if not chunk:
                 break
             received += chunk
     finally:
-        os.close(terminal)
+        if open_terminal is not None:
+            os.close(open_terminal)
     return received.decode(errors="replace").replace("\r", ""), status
 
 
@@ -228,21 +246,75 @@ def test_interrupted_by_keyboard_follows_the_exception_chain() -> None:
 
 def test_every_launch_passes_an_explicit_environment() -> None:
     """Inherited environments leak RVS_TOKEN and the frozen build's library path."""
-    launchers = {"run", "Popen", "call", "check_call", "check_output"}
+    launchers = {"run", "Popen", "call", "check_call", "check_output", "getoutput"}
     missing = []
     for path in sorted((ROOT / "rvs").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        imported = {
+            alias.asname or alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == "subprocess"
+            for alias in node.names
+            if alias.name in launchers
+        }
         for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "subprocess"
-                and node.func.attr in launchers
-                and not any(keyword.arg == "env" for keyword in node.keywords)
-            ):
+            if not isinstance(node, ast.Call):
+                continue
+            function = node.func
+            launch = (
+                isinstance(function, ast.Attribute)
+                and isinstance(function.value, ast.Name)
+                and function.value.id == "subprocess"
+                and function.attr in launchers
+            ) or (isinstance(function, ast.Name) and function.id in imported)
+            if launch and not any(keyword.arg == "env" for keyword in node.keywords):
                 missing.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert missing == []
+
+
+def test_no_other_process_launchers() -> None:
+    """Every child process goes through `subprocess`, which the test above checks."""
+    forbidden = {
+        ("os", "system"),
+        ("os", "popen"),
+        ("os", "spawnv"),
+        ("os", "spawnve"),
+        ("os", "posix_spawn"),
+        ("os", "execv"),
+        ("os", "execve"),
+        ("os", "execvp"),
+        ("os", "execvpe"),
+        ("pty", "spawn"),
+    }
+    found = []
+    for path in sorted((ROOT / "rvs").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and (node.value.id, node.attr) in forbidden
+            ):
+                found.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert found == []
+
+
+@POSIX
+def test_termination_raises_only_inside_the_cleanup_scope() -> None:
+    previous_term = signal.getsignal(signal.SIGTERM)
+    previous_hup = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with subprocesses.terminate_after_cleanup():
+            assert signal.getsignal(signal.SIGTERM) not in {signal.SIG_DFL, signal.SIG_IGN}
+            # nohup's ignored hangup stays ignored for rvs and its tools.
+            assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+            with pytest.raises(SignalExit) as raised:
+                signal.raise_signal(signal.SIGTERM)
+            assert raised.value.signum == signal.SIGTERM
+            # A repeated SIGTERM while cleanup runs is absorbed, not raised again.
+            signal.raise_signal(signal.SIGTERM)
+        assert signal.getsignal(signal.SIGTERM) == previous_term
+    finally:
+        signal.signal(signal.SIGHUP, previous_hup)
 
 
 # ── Real processes ───────────────────────────────────────────────────────────
@@ -271,6 +343,24 @@ def test_ctrl_c_stops_a_shell_loop(cli_env) -> None:
     assert "round 1" in text
     assert "round 2" not in text
     assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGINT, text
+
+
+@POSIX
+@pytest.mark.parametrize(("wrapper", "_stub"), WRAPPERS)
+def test_a_terminal_hangup_reaches_the_tool_once(cli_env, tmp_path, wrapper, _stub) -> None:
+    log = tmp_path / "hangup.log"
+    cli_env |= {"STUB_MODE": "hangup", "STUB_LOG": str(log)}
+    # A shell leads the session, as in a terminal window: on hangup the kernel
+    # signals the foreground job, so rvs must not forward a second SIGHUP.
+    command = " ".join(_rvs(*wrapper))
+
+    _run_in_terminal(["/bin/sh", "-c", command], cli_env, marker=b"ready", hang_up=True)
+
+    for _ in range(100):
+        if log.exists():
+            break
+        time.sleep(0.05)
+    assert log.read_text() == "1 SIGHUP"
 
 
 @POSIX
@@ -392,33 +482,63 @@ def test_ignored_sighup_stays_ignored_for_the_tool(cli_env) -> None:
 
 
 @POSIX
-def test_sigterm_before_a_tool_starts_cleans_up_and_dies_from_sigterm(tmp_path: Path) -> None:
+def test_sigterm_before_a_tool_starts_cleans_up_and_dies_from_sigterm(cli_env, tmp_path) -> None:
+    # The native wrapper receives SIGTERM while it prepares the tool, the moment
+    # its temporary credentials are on disk and no child exists yet.
+    record = tmp_path / "temporary-directory"
     code = textwrap.dedent(
-        """
-        import os, signal, sys, tempfile, time
-        from rvs.subprocesses import SignalExit, die_from_signal, install_termination_handlers
+        f"""
+        import os, signal, sys, time
+        from pathlib import Path
+        from rvs.native import runner
 
-        install_termination_handlers()
-        try:
-            with tempfile.TemporaryDirectory(dir=sys.argv[1]) as credentials:
-                print(credentials, flush=True)
-                os.kill(os.getpid(), signal.SIGTERM)
-                time.sleep(10)
-        except SignalExit as exc:
-            die_from_signal(exc.signum)
+        def preparing(adapter, argv, options, temp_dir):
+            Path({str(record)!r}).write_text(str(temp_dir))
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(10)
+
+        runner._build_plan = preparing
+        sys.argv = ["rvs", "pip", "install", "demo"]
+        from rvs.entrypoint import main
+        main()
         """
     )
 
     result = subprocess.run(
-        [sys.executable, "-c", code, str(tmp_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=os.environ | {"PYTHONPATH": str(ROOT)},
+        [sys.executable, "-c", code], env=cli_env, capture_output=True, text=True, check=False
     )
 
     assert result.returncode == -signal.SIGTERM, result.stderr
-    assert not Path(result.stdout.strip()).exists()
+    assert not Path(record.read_text()).exists()
+
+
+@POSIX
+def test_sigterm_outside_a_wrapper_keeps_its_default_action(cli_env) -> None:
+    # A plain subprocess.run would SIGKILL its child if SIGTERM raised inside it.
+    code = textwrap.dedent(
+        """
+        import signal, sys
+        import typer
+        import rvs.cli
+
+        app = typer.Typer()
+
+        @app.command()
+        def report() -> None:
+            print(signal.getsignal(signal.SIGTERM) == signal.SIG_DFL)
+
+        rvs.cli.app = app
+        sys.argv = ["rvs"]
+        from rvs.entrypoint import main
+        main()
+        """
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=cli_env, capture_output=True, text=True, check=False
+    )
+
+    assert result.stdout.strip() == "True", result.stderr
 
 
 @POSIX
