@@ -64,7 +64,7 @@ rvs mvn verify
 
 ## Use a private mirror
 
-A personal account has a private mirror of each Ravenstash-provided source. When nothing is selected for pypi, npm, or maven, installs and other reads through `rvs pip`, `rvs uv`, `rvs npm`, `rvs pnpm`, and `rvs mvn` use the default mirror of that format automatically. This applies only to a personal account signed in with `rvs auth login`; organization accounts and `RVS_TOKEN` automation always need a selection or `--rvs-target`, and publishing never uses a mirror.
+A personal account has a private mirror of each Ravenstash-provided source. When nothing is selected for pypi, npm, or maven, installs and other reads through `rvs pip`, `rvs uv`, `rvs npm`, `rvs pnpm`, and `rvs mvn` use the default mirror of that format automatically. This applies only to a personal account signed in with `rvs auth login`; organization accounts and CI jobs (CI federation or `RVS_TOKEN`) always need a selection or `--rvs-target`, and publishing never uses a mirror.
 
 To make the choice explicit, or to use another Ravenstash-provided source:
 
@@ -105,6 +105,8 @@ In a protected automation job, add `--rvs-yes` before the wrapped tool's normal 
 ```bash
 rvs npm --rvs-yes publish
 ```
+
+A CI job signs in without a stored secret through CI federation: name the job's Ravenstash workload in `RVS_WORKLOAD` and give the job an OIDC token (`permissions: id-token: write` in GitHub Actions, an `id_tokens:` block named `RVS_OIDC_TOKEN` in GitLab CI). `rvs auth ci check` shows what the job may do. A personal access token or organization automation token in `RVS_TOKEN` also works. See [CI sign-in](command-reference.md#ci-sign-in).
 
 ## Use another profile
 
