@@ -13,7 +13,6 @@ which also follows collection pages.
 """
 
 import importlib.metadata
-import os
 import random
 import time
 from typing import TYPE_CHECKING, Any
@@ -269,13 +268,14 @@ def check_route_lifecycle(response: Any) -> None:
 
 
 def retry_rate_limited(
-    resp: httpx.Response, send: Any, refresh: Any = lambda: False
+    resp: httpx.Response, send: Any, refresh: Any = lambda _response: False
 ) -> httpx.Response:
     """Resend a rate-limited or unavailable request, honoring ``Retry-After``.
 
     The session can expire while waiting, so a resent request that gets 401
-    refreshes once and is sent again. Only requests that are safe to repeat,
-    such as reads or requests carrying an idempotency key, may use this.
+    refreshes once and is sent again. *refresh* receives that 401 response.
+    Only requests that are safe to repeat, such as reads or requests carrying
+    an idempotency key, may use this.
     """
     for attempt in range(_READ_STATUS_ATTEMPTS - 1):
         if resp.status_code not in _RETRYABLE_READ_STATUSES:
@@ -287,7 +287,7 @@ def retry_rate_limited(
             break
         time.sleep(delay)
         resp = send()
-        if resp.status_code == 401 and refresh():
+        if resp.status_code == 401 and refresh(resp):
             resp = send()
     return resp
 
@@ -303,6 +303,7 @@ class ApiClient:
         profile: str | None = None,
         allow_refresh: bool = True,
         refresh_before_request: bool = False,
+        workload: bool = False,
     ) -> None:
         self._base = api_url.rstrip("/")
         self._token = token
@@ -310,6 +311,8 @@ class ApiClient:
         self._profile = profile
         self._allow_refresh = allow_refresh
         self._refresh_before_request = refresh_before_request
+        # A CI workload session is never refreshed; an expired one is exchanged again.
+        self._workload = workload
 
     @classmethod
     def from_profile(cls, profile: str | None = None) -> ApiClient:
@@ -325,9 +328,20 @@ class ApiClient:
                 f"{' and '.join(ignored)} {verb} ignored because profile '{profile_name}' is "
                 "already saved; environment endpoint overrides only seed a new profile."
             )
-        if "RVS_TOKEN" not in os.environ and (
-            origin_error := auth_mod.credential_origin_error(profile_name)
-        ):
+        source = auth_mod.credential_source()
+        if source == "oidc":
+            # Exchanged lazily, once per process, with this profile's API origin.
+            session = auth_mod.workload_session(profile_name)
+            if session.api_origin != cfg_mod.api_origin(p.api_url):
+                output.fatal("The CI workload session was issued for another Ravenstash API.")
+            return cls(
+                api_url=p.api_url,
+                token=session.session,
+                profile=profile_name,
+                allow_refresh=False,
+                workload=True,
+            )
+        if source == "session" and (origin_error := auth_mod.credential_origin_error(profile_name)):
             output.fatal(origin_error)
         refresh_before_request = auth_mod.credential_needs_refresh(profile_name)
         token = (
@@ -346,7 +360,7 @@ class ApiClient:
             api_url=p.api_url,
             token=token,  # type: ignore[arg-type]
             profile=profile_name,
-            allow_refresh=auth_mod.token_source(profile_name) != "RVS_TOKEN",
+            allow_refresh=source == "session",
             refresh_before_request=refresh_before_request,
         )
 
@@ -384,7 +398,9 @@ class ApiClient:
         except ApiVersionMismatchError as exc:
             raise ApiError(502, str(exc)) from exc
 
-    def _refresh(self, http_client: httpx.Client) -> bool:
+    def _refresh(self, http_client: httpx.Client, response: httpx.Response | None = None) -> bool:
+        if self._workload:
+            return self._reexchange(response)
         if not self._profile or not self._allow_refresh:
             return False
         token = auth_mod.refresh_expiring_credential(
@@ -395,6 +411,15 @@ class ApiClient:
         if not token:
             return False
         self._token = token
+        return True
+
+    def _reexchange(self, response: httpx.Response | None) -> bool:
+        """Exchange again after the API reported the workload session expired."""
+        from .auth.control import WORKLOAD_SESSION_EXPIRED, response_error_code
+
+        if response is None or response_error_code(response) != WORKLOAD_SESSION_EXPIRED:
+            return False
+        self._token = auth_mod.reexchange(self._profile, self._token).session
         return True
 
     def _request(
@@ -433,10 +458,12 @@ class ApiClient:
                     raise ApiError(401, "Could not refresh the expired CLI session")
                 self._refresh_before_request = False
             resp = send()
-            if resp.status_code == 401 and retry and self._refresh(hx):
+            if resp.status_code == 401 and retry and self._refresh(hx, resp):
                 resp = send()
             if idempotent_read:
-                resp = retry_rate_limited(resp, send, lambda: retry and self._refresh(hx))
+                resp = retry_rate_limited(
+                    resp, send, lambda response: retry and self._refresh(hx, response)
+                )
         check_route_lifecycle(resp)
         self._raise(resp)
         self._validate_contract(resp)

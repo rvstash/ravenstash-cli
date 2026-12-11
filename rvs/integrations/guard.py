@@ -22,7 +22,20 @@ from .detect import (
 from .shell import Command, ShellSyntaxError, Word, assignment_name, is_assignment, split
 
 
-GUARDED_VARIABLES = frozenset({"RVS_TOKEN", "RVS_CREDENTIAL_STORE", "RVS_HOME"})
+# Secrets: an access token, a CI provider's OIDC token, and GitHub's request
+# token, which mints OIDC tokens for the job.
+SECRET_VARIABLES = ("RVS_TOKEN", "RVS_OIDC_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+GUARDED_VARIABLES = frozenset(
+    {
+        *SECRET_VARIABLES,
+        "RVS_CREDENTIAL_STORE",
+        "RVS_HOME",
+        # They choose how rvs signs in, or where GitHub sends an OIDC token request.
+        "RVS_AUTH",
+        "RVS_WORKLOAD",
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+    }
+)
 CREDENTIAL_FILES = frozenset(
     {"credentials.json", "credentials.key", "credentials.plaintext.json", "credentials.vault"}
 )
@@ -64,8 +77,12 @@ _DIRECTORY_READERS = frozenset(
     {"cp", "rsync", "scp", "tar", "zip", "7z", "grep", "rg", "ag", "cat", "base64"}
     | {"xxd", "od", "strings", "head", "tail", "less", "more", "bat"}
 )
-# `$RVS_TOKEN` or `${RVS_TOKEN…}`, except `${RVS_TOKEN:+…}`, which never expands to it.
-_TOKEN_VALUE = re.compile(r"\$(?:RVS_TOKEN\b|\{RVS_TOKEN(?!:\+)[}:=?#%/^,-])")
+# `$RVS_TOKEN` or `${RVS_TOKEN…}`, except `${RVS_TOKEN:+…}`, which never expands to it;
+# the same for every secret variable.
+_SECRET_NAMES = "|".join(SECRET_VARIABLES)
+_TOKEN_VALUE = re.compile(
+    rf"\$(?:({_SECRET_NAMES})\b|\{{({_SECRET_NAMES})(?![A-Za-z0-9_])(?!:\+)[}}:=?#%/^,-])"
+)
 _PASS_LISTING = frozenset({"ls", "list", "find", "search"})
 _MACOS_SECRET_READS = frozenset(
     {"find-generic-password", "find-internet-password", "dump-keychain"}
@@ -100,16 +117,16 @@ def _check_command(command: Command, *, in_rvs_home: bool) -> str | None:
     has_tool = position is not None and position < len(command.words)
     name = basename(command.words[position].text) if has_tool and position is not None else ""
     # `test -n "$RVS_TOKEN"` and `${RVS_TOKEN:+set}` only ask whether it is set.
-    if name not in {"test", "["} and any(
-        _TOKEN_VALUE.search(word.raw) for word in (*command.words, *command.targets)
-    ):
-        return "it reads RVS_TOKEN"
+    if name not in {"test", "["}:
+        for word in (*command.words, *command.targets):
+            if found := _TOKEN_VALUE.search(word.raw):
+                return f"it reads {found[1] or found[2]}"
     if not has_tool or position is None:
         return None
     args = command.words[position + 1 :]
     texts = [word.text for word in args]
-    if name == "printenv" and "RVS_TOKEN" in texts:
-        return "it reads RVS_TOKEN"
+    if name == "printenv" and (read := next((t for t in texts if t in SECRET_VARIABLES), None)):
+        return f"it reads {read}"
     if name in _DIRECTORY_READERS and any(_is_rvs_home(text) for text in texts):
         return "it copies or reads the rvs configuration directory, which holds the credentials"
     if name in _EXPORTERS:

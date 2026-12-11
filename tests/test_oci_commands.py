@@ -857,3 +857,59 @@ def test_helm_saved_target_shorthand_uses_temporary_config(monkeypatch, tmp_path
     if "push" in arguments:
         assert publish_arguments == [["push", "api.tgz", "oci://oci.rvsta.sh/in/ar_xyzabcde"]]
     assert source.read_text() == '{"auths":{"public.example":{"auth":"public-auth"}}}'
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["docker", "--rvs-target", "main/images", "pull", "oci.rvsta.sh/main/images/api:1"],
+        ["helm", "--rvs-target", "main/images", "pull", "oci://oci.rvsta.sh/main/images/chart"],
+        ["oras", "--rvs-target", "main/images", "pull", "oci.rvsta.sh/main/images/api:1"],
+    ],
+)
+def test_ci_federation_oci_children_see_only_the_registry_token(
+    monkeypatch, tmp_path: Path, argv
+) -> None:
+    from datetime import UTC, datetime
+
+    from rvs.auth import control
+
+    _setup(monkeypatch, tmp_path)
+    monkeypatch.delenv("RVS_TOKEN")
+    secrets = {
+        "RVS_WORKLOAD": "wk_23456789",
+        "RVS_OIDC_TOKEN": "header.payload.signature",
+        "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.actions.example.test/req",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "github-request-secret",
+    }
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    session = control.WorkloadSession(
+        session="rvs_wis" + "A" * 43,
+        api_origin="https://api.example.test",
+        audience="https://api.example.test",
+        assertion_source="RVS_OIDC_TOKEN",
+        expires_at=datetime.now(UTC),
+        authorization_expires_at=datetime.now(UTC),
+        account={"ref": "ac_23456789", "handle": "personal", "type": "personal"},
+        workload={"ref": "wk_23456789", "name": "ci", "scenario": "personal_workload"},
+        trust={"ref": "ft_23456789", "provider": "github_actions", "access_ceiling": "read"},
+    )
+    monkeypatch.setattr(control, "workload_session", lambda profile=None, **_kwargs: session)
+    launches = []
+
+    def launch(cmd, env):
+        broker = json.loads(Path(env["RVS_OCI_CREDENTIAL_FILE"]).read_text())
+        launches.append((cmd, dict(env), broker))
+
+    monkeypatch.setattr(oci_runner, "_run_process", launch)
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 0, result.output
+    _cmd, env, broker = launches[0]
+    for name in ("RVS_TOKEN", "RVS_OIDC_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL"):
+        assert name not in env
+    assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in env
+    assert not any("rvs_wis" in value for value in env.values())
+    assert broker["secret"].startswith("rvs_slt")

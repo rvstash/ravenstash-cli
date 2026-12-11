@@ -1,6 +1,5 @@
 """Artifact-target parsing, resolution, and credential exchange."""
 
-import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -15,6 +14,7 @@ from ..api import (
     remote_cache_mint_token_path,
     repository_mint_token_path,
 )
+from ..auth import control
 from ..auth.token_format import STATIC_NATIVE_DURATION_SECONDS, validate_public_token
 from ..client import ApiClient, ApiError
 from .formats import FORMATS
@@ -126,12 +126,17 @@ def _package_kind(kind: str | None) -> PackageFormat | None:
 def token_scope_hint(kind: str | None = None) -> str:
     """Explain a hidden format without revealing whether the repository exists.
 
-    An automation token can be limited to selected formats, and Ravenstash hides
-    repositories and formats a token does not cover.
+    An automation token or CI workload can be limited to selected formats, and
+    Ravenstash hides repositories and formats it does not cover.
     """
-    if "RVS_TOKEN" not in os.environ:
+    if not control.is_automation():
         return ""
     subject = f"the {kind} format" if kind else "these formats"
+    if control.credential_source() == control.OIDC:
+        return (
+            f" Check that the grants of workload {control.workload_ref()} include this "
+            f"repository and {subject}."
+        )
     return f" Check that RVS_TOKEN includes this repository and {subject}."
 
 
@@ -354,10 +359,10 @@ def resolve_target_formats(
 def interactive_session() -> bool:
     """Return whether the CLI acts for a signed-in person rather than automation.
 
-    Every RVS_TOKEN credential is treated as automation, so CI keeps explicit
-    routing even when the token belongs to a personal account.
+    Every access token and CI workload is treated as automation, so CI keeps
+    explicit routing even when the credential belongs to a personal account.
     """
-    return "RVS_TOKEN" not in os.environ
+    return not control.is_automation()
 
 
 def default_mirror_applies(

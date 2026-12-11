@@ -12,7 +12,8 @@ in ``config.toml`` when the user logs in:
 
 A store that is locked or unreachable is never replaced by another one: the
 command stops with a session state (:class:`StoreStateError`) and the fix.
-Automation credentials are supplied through ``RVS_TOKEN`` and bypass stores.
+Automation credentials bypass stores: an access token in ``RVS_TOKEN``, or a CI
+workload session that :mod:`rvs.auth.control` keeps in memory only.
 """
 
 import hashlib
@@ -37,7 +38,7 @@ from ..api import (
     api_url as endpoint_url,
 )
 from ..identity import PACKAGE_NAME
-from . import file_store, locks, os_keyring, stores
+from . import control, file_store, locks, os_keyring, stores
 from .token_format import validate_public_token
 
 
@@ -67,6 +68,7 @@ STORE_LOCKED = "store_locked"
 STORE_UNREACHABLE = "store_unreachable"
 STORE_READ_ONLY = "store_read_only"
 TOKEN_ENV = "token_env"
+CI_FEDERATION = "ci_federation"
 STORE_STATE_EXIT_CODE = 69
 
 FILE_STORE_NOTICE = (
@@ -544,8 +546,12 @@ def _store_writable(store: str) -> bool:
 
 
 def reset_process_state() -> None:
-    """Forget per-process store checks (used between tests)."""
+    """Forget per-process store checks and CI workload sessions (used between tests)."""
+    from .. import config as cfg_mod
+
     _WRITABLE.clear()
+    control.reset_process_state()
+    cfg_mod.clear_runtime_native_registries()
 
 
 # ── session state ─────────────────────────────────────────────────────────────
@@ -601,8 +607,11 @@ def session_state(profile: str) -> str:
     """Return *profile*'s session state from metadata and store probes only."""
     from .. import config as cfg_mod
 
-    if "RVS_TOKEN" in os.environ:
+    source = control.credential_source()
+    if source == control.TOKEN:
         return TOKEN_ENV
+    if source == control.OIDC:
+        return CI_FEDERATION
     p = cfg_mod.load().profiles.get(profile)
     if p is None or not is_refreshable_credential_type(p.credential_type):
         return SIGNED_OUT
@@ -979,13 +988,17 @@ def _refresh_locked(
 def get_token(profile: str, *, refresh: bool = True) -> str | None:
     """Return the effective credential for *profile*.
 
-    RVS_TOKEN always wins and is intended for PAT/M2M automation. Local stored
-    credentials are short-lived CLI JWTs from the device login flow. Callers may
-    defer refresh so it can share their resource-request connection.
+    The source is chosen by :func:`control.credential_source`: an access token
+    in RVS_TOKEN, a CI workload session exchanged in memory, or the stored
+    device-login session (short-lived CLI JWTs). Callers may defer refresh so it
+    can share their resource-request connection.
     """
-    if "RVS_TOKEN" in os.environ:
+    source = control.credential_source()
+    if source == control.OIDC:
+        return control.workload_session(profile).session
+    if source == control.TOKEN:
         try:
-            return validate_public_token(os.environ["RVS_TOKEN"])
+            return validate_public_token(os.environ[control.ENV_TOKEN])
         except ValueError:
             from .. import output
 
@@ -1012,13 +1025,19 @@ def get_token(profile: str, *, refresh: bool = True) -> str | None:
 
 def credential_needs_refresh(profile: str) -> bool:
     """Return whether a stored expiring credential should refresh before use."""
-    return "RVS_TOKEN" not in os.environ and _stored_profile_expired(profile)
+    return control.credential_source() == control.SESSION and _stored_profile_expired(profile)
 
 
 def token_source(profile: str) -> str | None:
-    """Return where the effective credential for *profile* comes from."""
-    if "RVS_TOKEN" in os.environ:
-        return "RVS_TOKEN"
+    """Return where the effective credential for *profile* comes from.
+
+    ``RVS_TOKEN``, ``ci_federation``, or the name of the profile's store.
+    """
+    source = control.credential_source()
+    if source == control.TOKEN:
+        return control.ENV_TOKEN
+    if source == control.OIDC:
+        return CI_FEDERATION
     if _stored_profile_expired(profile):
         return None
     store = profile_store(profile)

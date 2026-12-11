@@ -71,7 +71,7 @@ rvs auth login
 rvs pip install requests
 ```
 
-`rvs` prints which mirror it uses on standard error. This automatic default applies only to a personal account signed in with `rvs auth login`, only to installs and other reads, and only to pypi, npm, and maven. Organization accounts, `RVS_TOKEN` automation, and publishing always use an explicit selection or `--rvs-target`. Choose a mirror explicitly, or another Ravenstash-provided source, with:
+`rvs` prints which mirror it uses on standard error. This automatic default applies only to a personal account signed in with `rvs auth login`, only to installs and other reads, and only to pypi, npm, and maven. Organization accounts, CI jobs (CI federation or `RVS_TOKEN`), and publishing always use an explicit selection or `--rvs-target`. Choose a mirror explicitly, or another Ravenstash-provided source, with:
 
 ```bash
 rvs art select mirror:pypiorg
@@ -97,14 +97,61 @@ In a protected automation job, use `--rvs-yes` with these wrapped tools. Deletio
 
 ## Use in CI
 
-Store a personal access token or an organization automation token as a CI secret and expose it as `RVS_TOKEN`. Commands then act for the account that owns the token, so the job needs no sign-in or account selection:
+A CI job signs in in one of two ways. Either way, commands act for one account, so the job needs no sign-in or account selection; a saved or shell account selection does not apply, and `RVS_ACCOUNT_REF`, if set, must name the same account.
+
+### CI federation (recommended)
+
+With CI federation the job stores no Ravenstash secret. Create a *workload* in the Ravenstash web app with a trust rule for your repository, then name it in `RVS_WORKLOAD`. `rvs` exchanges the CI provider's short-lived OIDC token for a 15-minute workload session, kept in memory, whenever a command needs one. Ravenstash accepts the token only when a trust rule matches the job, and the session can do no more than the trust's access ceiling allows. CI federation needs `rvs` 0.22.0 or later.
+
+GitHub Actions, with the `rvstash/setup-ravenstash` action pinned to a full commit SHA:
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: rvstash/setup-ravenstash@FULL_COMMIT_SHA # v0.3.0
+        with:
+          version: "0.22.0"
+          auth: oidc
+          workload: wk_7d2mq4xp
+      - run: rvs uv sync --rvs-target platform/packages
+```
+
+GitLab CI, where an `id_tokens:` block named `RVS_OIDC_TOKEN` hands the job its token; its `aud` must be the audience shown on the trust, normally the API origin:
+
+```yaml
+build:
+  id_tokens:
+    RVS_OIDC_TOKEN:
+      aud: https://api.ravenstash.com
+  variables:
+    RVS_WORKLOAD: wk_7d2mq4xp
+  script:
+    - curl -fsSL https://ravenstash.com/install.sh | RVS_INSTALL_METHOD=portable RVS_INSTALL_VERSION=0.22.0 bash
+    - export PATH="$HOME/.local/bin:$PATH"
+    - rvs auth ci check
+    - rvs uv sync --rvs-target platform/packages
+```
+
+`rvs auth ci check` exchanges once and shows the account, trust, and access ceiling, or why the job was refused, including a denial reference to look up in the workload's activity. With `--json`, a refusal is one JSON object on standard error with the error code, such as `WorkloadTrustDenied`, and `details.denial_ref`. `RVS_OIDC_TOKEN` and GitHub's token-request variables are never passed to the tools `rvs` runs, but any step of a job with `id-token: write` can request a token: give a publishing trust only to a job that runs no project or dependency code.
+
+### Access token
+
+Store a personal access token or an organization automation token as a masked CI secret and expose it as `RVS_TOKEN`:
 
 ```bash
 rvs pip install internal-sdk --rvs-target platform/packages
 rvs twine upload dist/* --rvs-target platform/packages --rvs-yes
 ```
 
-A saved or shell account selection does not apply while `RVS_TOKEN` is set, and `RVS_ACCOUNT_REF`, if set, must name the same account.
+Code a job runs, such as build backends, install scripts, and tests, can read every secret the job receives. Build and test with a token that has **Reader** permission, and publish from a separate job that runs no project code, with a **Publisher** token scoped to the target repository and kept in a protected environment.
+
+The [command reference](docs/command-reference.md#ci-sign-in) lists the variables, how `rvs` chooses between them, and the error codes and exit codes of CI sign-in failures.
 
 ## Inspect packages
 

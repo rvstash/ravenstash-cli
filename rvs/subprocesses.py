@@ -3,18 +3,22 @@
 import os
 from typing import TYPE_CHECKING
 
+from .auth.control import CHILD_EXCLUDED_VARIABLES
+
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 
-_CONTROL_CREDENTIAL_VARIABLES = ("RVS_TOKEN",)
-
-
 def child_environment(updates: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Copy the process environment without forwarding RVS control credentials."""
+    """Copy the process environment without anything that can authenticate as rvs.
+
+    The access token, the CI provider's OIDC token, and GitHub's token-request
+    variables are removed, so install scripts, tests, and `npm exec` cannot sign
+    in through rvs. Wrapped tools receive only their short-lived registry token.
+    """
     env = dict(os.environ)
-    for variable in _CONTROL_CREDENTIAL_VARIABLES:
+    for variable in CHILD_EXCLUDED_VARIABLES:
         env.pop(variable, None)
     if updates:
         env.update(updates)

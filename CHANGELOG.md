@@ -6,6 +6,20 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Added
+
+- CI federation: a CI job signs in without a stored Ravenstash secret. Set `RVS_WORKLOAD` to a workload reference (`wk_...`) and `rvs` exchanges the job's OIDC token, from `RVS_OIDC_TOKEN` or the GitHub Actions token request, for a 15-minute workload session held only in memory. It is exchanged when a command first needs it and again once when it expires. `RVS_OIDC_AUDIENCE` overrides the requested audience, which defaults to the API origin. This is the first release with CI federation.
+- `RVS_AUTH=token` or `RVS_AUTH=oidc` pins how a job signs in. Conflicting variables, such as both `RVS_TOKEN` and `RVS_WORKLOAD`, stop the first command that needs a credential with exit status 78; temporary CI sign-in failures exit with 75.
+- `rvs auth ci check` exchanges once and shows the account, workload, trust, provider, access ceiling, and authorization expiry, or the reason the job was refused, such as a trust denial with its `denial_ref`. `--json` prints the result on standard output and an error as JSON on standard error, with the Ravenstash API's error code, such as `WorkloadTrustDenied`, and its `details`.
+- `rvs auth status --check` and `rvs auth storage doctor --check` show the same exchange result. `rvs auth status` reports the new session state `ci_federation` with the workload, how the OIDC token is obtained, and the audience, without exchanging.
+- `rvs auth whoami` shows a CI workload as the actor, with its trust, provider, and access ceiling. Personal workloads are labelled "personal CI workload".
+
+### Changed
+
+- Wrapped tools no longer receive `RVS_OIDC_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, or `ACTIONS_ID_TOKEN_REQUEST_URL`, in addition to `RVS_TOKEN`, so they cannot sign in through `rvs`. `npm publish --provenance` through `rvs` is not supported.
+- `rvs auth login`, `rvs auth logout`, and `rvs account switch` refuse to run while `RVS_WORKLOAD` selects CI federation.
+- The Claude Code hook also guards `RVS_AUTH`, `RVS_WORKLOAD`, `RVS_OIDC_TOKEN`, and GitHub's token-request variables, and reports the `ci_federation` session state.
+
 ## [0.21.0] - 2026-12-08
 
 ### Added

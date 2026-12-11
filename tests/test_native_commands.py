@@ -2613,3 +2613,62 @@ def test_successful_or_untargeted_runs_never_read_usage(
     assert result.exit_code == returncode
     assert reads == []
     assert result.stderr == ""
+
+
+CI_FEDERATION_SECRETS = {
+    "RVS_OIDC_TOKEN": "header.payload.signature",
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.actions.example.test/req?api-version=2.0",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "github-request-secret",
+}
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["pip", "install", "demo"],
+        ["uv", "sync"],
+        ["npm", "ci"],
+        ["pnpm", "install"],
+        ["mvn", "verify"],
+        ["python", "-m", "build", "."],
+        ["twine", "--rvs-yes", "upload", "dist/demo-1.0.tar.gz"],
+    ],
+)
+def test_ci_federation_children_see_only_the_registry_token(
+    monkeypatch: Any, tmp_path: Path, argv: list[str]
+) -> None:
+    from datetime import UTC, datetime
+
+    from rvs.auth import control
+
+    _isolate_config(monkeypatch, tmp_path)
+    _mock_native_tools(monkeypatch)
+    monkeypatch.delenv("RVS_TOKEN")
+    monkeypatch.setenv("RVS_WORKLOAD", "wk_23456789")
+    for name, value in CI_FEDERATION_SECRETS.items():
+        monkeypatch.setenv(name, value)
+    session = control.WorkloadSession(
+        session="rvs_wis" + "A" * 43,
+        api_origin=STAGING_API_URL,
+        audience=STAGING_API_URL,
+        assertion_source="RVS_OIDC_TOKEN",
+        expires_at=datetime.now(UTC),
+        authorization_expires_at=datetime.now(UTC),
+        account={"ref": "ac_23456789", "handle": "staging", "type": "personal"},
+        workload={"ref": "wk_23456789", "name": "ci", "scenario": "personal_workload"},
+        trust={"ref": "ft_23456789", "provider": "github_actions", "access_ceiling": "read"},
+    )
+    monkeypatch.setattr(control, "workload_session", lambda profile=None, **_kwargs: session)
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "demo-1.0.tar.gz").write_bytes(b"demo")
+    calls: list[dict[str, Any]] = []
+    _capture_run(monkeypatch, calls)
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 0, result.output
+    env = calls[0]["env"]
+    for name in ("RVS_TOKEN", *CI_FEDERATION_SECRETS):
+        assert name not in env
+    assert not any("rvs_wis" in value for value in env.values())
+    assert not any(value == CI_FEDERATION_SECRETS["RVS_OIDC_TOKEN"] for value in env.values())
