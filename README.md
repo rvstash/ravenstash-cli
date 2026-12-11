@@ -138,7 +138,7 @@ build:
     - rvs uv sync --rvs-target platform/packages
 ```
 
-`rvs auth ci check` exchanges once and shows the account, trust, and access ceiling, or why the job was refused, including a denial reference to look up in the workload's activity. `RVS_OIDC_TOKEN` and GitHub's token-request variables are never passed to the tools `rvs` runs, but any step of a job with `id-token: write` can request a token: give a publishing trust only to a job that runs no project or dependency code.
+`rvs auth ci check` exchanges once and shows the account, trust, and access ceiling, or why the job was refused, including a denial reference to look up in the workload's activity. With `--json`, a refusal is one JSON object on standard error with the error code, such as `WorkloadTrustDenied`, and `details.denial_ref`. `RVS_OIDC_TOKEN` and GitHub's token-request variables are never passed to the tools `rvs` runs, but any step of a job with `id-token: write` can request a token: give a publishing trust only to a job that runs no project or dependency code.
 
 ### Access token
 
@@ -151,7 +151,7 @@ rvs twine upload dist/* --rvs-target platform/packages --rvs-yes
 
 Code a job runs, such as build backends, install scripts, and tests, can read every secret the job receives. Build and test with a token that has **Reader** permission, and publish from a separate job that runs no project code, with a **Publisher** token scoped to the target repository and kept in a protected environment.
 
-The [command reference](docs/command-reference.md#ci-sign-in) lists the variables, how `rvs` chooses between them, and the exit codes of CI sign-in failures.
+The [command reference](docs/command-reference.md#ci-sign-in) lists the variables, how `rvs` chooses between them, and the error codes and exit codes of CI sign-in failures.
 
 ## Inspect packages
 

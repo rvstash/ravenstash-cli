@@ -77,6 +77,24 @@ def error(status: int, code: str, message: str = "refused", **details: object) -
     return httpx.Response(status, json=body)
 
 
+def refusal(
+    status: int,
+    code: str,
+    message: str = "refused",
+    *,
+    reason: str | None = None,
+    denial_ref: str | None = None,
+    retry_after: int | None = None,
+) -> httpx.Response:
+    """A workload exchange error as the API sends it: every `details` key, null when unused."""
+    response = error(
+        status, code, message, reason=reason, denial_ref=denial_ref, retry_after=retry_after
+    )
+    if retry_after is not None:
+        response.headers["Retry-After"] = str(retry_after)
+    return response
+
+
 class FakeRavenstash:
     """A Ravenstash API and a GitHub token service behind one mock transport."""
 
@@ -288,7 +306,7 @@ def test_every_row_of_the_resolution_table(
         control.credential_source()
     assert expected in str(raised.value)
     assert raised.value.exit_code == control.FEDERATION_CONFIG_EXIT_CODE == 78
-    assert raised.value.code == "federation_config_invalid"
+    assert raised.value.code == "FederationConfigInvalid"
 
 
 def test_an_empty_rvs_auth_counts_as_unset(monkeypatch, home) -> None:
@@ -481,7 +499,7 @@ def test_one_exchange_serves_every_call_of_the_process(oidc) -> None:
 
 
 def test_an_expired_session_is_exchanged_again_once(github) -> None:
-    github.api_replies = [error(401, "workload_session_expired", "expired")]
+    github.api_replies = [error(401, "WorkloadSessionExpired", "expired")]
     client = ApiClient.from_profile()
 
     assert client.get("/v0/platform/me").json()["principal_type"] == "automation"
@@ -499,7 +517,7 @@ def test_an_expired_session_is_exchanged_again_once(github) -> None:
 
 
 def test_a_second_expiry_is_fatal(oidc) -> None:
-    oidc.api_replies = [error(401, "workload_session_expired")] * 2
+    oidc.api_replies = [error(401, "WorkloadSessionExpired")] * 2
     with pytest.raises(ApiError) as raised:
         ApiClient.from_profile().get("/v0/platform/me")
     assert raised.value.status_code == 401
@@ -531,29 +549,43 @@ def test_a_session_near_its_end_is_replaced_before_use(oidc) -> None:
     ("reply", "exit_code", "message"),
     [
         (
-            error(401, "workload_assertion_invalid", reason="expired"),
+            refusal(401, "WorkloadAssertionInvalid", reason="expired"),
             78,
             "outside its validity period",
         ),
         (
-            error(401, "workload_assertion_invalid", reason="signature"),
+            refusal(401, "WorkloadAssertionInvalid", reason="signature"),
             78,
             "refused this job's OIDC token (signature)",
         ),
         (
-            error(403, "workload_trust_denied", denial_ref="dn_23456789"),
+            refusal(403, "WorkloadTrustDenied", denial_ref="dn_23456789"),
             78,
             f"No trust rule of workload {WORKLOAD} matches this job (denial dn_23456789)",
         ),
-        (error(403, "workload_unavailable"), 78, "disabled, revoked, or deleted"),
-        (error(404, "workload_not_found"), 78, f"Workload {WORKLOAD} was not found at {API}"),
-        (error(400, "workload_request_invalid", "bad body"), 78, "Ravenstash said: bad body"),
-        (error(503, "workload_issuer_unavailable"), 75, "signing keys are unavailable"),
-        (error(503, "workload_exchange_disabled"), 75, "CI federation is turned off"),
-        (error(429, "rate_limited"), 75, "Too many CI exchanges"),
+        (refusal(403, "WorkloadUnavailable"), 78, "disabled, revoked, or deleted"),
+        (refusal(404, "WorkloadNotFound"), 78, f"Workload {WORKLOAD} was not found at {API}"),
+        (
+            error(
+                422,
+                "ValidationFailed",
+                "The workload exchange request is invalid",
+                errors=[{"location": ["body", "assertion"], "message": "too long", "type": "x"}],
+            ),
+            78,
+            "Ravenstash said: The workload exchange request is invalid (too long)",
+        ),
+        (refusal(503, "WorkloadIssuerUnavailable"), 75, "signing keys are unavailable"),
+        (refusal(503, "WorkloadExchangeDisabled"), 75, "CI federation is turned off"),
+        (refusal(429, "RateLimited"), 75, "Too many CI exchanges"),
         (httpx.Response(429), 75, "Too many CI exchanges"),
         (httpx.Response(500, text="oops"), 75, "The CI exchange failed: HTTP 500"),
-        (error(409, "something_new"), 1, "HTTP 409 something_new"),
+        (
+            error(503, "CentralUnavailable", "Central is unavailable"),
+            75,
+            "HTTP 503 CentralUnavailable. Ravenstash said: Central is unavailable",
+        ),
+        (error(409, "Conflict"), 1, "HTTP 409 Conflict"),
     ],
 )
 def test_every_error_code_maps_to_a_message_and_exit_code(oidc, reply, exit_code, message) -> None:
@@ -564,19 +596,19 @@ def test_every_error_code_maps_to_a_message_and_exit_code(oidc, reply, exit_code
 
 
 def test_the_entry_point_maps_errors_of_any_command(monkeypatch, oidc) -> None:
-    oidc.exchange_replies = [error(403, "workload_trust_denied", denial_ref="dn_23456789")]
+    oidc.exchange_replies = [refusal(403, "WorkloadTrustDenied", denial_ref="dn_23456789")]
     assert _main(monkeypatch, "art", "token", "mint", "--target", "platform/packages") == 78
 
 
 def test_an_audience_mismatch_shows_both_audiences(monkeypatch, oidc) -> None:
     monkeypatch.setenv("RVS_OIDC_TOKEN", assertion("https://elsewhere.example.test"))
-    oidc.exchange_replies = [error(401, "workload_assertion_invalid", reason="audience_mismatch")]
+    oidc.exchange_replies = [refusal(401, "WorkloadAssertionInvalid", reason="audience_mismatch")]
 
     result = runner.invoke(app, ["auth", "ci", "check", "--json"])
 
     assert result.exit_code == 78
     failure = _stderr_json(result)
-    assert failure["code"] == "workload_assertion_invalid"
+    assert failure["code"] == "WorkloadAssertionInvalid"
     assert failure["details"] == {
         "reason": "audience_mismatch",
         "expected_audience": API,
@@ -587,7 +619,7 @@ def test_an_audience_mismatch_shows_both_audiences(monkeypatch, oidc) -> None:
 
 
 def test_a_trust_denial_json_error_carries_the_denial_reference(oidc) -> None:
-    oidc.exchange_replies = [error(403, "workload_trust_denied", denial_ref="dn_23456789")]
+    oidc.exchange_replies = [refusal(403, "WorkloadTrustDenied", denial_ref="dn_23456789")]
 
     result = runner.invoke(app, ["auth", "ci", "check", "--json"])
 
@@ -596,7 +628,7 @@ def test_a_trust_denial_json_error_carries_the_denial_reference(oidc) -> None:
     assert _stderr_json(result) == {
         "level": "error",
         "message": _stderr_json(result)["message"],
-        "code": "workload_trust_denied",
+        "code": "WorkloadTrustDenied",
         "http_status": 403,
         "details": {"denial_ref": "dn_23456789"},
         "request_id": "req_123",
@@ -607,7 +639,7 @@ def test_a_trust_denial_json_error_carries_the_denial_reference(oidc) -> None:
 def test_rate_limits_honour_retry_after_within_the_budget(monkeypatch, oidc) -> None:
     waits: list[float] = []
     monkeypatch.setattr(control.time, "sleep", waits.append)
-    limited = error(429, "rate_limited")
+    limited = refusal(429, "RateLimited")
     limited.headers["Retry-After"] = "2"
     oidc.exchange_replies = [limited]
 
@@ -620,7 +652,7 @@ def test_rate_limits_honour_retry_after_within_the_budget(monkeypatch, oidc) -> 
 def test_a_retry_after_beyond_the_budget_is_reported(monkeypatch, oidc) -> None:
     waits: list[float] = []
     monkeypatch.setattr(control.time, "sleep", waits.append)
-    limited = error(429, "rate_limited")
+    limited = refusal(429, "RateLimited")
     limited.headers["Retry-After"] = "45"
     oidc.exchange_replies = [limited]
 
@@ -632,6 +664,22 @@ def test_a_retry_after_beyond_the_budget_is_reported(monkeypatch, oidc) -> None:
     assert raised.value.details["retry_after"] == 45.0
 
 
+def test_a_retry_after_in_the_details_is_reported_without_the_header(monkeypatch, oidc) -> None:
+    monkeypatch.setattr(control.time, "sleep", lambda _seconds: None)
+    oidc.exchange_replies = [refusal(429, "RateLimited", retry_after=45)]
+    oidc.exchange_replies[0].headers.pop("Retry-After")
+    oidc.exchange_replies *= 3
+
+    result = runner.invoke(app, ["auth", "ci", "check", "--json"])
+
+    assert result.exit_code == 75
+    failure = _stderr_json(result)
+    assert failure["code"] == "RateLimited"
+    assert failure["details"] == {"retry_after": 45.0}
+    assert failure["retryable"] is True
+    assert "Retry after 45 seconds" in failure["message"]
+
+
 def test_connection_failures_are_retried_then_temporary(monkeypatch, oidc) -> None:
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
@@ -640,7 +688,7 @@ def test_connection_failures_are_retried_then_temporary(monkeypatch, oidc) -> No
     with pytest.raises(control.FederationError) as raised:
         control.workload_session()
     assert raised.value.exit_code == 75
-    assert raised.value.code == "workload_exchange_unreachable"
+    assert raised.value.code == "WorkloadExchangeUnreachable"
 
 
 @pytest.mark.parametrize(
@@ -656,7 +704,7 @@ def test_an_invalid_exchange_response_is_refused(oidc, payload) -> None:
     oidc.exchange_replies = [httpx.Response(200, json={**oidc.session_payload(API), **payload})]
     with pytest.raises(control.FederationError) as raised:
         control.workload_session()
-    assert raised.value.code == "workload_exchange_invalid_response"
+    assert raised.value.code == "WorkloadExchangeInvalidResponse"
     assert "rvs_" not in str(raised.value)
 
 
@@ -706,7 +754,7 @@ def test_ci_check_needs_ci_federation(monkeypatch, server) -> None:
     monkeypatch.setenv("RVS_TOKEN", ACCOUNT_TOKEN)
     result = runner.invoke(app, ["auth", "ci", "check", "--json"])
     assert result.exit_code == 78
-    assert _stderr_json(result)["code"] == "federation_config_invalid"
+    assert _stderr_json(result)["code"] == "FederationConfigInvalid"
 
 
 def test_status_and_doctor_check_show_the_trust(oidc) -> None:
@@ -739,7 +787,7 @@ def test_status_reports_a_missing_token_with_the_config_exit_code(monkeypatch, s
 
 
 def test_status_check_reports_a_refused_exchange(oidc) -> None:
-    oidc.exchange_replies = [error(404, "workload_not_found")]
+    oidc.exchange_replies = [refusal(404, "WorkloadNotFound")]
     result = runner.invoke(app, ["auth", "status", "--check"])
     assert result.exit_code == 78
     assert "Authenticated" in result.stdout

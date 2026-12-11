@@ -75,7 +75,7 @@ An empty `RVS_TOKEN` counts as unset only with `RVS_AUTH=oidc`; otherwise it is 
 
 `rvs` gets the OIDC token from `RVS_OIDC_TOKEN` when it is set. Otherwise, in GitHub Actions, it requests one for the audience from `ACTIONS_ID_TOKEN_REQUEST_URL` with `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which GitHub sets only for jobs with `permissions: id-token: write` (never for pull requests from forks), and requests a fresh one for every exchange. Without either, the command stops before any network call and says what the job needs: the `id-token: write` permission in GitHub Actions, an `id_tokens:` block named `RVS_OIDC_TOKEN` in GitLab CI, or `RVS_OIDC_TOKEN` elsewhere. `rvs` does not verify the token; Ravenstash does.
 
-The exchange happens once per `rvs` process, when a command first needs the credential, and its session is used for that profile's API only. When the API reports the session expired, `rvs` exchanges again once and repeats the call. The session, the OIDC token, and the registry addresses the exchange returns stay in the process's memory: nothing is written to the profile, a credential store, a file, or the environment. The session acts for the workload's account only, as an access token does; there is no device refresh, no default mirror, and no account switch. `rvs auth login`, `rvs auth logout`, and `rvs account switch` refuse to run while `RVS_WORKLOAD` selects CI federation.
+The exchange happens once per `rvs` process, when a command first needs the credential, and its session is used for that profile's API only. When the API reports the session expired (`401 WorkloadSessionExpired`), `rvs` exchanges again once and repeats the call. The session, the OIDC token, and the registry addresses the exchange returns stay in the process's memory: nothing is written to the profile, a credential store, a file, or the environment. The session acts for the workload's account only, as an access token does; there is no device refresh, no default mirror, and no account switch. `rvs auth login`, `rvs auth logout`, and `rvs account switch` refuse to run while `RVS_WORKLOAD` selects CI federation.
 
 `rvs auth status` shows the workload, how the OIDC token is obtained (requested from GitHub Actions, or `RVS_OIDC_TOKEN`), and the audience without exchanging; `--check` adds the exchange's account, trust, provider, access ceiling, and authorization expiry. `rvs auth storage doctor --check` shows the same rows. Neither ever prints the OIDC token or the session.
 
@@ -96,17 +96,17 @@ When CI federation cannot sign in, the command stops with a message on stderr. W
 
 | Code | Meaning | Exit status |
 | --- | --- | --- |
-| `federation_config_invalid` | The variables conflict, or `RVS_WORKLOAD` or `RVS_AUTH` is malformed. | 78 |
-| `oidc_token_missing` | The job has no OIDC token; the message names the fix for GitHub Actions or GitLab CI. | 78 |
-| `oidc_token_request_failed` | GitHub Actions refused the token request (78) or failed after two retries (75). | 78 or 75 |
-| `workload_assertion_invalid` | Ravenstash refused the OIDC token; `details.reason` says why. For `audience_mismatch`, `details` also has `expected_audience` and `received_audience`. | 78 |
-| `workload_trust_denied` | No trust rule of the workload matches the job. `details.denial_ref` (`dn_...`) finds the denial in the workload's activity in the web app. | 78 |
-| `workload_not_found`, `workload_unavailable` | The workload does not exist at this API, or is disabled, revoked, or deleted. | 78 |
-| `workload_request_invalid` | Ravenstash refused the request's shape. | 78 |
-| `workload_issuer_unavailable`, `workload_exchange_disabled`, `rate_limited` | Temporary; retry the job. A `Retry-After` of up to 30 seconds is waited for first. | 75 |
-| `workload_exchange_unreachable`, `workload_exchange_invalid_response` | The API could not be reached, or answered unexpectedly. | 75 |
+| `FederationConfigInvalid` | The variables conflict, or `RVS_WORKLOAD` or `RVS_AUTH` is malformed. | 78 |
+| `OidcTokenMissing` | The job has no OIDC token; the message names the fix for GitHub Actions or GitLab CI. | 78 |
+| `OidcTokenRequestFailed` | GitHub Actions refused the token request (78) or failed after two retries (75). | 78 or 75 |
+| `WorkloadAssertionInvalid` | Ravenstash refused the OIDC token; `details.reason` says why, such as `expired` or `audience_mismatch`. For `audience_mismatch`, `details` also has `expected_audience` and `received_audience`. | 78 |
+| `WorkloadTrustDenied` | No trust rule of the workload matches the job. `details.denial_ref` (`dn_...`) finds the denial in the workload's activity in the web app. | 78 |
+| `WorkloadNotFound`, `WorkloadUnavailable` | The workload does not exist at this API, or is disabled, revoked, or deleted. | 78 |
+| `ValidationFailed` | Ravenstash refused the request's shape. | 78 |
+| `WorkloadIssuerUnavailable`, `WorkloadExchangeDisabled`, `RateLimited` | Temporary; retry the job. A `Retry-After` of up to 30 seconds is waited for first; a longer one is reported in `details.retry_after`. | 75 |
+| `WorkloadExchangeUnreachable`, `WorkloadExchangeInvalidResponse` | The API could not be reached, or answered unexpectedly. | 75 |
 
-Status 78 means the job's configuration or the workload's trust must change, and 75 that a retry may succeed. Status 69 stays reserved for credential-store states.
+Any other error from the Ravenstash API keeps its code: a `5xx` answer, such as `503 CentralUnavailable`, exits with 75, and any other with 1. Status 78 means the job's configuration or the workload's trust must change, and 75 that a retry may succeed. Status 69 stays reserved for credential-store states.
 
 ## Accounts and the current repository
 

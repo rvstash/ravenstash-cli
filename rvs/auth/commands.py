@@ -911,7 +911,7 @@ def ci_check(
             raise auth_mod.FederationError(
                 "`rvs auth ci check` checks CI federation: set RVS_WORKLOAD to the workload "
                 "reference (wk_...) and remove RVS_TOKEN.",
-                code="federation_config_invalid",
+                code="FederationConfigInvalid",
             )
         session = auth_mod.workload_session(_target_profile(profile, cfg_mod.load()))
     except auth_mod.FederationError as exc:
