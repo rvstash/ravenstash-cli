@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Fixed
+
+- Root `--json` output and messages keep `:name:` sequences such as `:ok:` as text instead of turning them into emoji.
+
 ## [0.21.0] - 2026-12-08
 
 ### Added

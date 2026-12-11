@@ -17,8 +17,8 @@ from rich.text import Text
 from .account.handles import typed_handle
 
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(stderr=True, emoji=False)
 _json_enabled = False
 # C0 and C1 controls other than tab and newline, including ESC and DEL.
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
