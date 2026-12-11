@@ -59,7 +59,12 @@ def main() -> None:
 
 
 def _run_app() -> None:
-    from .auth import STORE_STATE_EXIT_CODE, StoreConflictError, StoreStateError
+    from .auth import (
+        STORE_STATE_EXIT_CODE,
+        FederationError,
+        StoreConflictError,
+        StoreStateError,
+    )
     from .auth.stores import StoreError
     from .cli import app
     from .client import ApiRouteRetiredError
@@ -76,6 +81,11 @@ def _run_app() -> None:
             exit_code=STORE_STATE_EXIT_CODE,
             fields={"session_state": exc.state, "credential_store": exc.store},
         )
+    except FederationError as exc:
+        from . import output
+
+        # CI federation's configuration, or the exchange, failed: say why and how to fix it.
+        output.fatal(str(exc), exit_code=exc.exit_code, fields=exc.error_fields())
     except (StoreConflictError, StoreError) as exc:
         from . import output
 

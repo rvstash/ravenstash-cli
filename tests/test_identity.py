@@ -1083,6 +1083,7 @@ ALLOWED = {
 # configuration. Every other variable with that prefix is a finding.
 USER_ENVIRONMENT = {
     r"RVS_TOKEN|RVS_ACCOUNT_REF|RVS_SESSION_ID": "credentials and the acting account",
+    r"RVS_AUTH|RVS_WORKLOAD|RVS_OIDC_TOKEN|RVS_OIDC_AUDIENCE": "CI federation",
     r"RVS_HOME|RVS_ENV_FILE|RVS_DIR": "locations of user state and configuration",
     r"RVS_PROFILE(?:_[A-Z_]*)?|RVS_API_URL|RVS_REPOSITORY_DOMAIN": "profile and endpoint selection",
     r"RVS_CREDENTIAL_STORE|RVS_GITHUB_TOKEN|RVS_RUNTIME_TARGET": "credential store and downloads",

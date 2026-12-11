@@ -32,8 +32,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
 
-_CONTROL_CREDENTIAL_VARIABLES = ("RVS_TOKEN",)
-
 _WINDOWS = os.name == "nt"
 _STATUS_CONTROL_C_EXIT = 0xC000013A
 
@@ -105,14 +103,20 @@ class SignalExit(SystemExit):
 
 
 def child_environment(updates: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Copy the process environment for a child process.
+    """Copy the process environment without anything that can authenticate as rvs.
 
-    RVS control credentials are not forwarded, and in the frozen Linux build
-    the library path the bundle's bootloader set for rvs itself is undone, so
-    tools never load rvs's bundled libraries.
+    The access token, the CI provider's OIDC token, and GitHub's token-request
+    variables are removed, so install scripts, tests, and `npm exec` cannot sign
+    in through rvs. Wrapped tools receive only their short-lived registry token.
+    In the frozen Linux build the library path the bundle's bootloader set for
+    rvs itself is undone, so tools never load rvs's bundled libraries.
     """
+    # Imported here: the auth package launches programs through this module, and
+    # the entry point loads this module before the CLI.
+    from .auth.control import CHILD_EXCLUDED_VARIABLES
+
     env = dict(os.environ)
-    for variable in _CONTROL_CREDENTIAL_VARIABLES:
+    for variable in CHILD_EXCLUDED_VARIABLES:
         env.pop(variable, None)
     _restore_library_path(env)
     if updates:

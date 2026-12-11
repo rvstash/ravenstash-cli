@@ -1,0 +1,721 @@
+"""The control credential: what rvs sends to the Ravenstash API, and where it comes from.
+
+Package tools never see the control credential; each wrapped run gets a
+short-lived ``rvs_slt`` registry token instead. The control credential has three
+sources:
+
+- ``token``: an account token in ``RVS_TOKEN``;
+- ``oidc``: CI federation. The CI provider's OIDC identity token (the
+  *assertion*) is exchanged for a short-lived workload session (``rvs_wis``)
+  that lives only in this process's memory;
+- ``session``: the profile's stored device-login session.
+
+Choosing the source reads only the environment, and a conflicting environment
+stops the first command that needs a credential. A CI federation exchange is
+made lazily, once per process and API origin, on the first call that needs a
+credential, and again only when the session expires. Neither the assertion nor
+the session is ever written anywhere: not to the profile, a credential store, a
+file, or the environment of a child process.
+"""
+
+import base64
+import binascii
+import json
+import os
+import random
+import re
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+from urllib.parse import quote
+
+import httpx2 as httpx
+
+from ..api import (
+    ApiVersionMismatchError,
+    api_url,
+    platform_path,
+    retry_after_seconds,
+    validate_api_version,
+)
+
+
+Source = Literal["token", "oidc", "session"]
+TOKEN: Source = "token"
+OIDC: Source = "oidc"
+SESSION: Source = "session"
+
+ENV_TOKEN = "RVS_TOKEN"
+ENV_AUTH = "RVS_AUTH"
+ENV_WORKLOAD = "RVS_WORKLOAD"
+ENV_OIDC_TOKEN = "RVS_OIDC_TOKEN"
+ENV_OIDC_AUDIENCE = "RVS_OIDC_AUDIENCE"
+GITHUB_REQUEST_URL = "ACTIONS_ID_TOKEN_REQUEST_URL"
+GITHUB_REQUEST_TOKEN = "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+
+# Variables that can authenticate to Ravenstash, directly or by minting an
+# assertion. Wrapped package tools, install scripts, and test runners never get them.
+CHILD_EXCLUDED_VARIABLES = (ENV_TOKEN, ENV_OIDC_TOKEN, GITHUB_REQUEST_TOKEN, GITHUB_REQUEST_URL)
+
+# How the assertion was obtained (`rvs auth ci check --json`'s `assertion_source`).
+ASSERTION_FROM_ENV = "RVS_OIDC_TOKEN"
+ASSERTION_FROM_GITHUB = "github_actions"
+
+# sysexits: the job's configuration must change (EX_CONFIG), or the failure is
+# temporary and the job can be retried (EX_TEMPFAIL). 69 stays the store-state code.
+FEDERATION_CONFIG_EXIT_CODE = 78
+FEDERATION_TEMPORARY_EXIT_CODE = 75
+
+WORKLOAD_SESSION_EXPIRED = "workload_session_expired"
+
+_WORKLOAD_REF = re.compile(r"wk_[23456789abcdefghijkmnpqrstuvwxyz]{8}")
+_SESSION_FORMAT = re.compile(r"rvs_wis[A-Za-z0-9_-]{43}")
+_GITHUB_TIMEOUT_SECONDS = 10.0
+_GITHUB_BACKOFF_SECONDS = (0.5, 1.0)
+_EXCHANGE_TIMEOUT_SECONDS = 15.0
+_EXCHANGE_ATTEMPTS = 3
+_EXCHANGE_BACKOFF_SECONDS = (0.5, 2.0)
+_RETRYABLE_EXCHANGE_STATUSES = frozenset({429, 502, 503, 504})
+# A session this close to its end is exchanged again before use.
+_EXPIRY_SKEW = timedelta(seconds=30)
+_TEMPORARY_CODES = frozenset(
+    {"workload_issuer_unavailable", "workload_exchange_disabled", "rate_limited"}
+)
+_REFUSAL_CODES = frozenset(
+    {
+        "workload_request_invalid",
+        "workload_assertion_invalid",
+        "workload_trust_denied",
+        "workload_unavailable",
+        "workload_not_found",
+    }
+)
+
+
+class FederationError(Exception):
+    """CI federation cannot provide a credential; the command stops.
+
+    Deliberately not a ``RuntimeError`` or ``ValueError``: command handlers that
+    catch those must let it reach the entry point, which prints the message and
+    exits with :attr:`exit_code`. Messages never contain the assertion or session.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        exit_code: int = FEDERATION_CONFIG_EXIT_CODE,
+        http_status: int | None = None,
+        details: dict[str, object] | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.exit_code = exit_code
+        self.http_status = http_status
+        self.details = {key: value for key, value in (details or {}).items() if value is not None}
+        self.request_id = request_id
+
+    @property
+    def retryable(self) -> bool:
+        return self.exit_code == FEDERATION_TEMPORARY_EXIT_CODE
+
+    def error_fields(self) -> dict[str, object]:
+        """Fields of a ``--json`` error, in the shape API errors use."""
+        fields: dict[str, object] = {"code": self.code}
+        if self.http_status is not None:
+            fields["http_status"] = self.http_status
+        if self.details:
+            fields["details"] = dict(self.details)
+        if self.request_id:
+            fields["request_id"] = self.request_id
+        fields["retryable"] = self.retryable
+        return fields
+
+
+def _config_error(message: str) -> FederationError:
+    return FederationError(message, code="federation_config_invalid")
+
+
+# ── source selection ──────────────────────────────────────────────────────────
+
+
+def credential_source() -> Source:
+    """Return the control credential's source, or stop on a conflicting environment.
+
+    ``RVS_AUTH`` pins the source; without it, ``RVS_TOKEN`` selects a token and
+    ``RVS_WORKLOAD`` selects CI federation. A stored session is used only when
+    none of the three is set. An empty ``RVS_TOKEN`` counts as unset only with
+    ``RVS_AUTH=oidc``; otherwise it is a token that fails validation.
+    """
+    pinned = os.environ.get(ENV_AUTH, "").strip().lower()
+    token_set = ENV_TOKEN in os.environ
+    token = os.environ.get(ENV_TOKEN, "")
+    workload = os.environ.get(ENV_WORKLOAD, "").strip()
+    if not pinned:
+        if token_set and workload:
+            raise _config_error(
+                "Both RVS_TOKEN and RVS_WORKLOAD are set; remove one. RVS_WORKLOAD signs in "
+                "with CI federation, RVS_TOKEN with an access token."
+            )
+        if token_set:
+            return TOKEN
+        if workload:
+            _require_workload_ref(workload)
+            return OIDC
+        return SESSION
+    if pinned == TOKEN:
+        if not token:
+            raise _config_error(
+                "This job is configured for token authentication (RVS_AUTH=token), but "
+                "RVS_TOKEN is empty. Pass the access token from a CI secret."
+            )
+        if workload:
+            raise _config_error(
+                "This job is configured for token authentication (RVS_AUTH=token), but "
+                "RVS_WORKLOAD is also set; remove RVS_WORKLOAD."
+            )
+        return TOKEN
+    if pinned == OIDC:
+        if token:
+            raise _config_error(
+                "This job is configured for OIDC (RVS_AUTH=oidc); remove RVS_TOKEN."
+            )
+        if not workload:
+            raise _config_error(
+                "RVS_WORKLOAD is required: this job is configured for OIDC (RVS_AUTH=oidc). "
+                "Set it to the workload reference (wk_...) shown in the Ravenstash web app."
+            )
+        _require_workload_ref(workload)
+        return OIDC
+    raise _config_error("RVS_AUTH must be `token` or `oidc`; unset it to choose automatically.")
+
+
+def _require_workload_ref(value: str) -> str:
+    if not _WORKLOAD_REF.fullmatch(value):
+        raise _config_error(
+            "RVS_WORKLOAD must be a workload reference such as wk_23456789, as shown in the "
+            "Ravenstash web app."
+        )
+    return value
+
+
+def workload_ref() -> str:
+    """Return the validated ``RVS_WORKLOAD`` reference."""
+    return _require_workload_ref(os.environ.get(ENV_WORKLOAD, "").strip())
+
+
+def is_automation() -> bool:
+    """Return whether rvs acts as automation (a token or a CI workload), not a person."""
+    return credential_source() != SESSION
+
+
+def identity_key() -> str | None:
+    """Return what distinguishes one control credential's identity within a process."""
+    source = credential_source()
+    if source == TOKEN:
+        return os.environ.get(ENV_TOKEN)
+    if source == OIDC:
+        return f"workload:{workload_ref()}"
+    return None
+
+
+def automation_label() -> str:
+    """Name the automation credential in messages: the variable that selects it."""
+    if credential_source() == OIDC:
+        return f"workload {workload_ref()} (RVS_WORKLOAD)"
+    return ENV_TOKEN
+
+
+# ── the assertion ─────────────────────────────────────────────────────────────
+
+
+def audience(api_base_url: str) -> str:
+    """Return the audience requested for the assertion: the API origin by default."""
+    override = os.environ.get(ENV_OIDC_AUDIENCE, "").strip()
+    if override:
+        return override
+    from .. import config as cfg_mod
+
+    return cfg_mod.api_origin(api_base_url)
+
+
+def assertion_source() -> str | None:
+    """Return how an assertion would be obtained, without any network call."""
+    if os.environ.get(ENV_OIDC_TOKEN, "").strip():
+        return ASSERTION_FROM_ENV
+    if os.environ.get(GITHUB_REQUEST_URL) and os.environ.get(GITHUB_REQUEST_TOKEN):
+        return ASSERTION_FROM_GITHUB
+    return None
+
+
+def missing_assertion_error(requested_audience: str) -> FederationError:
+    """Explain how this CI environment can provide an OIDC token."""
+    prefix = (
+        "CI federation (RVS_WORKLOAD) needs this job's OIDC identity token, and there is none. "
+    )
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        fix = (
+            "Add `permissions: id-token: write` to this job (pull requests from forks never "
+            "get one)."
+        )
+    elif os.environ.get("GITLAB_CI") == "true":
+        fix = (
+            "Add an `id_tokens:` block named RVS_OIDC_TOKEN with "
+            f"`aud: {requested_audience}` to this job."
+        )
+    else:
+        fix = "Set RVS_OIDC_TOKEN to the OIDC token your CI provider issued for this job."
+    return FederationError(prefix + fix, code="oidc_token_missing")
+
+
+def _assertion(requested_audience: str) -> tuple[str, str]:
+    """Return a fresh assertion and how it was obtained."""
+    source = assertion_source()
+    if source == ASSERTION_FROM_ENV:
+        return os.environ[ENV_OIDC_TOKEN].strip(), source
+    if source == ASSERTION_FROM_GITHUB:
+        return _github_assertion(requested_audience), source
+    raise missing_assertion_error(requested_audience)
+
+
+def _github_assertion(requested_audience: str) -> str:
+    """Request a GitHub Actions OIDC token for *requested_audience*.
+
+    Retries twice on a server error or a connection failure. A refusal means the
+    job has no ``id-token: write`` permission.
+    """
+    from ..client import rvs_user_agent
+
+    base = os.environ[GITHUB_REQUEST_URL]
+    separator = "&" if "?" in base else "?"
+    url = f"{base}{separator}audience={quote(requested_audience, safe='')}"
+    headers = {
+        "Authorization": f"bearer {os.environ[GITHUB_REQUEST_TOKEN]}",
+        "Accept": "application/json",
+        "User-Agent": rvs_user_agent(),
+    }
+    problem = "no response"
+    with httpx.Client(timeout=_GITHUB_TIMEOUT_SECONDS) as client:
+        for attempt in range(len(_GITHUB_BACKOFF_SECONDS) + 1):
+            try:
+                response = client.get(url, headers=headers)
+            except httpx.TimeoutException:
+                problem = "timed out"
+            except httpx.TransportError:
+                problem = "connection failed"
+            else:
+                if response.status_code >= 500:
+                    problem = f"HTTP {response.status_code}"
+                elif not response.is_success:
+                    raise FederationError(
+                        "GitHub Actions refused this job's OIDC token request "
+                        f"(HTTP {response.status_code}). Check that the job has "
+                        "`permissions: id-token: write`; pull requests from forks never get one.",
+                        code="oidc_token_request_failed",
+                        http_status=response.status_code,
+                    )
+                else:
+                    value = _github_token_value(response)
+                    if value is None:
+                        raise FederationError(
+                            "GitHub Actions returned an unreadable OIDC token response; "
+                            "retry the job.",
+                            code="oidc_token_request_failed",
+                            exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
+                        )
+                    return value
+            if attempt < len(_GITHUB_BACKOFF_SECONDS):
+                time.sleep(_GITHUB_BACKOFF_SECONDS[attempt])
+    raise FederationError(
+        f"Could not get this job's OIDC token from GitHub Actions ({problem}); retry the job.",
+        code="oidc_token_request_failed",
+        exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
+    )
+
+
+def _github_token_value(response: httpx.Response) -> str | None:
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    value = payload.get("value") if isinstance(payload, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
+def unverified_claims(assertion: str) -> dict[str, object]:
+    """Decode an assertion's payload for messages only; it is never trusted.
+
+    Ravenstash verifies the signature. rvs reads claims such as ``aud`` only to
+    explain a refusal.
+    """
+    try:
+        payload = assertion.split(".")[1]
+        decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        claims = json.loads(decoded)
+    except IndexError, ValueError, binascii.Error, UnicodeDecodeError:
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def _claimed_audience(assertion: str) -> str | None:
+    value = unverified_claims(assertion).get("aud")
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return ", ".join(value)
+    return None
+
+
+# ── the exchange ──────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class WorkloadSession:
+    """A workload session held in memory for one API origin; never persisted."""
+
+    session: str = field(repr=False)
+    api_origin: str
+    audience: str
+    assertion_source: str
+    expires_at: datetime
+    authorization_expires_at: datetime
+    # ``{ref, handle, type}``, the shape of an API account summary.
+    account: dict[str, str]
+    workload: dict[str, str]
+    trust: dict[str, str]
+    registry_endpoints: object = field(default=None, repr=False, compare=False)
+
+    def expires_soon(self) -> bool:
+        return self.expires_at - _EXPIRY_SKEW <= datetime.now(UTC)
+
+    def summary(self) -> dict[str, object]:
+        """Return the exchange result without the session (`rvs auth ci check --json`)."""
+        return {
+            "account": {
+                "ref": self.account["ref"],
+                "kind": self.account["type"],
+                "handle": self.account["handle"],
+            },
+            "workload": dict(self.workload),
+            "trust": dict(self.trust),
+            "expires_at": self.expires_at.isoformat(),
+            "authorization_expires_at": self.authorization_expires_at.isoformat(),
+            "audience": self.audience,
+            "assertion_source": self.assertion_source,
+            "api_url": self.api_origin,
+        }
+
+
+_sessions: dict[tuple[str, str], WorkloadSession] = {}
+
+
+def reset_process_state() -> None:
+    """Forget the sessions of this process (tests run many commands in one process)."""
+    _sessions.clear()
+
+
+def workload_session(profile: str | None = None, *, fresh: bool = False) -> WorkloadSession:
+    """Return the workload session for *profile*'s API, exchanging when needed.
+
+    The session is bound to the API origin that issued it: a profile with
+    another API URL gets its own exchange and never receives this session.
+    """
+    from .. import config as cfg_mod
+
+    cfg = cfg_mod.load()
+    name = profile or cfg_mod.current_profile_name(cfg)
+    base_url = cfg.active_profile(name).api_url
+    key = (cfg_mod.api_origin(base_url), workload_ref())
+    current = _sessions.get(key)
+    if current is None or fresh or current.expires_soon():
+        current = exchange(base_url)
+        _sessions[key] = current
+        _use_registry_endpoints(name, current)
+    return current
+
+
+def reexchange(profile: str | None, stale_session: str) -> WorkloadSession:
+    """Replace a session the API reported expired, unless another call already did."""
+    from .. import config as cfg_mod
+
+    cfg = cfg_mod.load()
+    name = profile or cfg_mod.current_profile_name(cfg)
+    key = (cfg_mod.api_origin(cfg.active_profile(name).api_url), workload_ref())
+    current = _sessions.get(key)
+    if current is not None and current.session != stale_session:
+        return current
+    return workload_session(name, fresh=True)
+
+
+def _use_registry_endpoints(profile: str, session: WorkloadSession) -> None:
+    """Use the exchange's native registry endpoints for this process only."""
+    from .. import config as cfg_mod
+
+    if session.registry_endpoints is None:
+        return
+    try:
+        endpoints = cfg_mod.parse_native_registries(
+            session.registry_endpoints,
+            profile_name=profile,
+            repository_domain=cfg_mod.load().active_profile(profile).repository_domain,
+        )
+    except ValueError, TypeError, AttributeError:
+        # Advisory, like registry discovery: the profile's endpoints still apply.
+        return
+    cfg_mod.use_runtime_native_registries(profile, endpoints)
+
+
+def exchange(api_base_url: str) -> WorkloadSession:
+    """Exchange a fresh assertion for a workload session at *api_base_url*.
+
+    Rate limits and temporary outages are retried while their ``Retry-After``
+    fits the 30-second wait budget; connection failures are retried twice.
+    """
+    from .. import config as cfg_mod
+    from ..client import MAX_RETRY_AFTER_SECONDS, check_route_lifecycle, rvs_user_agent
+
+    workload = workload_ref()
+    origin = cfg_mod.api_origin(api_base_url)
+    requested_audience = audience(api_base_url)
+    assertion, source = _assertion(requested_audience)
+    url = api_url(api_base_url, platform_path("auth/workload/exchange"))
+    headers = {"Accept": "application/json", "User-Agent": rvs_user_agent()}
+    body = {"workload": workload, "assertion": assertion}
+    waited = 0.0
+    response: httpx.Response | None = None
+    with httpx.Client(timeout=_EXCHANGE_TIMEOUT_SECONDS) as client:
+        for attempt in range(_EXCHANGE_ATTEMPTS):
+            last = attempt + 1 == _EXCHANGE_ATTEMPTS
+            try:
+                response = client.post(url, json=body, headers=headers)
+            except httpx.TransportError as exc:
+                if last:
+                    raise FederationError(
+                        f"Could not reach the Ravenstash API at {origin} for the CI exchange "
+                        f"({type(exc).__name__}); retry the job.",
+                        code="workload_exchange_unreachable",
+                        exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
+                    ) from None
+                time.sleep(_EXCHANGE_BACKOFF_SECONDS[attempt])
+                continue
+            check_route_lifecycle(response)
+            if response.status_code not in _RETRYABLE_EXCHANGE_STATUSES or last:
+                break
+            delay = retry_after_seconds(response.headers)
+            if delay is None:
+                delay = _EXCHANGE_BACKOFF_SECONDS[attempt] + random.uniform(0, 0.1)
+            if waited + delay > MAX_RETRY_AFTER_SECONDS:
+                break
+            time.sleep(delay)
+            waited += delay
+    if response is None:  # pragma: no cover - the loop always sends or raises
+        raise FederationError("The CI exchange was not sent.", code="workload_exchange_unreachable")
+    if not response.is_success:
+        raise exchange_error(
+            response,
+            workload=workload,
+            origin=origin,
+            requested_audience=requested_audience,
+            claimed_audience=_claimed_audience(assertion),
+        )
+    try:
+        validate_api_version(response)
+        return _parse_session(
+            response.json(),
+            origin=origin,
+            requested_audience=requested_audience,
+            source=source,
+            workload=workload,
+        )
+    except ApiVersionMismatchError, ValueError, KeyError, TypeError:
+        raise FederationError(
+            f"The Ravenstash API at {origin} returned an invalid CI exchange response.",
+            code="workload_exchange_invalid_response",
+            exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
+            http_status=response.status_code,
+        ) from None
+
+
+def _parse_time(value: object) -> datetime:
+    if not isinstance(value, str):
+        raise TypeError("timestamp must be a string")
+    moment = datetime.fromisoformat(value)
+    if moment.tzinfo is None:
+        raise ValueError("timestamp must carry a time zone")
+    return moment.astimezone(UTC)
+
+
+def _text_fields(value: object, *keys: str) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise TypeError("expected an object")
+    result = {key: value[key] for key in keys}
+    if not all(isinstance(item, str) and item for item in result.values()):
+        raise ValueError("expected non-empty strings")
+    return result
+
+
+def _parse_session(
+    payload: object,
+    *,
+    origin: str,
+    requested_audience: str,
+    source: str,
+    workload: str,
+) -> WorkloadSession:
+    if not isinstance(payload, dict):
+        raise TypeError("expected an object")
+    session = payload["session"]
+    if not isinstance(session, str) or not _SESSION_FORMAT.fullmatch(session):
+        raise ValueError("invalid workload session")
+    raw_account = payload["account"]
+    if not isinstance(raw_account, dict):
+        raise TypeError("expected an account")
+    # The public API names the account kind `type`, like every account summary.
+    account = _text_fields(
+        {**raw_account, "type": raw_account.get("type") or raw_account.get("kind")},
+        "ref",
+        "handle",
+        "type",
+    )
+    workload_fields = _text_fields(payload["workload"], "ref", "name", "scenario")
+    if workload_fields["ref"] != workload:
+        raise ValueError("the exchange answered for another workload")
+    return WorkloadSession(
+        session=session,
+        api_origin=origin,
+        audience=requested_audience,
+        assertion_source=source,
+        expires_at=_parse_time(payload["expires_at"]),
+        authorization_expires_at=_parse_time(payload["authorization_expires_at"]),
+        account=account,
+        workload=workload_fields,
+        trust=_text_fields(payload["trust"], "ref", "provider", "access_ceiling"),
+        registry_endpoints=payload.get("registry_endpoints"),
+    )
+
+
+def _error_envelope(response: httpx.Response) -> tuple[str | None, str | None, dict, str | None]:
+    """Return the code, message, details, and request ID of an API error response."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return None, None, {}, None
+    if not isinstance(payload, dict):
+        return None, None, {}, None
+    request_id = payload.get("request_id")
+    request_id = request_id if isinstance(request_id, str) else None
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return None, None, {}, request_id
+    code = error.get("code")
+    message = error.get("message")
+    details = error.get("details")
+    return (
+        code if isinstance(code, str) else None,
+        message if isinstance(message, str) else None,
+        details if isinstance(details, dict) else {},
+        request_id,
+    )
+
+
+def exchange_error(
+    response: httpx.Response,
+    *,
+    workload: str,
+    origin: str,
+    requested_audience: str,
+    claimed_audience: str | None,
+) -> FederationError:
+    """Map a refused exchange to the message and exit code a CI log needs."""
+    from ..output import plain
+
+    code, server_message, details, request_id = _error_envelope(response)
+    status = response.status_code
+    reason = details.get("reason") if isinstance(details.get("reason"), str) else None
+    denial_ref = details.get("denial_ref") if isinstance(details.get("denial_ref"), str) else None
+    retry_after = retry_after_seconds(response.headers)
+    said = f" Ravenstash said: {plain(server_message)}" if server_message else ""
+    fields: dict[str, object] = {"reason": reason, "denial_ref": denial_ref}
+    if code == "workload_assertion_invalid":
+        if reason == "audience_mismatch":
+            received = claimed_audience or "unknown"
+            fields |= {"expected_audience": requested_audience, "received_audience": received}
+            message = (
+                "Ravenstash refused this job's OIDC token: its audience does not match the "
+                f"workload's trust (audience_mismatch). The token's audience is {received}; "
+                f"rvs expects {requested_audience}. Use the audience shown on the trust: set "
+                "RVS_OIDC_AUDIENCE for GitHub Actions, or the `aud:` of the GitLab `id_tokens:` "
+                "block."
+            )
+        elif reason in {"expired", "not_yet_valid", "lifetime"}:
+            message = (
+                f"Ravenstash refused this job's OIDC token ({reason}): it is outside its "
+                "validity period or lives too long. Use a token issued for this run."
+            )
+        else:
+            message = (
+                f"Ravenstash refused this job's OIDC token ({reason or 'invalid'}). "
+                "It must come from the CI provider the workload's trust names."
+            )
+        message += said
+    elif code == "workload_trust_denied":
+        reference = denial_ref or "unavailable"
+        message = (
+            f"No trust rule of workload {workload} matches this job (denial {reference}). "
+            "An administrator of the account can see which claims did not match in the "
+            "Ravenstash web app: open the workload's activity and search for the denial "
+            "reference."
+        )
+    elif code == "workload_not_found":
+        message = (
+            f"Workload {workload} was not found at {origin}. Check RVS_WORKLOAD and that the "
+            "job uses the Ravenstash API that holds the workload."
+        )
+    elif code == "workload_unavailable":
+        message = (
+            f"Workload {workload} cannot sign in: it is disabled, revoked, or deleted, or its "
+            "account is inactive."
+        )
+    elif code == "workload_issuer_unavailable":
+        message = (
+            "Ravenstash cannot verify this job's OIDC token right now because the CI "
+            "provider's signing keys are unavailable; retry the job."
+        )
+    elif code == "workload_exchange_disabled":
+        message = f"CI federation is turned off at {origin}; retry later or use RVS_TOKEN."
+    elif code == "rate_limited" or status == 429:
+        code = code or "rate_limited"
+        wait = f" Retry after {retry_after:g} seconds." if retry_after is not None else ""
+        message = (
+            f"Too many CI exchanges for workload {workload}, or too many refused ones from this "
+            f"address.{wait}"
+        )
+    elif code == "workload_request_invalid":
+        message = f"Ravenstash refused the CI exchange request.{said}"
+    else:
+        label = f" {code}" if code else ""
+        message = f"The CI exchange failed: HTTP {status}{label}.{said}"
+    if retry_after is not None:
+        fields["retry_after"] = retry_after
+    if code in _TEMPORARY_CODES or status >= 500:
+        exit_code = FEDERATION_TEMPORARY_EXIT_CODE
+    elif code in _REFUSAL_CODES:
+        exit_code = FEDERATION_CONFIG_EXIT_CODE
+    else:
+        exit_code = 1
+    return FederationError(
+        message,
+        code=code or "workload_exchange_failed",
+        exit_code=exit_code,
+        http_status=status,
+        details=fields,
+        request_id=request_id,
+    )
+
+
+def response_error_code(response: httpx.Response) -> str | None:
+    """Return the error code of an API error response, if it has one."""
+    return _error_envelope(response)[0]

@@ -1,6 +1,17 @@
 """Authentication and credential storage for the Ravenstash CLI."""
 
+from .control import (
+    FEDERATION_CONFIG_EXIT_CODE,
+    FEDERATION_TEMPORARY_EXIT_CODE,
+    FederationError,
+    automation_label,
+    credential_source,
+    is_automation,
+    reexchange,
+    workload_session,
+)
 from .credentials import (
+    CI_FEDERATION,
     EXPIRING_CREDENTIAL_TYPE,
     FILE_STORE_NOTICE,
     READY,
@@ -49,7 +60,10 @@ from .migrations import ensure_migrated as ensure_storage_upgraded
 
 
 __all__ = [
+    "CI_FEDERATION",
     "EXPIRING_CREDENTIAL_TYPE",
+    "FEDERATION_CONFIG_EXIT_CODE",
+    "FEDERATION_TEMPORARY_EXIT_CODE",
     "FILE_STORE_NOTICE",
     "READY",
     "SIGNED_OUT",
@@ -59,16 +73,19 @@ __all__ = [
     "STORE_STATE_EXIT_CODE",
     "STORE_UNREACHABLE",
     "TOKEN_ENV",
+    "FederationError",
     "LoginStore",
     "NoCredentialStoreError",
     "StoreConflictError",
     "StoreStateError",
     "automatic_login_store",
+    "automation_label",
     "can_unlock",
     "check_selectable_store",
     "choose_login_store",
     "credential_needs_refresh",
     "credential_origin_error",
+    "credential_source",
     "credential_store_statuses",
     "delete_token",
     "delete_token_from_all_stores",
@@ -78,12 +95,14 @@ __all__ = [
     "ensure_storage_upgraded",
     "get_refresh_token",
     "get_token",
+    "is_automation",
     "is_refreshable_credential_type",
     "move_session",
     "normalize_store",
     "pinned_store",
     "preflight_store",
     "profile_store",
+    "reexchange",
     "refresh_expiring_credential",
     "replaced_session_refresh_token",
     "revoke_device_refresh_token",
@@ -93,4 +112,5 @@ __all__ = [
     "set_token",
     "store_state_error",
     "token_source",
+    "workload_session",
 ]

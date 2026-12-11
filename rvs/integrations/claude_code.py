@@ -186,6 +186,10 @@ _STATE_GUIDANCE = {
         "package install, tell the user once; `rvs auth storage doctor` names the fix."
     ),
     "token_env": "RVS_TOKEN is set in this environment, so rvs uses it instead of the session.",
+    "ci_federation": (
+        "RVS_WORKLOAD is set in this environment, so rvs signs in with CI federation instead of "
+        "the session."
+    ),
     "unknown": "rvs could not tell without a credential command; the first rvs command reports "
     "any problem.",
 }

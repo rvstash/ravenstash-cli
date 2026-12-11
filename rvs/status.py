@@ -20,6 +20,7 @@ from .account.commands import (
     verified_identity,
 )
 from .artifacts.formats import PACKAGE_FORMATS
+from .auth.control import credential_source
 
 
 # Everyday sources stay implicit; any other source is shown next to its value.
@@ -80,7 +81,11 @@ def inspect_selection(profile: str | None = None, account: str | None = None) ->
     elif token is not None:
         # Commands act only for the token's account; a conflict stops them.
         account_ref = str(token["ref"])
-        account_source = "access token (RVS_TOKEN)"
+        account_source = (
+            "CI workload (RVS_WORKLOAD)"
+            if credential_source() == "oidc"
+            else "access token (RVS_TOKEN)"
+        )
         if conflict := token_account_conflict(token):
             output.warn(conflict)
         selected = next((item for item in items if item.get("ref") == account_ref), token)

@@ -652,3 +652,19 @@ def test_pid_1_waits_for_its_own_child_and_exits_128_plus_n(tmp_path: Path) -> N
 
     assert result.stdout.strip() == "3", result.stderr
     assert result.returncode == 128 + signal.SIGTERM
+
+
+def test_the_runner_imports_no_other_rvs_module() -> None:
+    # The entry point loads the runner before the CLI, and the auth package
+    # launches programs through it, so an rvs import here would be circular.
+    code = (
+        "import sys, rvs.subprocesses; print(sorted(m for m in sys.modules if m.startswith('rvs')))"
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "['rvs', 'rvs.subprocesses']"

@@ -1,20 +1,22 @@
 """`rvs auth` command group."""
 
+import json
 import os
 import sys
 from typing import NoReturn
 
+import click
 import typer
 from rich.markup import escape
 
 from .. import auth as auth_mod
 from .. import config as cfg_mod
 from .. import output
-from ..account.commands import identity_display
+from ..account.commands import identity_display, identity_federation, payload_display_name
 from ..api import platform_path
 from ..client import ApiClient, ApiError, ApiRouteRetiredError
 from ..interactive import select_index
-from . import os_keyring, stores
+from . import control, os_keyring, stores
 from .device import perform_device_login
 
 
@@ -34,6 +36,12 @@ storage_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(storage_app, name="storage")
+ci_app = typer.Typer(
+    name="ci",
+    help="Check how a CI job signs in with CI federation.",
+    no_args_is_help=True,
+)
+app.add_typer(ci_app, name="ci")
 
 FILE_STORE_NOTE = (
     "Credentials are stored in an obfuscated file only your user can read; it is not encryption."
@@ -188,6 +196,79 @@ def _store_refusal_fatal(exc: auth_mod.NoCredentialStoreError, store: str) -> No
     )
 
 
+def _federation_fatal(exc: auth_mod.FederationError) -> NoReturn:
+    output.fatal(str(exc), exit_code=exc.exit_code, fields=exc.error_fields())
+
+
+def _credential_source() -> str:
+    try:
+        return auth_mod.credential_source()
+    except auth_mod.FederationError as exc:
+        _federation_fatal(exc)
+
+
+def _refuse_ci_federation(command: str) -> None:
+    """Stop a command that acts for a person while this job signs in as a CI workload."""
+    if _credential_source() == "oidc":
+        output.fatal(
+            f"`{command}` is for a signed-in person. This job signs in as "
+            f"{auth_mod.automation_label()} with CI federation; unset RVS_WORKLOAD and RVS_AUTH "
+            "to use a stored login."
+        )
+
+
+_ASSERTION_SOURCES = {
+    control.ASSERTION_FROM_GITHUB: "requested from GitHub Actions",
+    control.ASSERTION_FROM_ENV: "RVS_OIDC_TOKEN",
+}
+
+
+def _federation_status(
+    profile_name: str, *, check: bool
+) -> tuple[dict[str, str | None], dict[str, object], auth_mod.FederationError | None]:
+    """Describe CI federation for status output; exchange only with *check*.
+
+    Never shows the OIDC token or the workload session.
+    """
+    profile = cfg_mod.load().active_profile(profile_name)
+    audience = control.audience(profile.api_url)
+    source = control.assertion_source()
+    workload = control.workload_ref()
+    pairs: dict[str, str | None] = {
+        "Credential source": "CI federation (RVS_WORKLOAD)",
+        "Workload": workload,
+        "OIDC token": _ASSERTION_SOURCES.get(source or "", "none available"),
+        "Audience": audience,
+        "Ravenstash API": profile.api_url,
+    }
+    values: dict[str, object] = {
+        "credential_source": auth_mod.CI_FEDERATION,
+        "workload": workload,
+        "assertion_source": source,
+        "audience": audience,
+        "api_url": profile.api_url,
+    }
+    error = None if source is not None else control.missing_assertion_error(audience)
+    if check and error is None:
+        try:
+            session = auth_mod.workload_session(profile_name)
+        except auth_mod.FederationError as exc:
+            error = exc
+        else:
+            pairs.update(
+                {
+                    "Account": f"{payload_display_name(session.account)} ({session.account['ref']})",
+                    "Workload name": session.workload["name"],
+                    "Trust": session.trust["ref"],
+                    "Provider": session.trust["provider"],
+                    "Access ceiling": session.trust["access_ceiling"],
+                    "Authorization expires at": session.authorization_expires_at.isoformat(),
+                }
+            )
+            values["check"] = session.summary()
+    return pairs, values, error
+
+
 def _warn_if_short_vault_passphrase(passphrase: str) -> None:
     if (
         stores.vault.MIN_PASSPHRASE_LENGTH
@@ -298,6 +379,7 @@ def login(
     ),
 ) -> None:
     """Authenticate through Ravenstash browser/device login."""
+    _refuse_ci_federation("rvs auth login")
     _warn_deprecated_insecure_storage_flag(allow_insecure_storage)
     cfg = cfg_mod.load()
     profile_name = _target_profile(profile, cfg)
@@ -337,6 +419,11 @@ def keyring_doctor(
     profile: str | None = typer.Option(
         None, "--profile", "-p", help="Local profile whose store should be checked."
     ),
+    check: bool = typer.Option(
+        False,
+        "--check",
+        help="With CI federation, also exchange this job's OIDC token once and show the result.",
+    ),
 ) -> None:
     """Show where the session is kept, what this machine offers, and each store's trade-off."""
     cfg = cfg_mod.load()
@@ -347,6 +434,8 @@ def keyring_doctor(
         state = auth_mod.session_state(profile_name)
     except auth_mod.StoreConflictError as exc:
         output.fatal(str(exc))
+    except auth_mod.FederationError as exc:
+        _federation_fatal(exc)
     automatic_probe = os_keyring.probe(for_auto=True)
     automatic_store = auth_mod.automatic_login_store(automatic_probe)
     automatic_label = _automatic_choice_label(automatic_probe, automatic_store)
@@ -358,7 +447,7 @@ def keyring_doctor(
     if (
         check_store is not None
         and not keyring_locked
-        and state not in {auth_mod.STORE_LOCKED, auth_mod.TOKEN_ENV}
+        and state not in {auth_mod.STORE_LOCKED, auth_mod.TOKEN_ENV, auth_mod.CI_FEDERATION}
     ):
         try:
             auth_mod.preflight_store(check_store)
@@ -383,9 +472,17 @@ def keyring_doctor(
         title="Credential stores",
         json_keys=["store", "available", "backend", "detail", "trade_off"],
     )
+    federation_pairs: dict[str, str | None] = {}
+    federation_values: dict[str, object] = {}
+    federation_error: auth_mod.FederationError | None = None
+    if state == auth_mod.CI_FEDERATION:
+        federation_pairs, federation_values, federation_error = _federation_status(
+            profile_name, check=check
+        )
     pairs = {
         "Profile": profile_name,
         "Session state": state,
+        **federation_pairs,
         "Profile store": store or "none",
         "Default for new logins": cfg.credential_store,
         "Automatic choice here": automatic_label,
@@ -399,6 +496,7 @@ def keyring_doctor(
         json_values={
             "profile": profile_name,
             "session_state": state,
+            **({"ci_federation": federation_values} if federation_values else {}),
             "credential_store": store,
             "default_credential_store": cfg.credential_store,
             "automatic_choice": automatic_store,
@@ -407,6 +505,8 @@ def keyring_doctor(
             "check_error": round_trip_error,
         },
     )
+    if federation_error is not None:
+        _federation_fatal(federation_error)
     if store == "pass":
         output.warn(_pass_deprecation(profile_name))
     elif store == "file":
@@ -608,6 +708,7 @@ def logout(
     ),
 ) -> None:
     """Remove stored credentials without deleting local profile metadata."""
+    _refuse_ci_federation("rvs auth logout")
     if all_profiles and profile:
         output.fatal("Use either `--profile` or `--all`, not both.")
 
@@ -653,6 +754,11 @@ def status(
     profile: str | None = typer.Option(
         None, "--profile", "-p", help="Local profile to inspect (default: selected profile)."
     ),
+    check: bool = typer.Option(
+        False,
+        "--check",
+        help="With CI federation, exchange this job's OIDC token once and show the result.",
+    ),
 ) -> None:
     """Show local credential state for a local profile."""
     cfg = cfg_mod.load()
@@ -660,9 +766,14 @@ def status(
     p = cfg.active_profile(profile_name)
     try:
         state = auth_mod.session_state(profile_name)
+        if state == auth_mod.CI_FEDERATION:
+            _ci_federation_status(profile_name, state, check=check)
+            return
         store = None if state == auth_mod.TOKEN_ENV else auth_mod.profile_store(profile_name)
     except auth_mod.StoreConflictError as exc:
         output.fatal(str(exc))
+    except auth_mod.FederationError as exc:
+        _federation_fatal(exc)
     origin_error = (
         None if state == auth_mod.TOKEN_ENV else auth_mod.credential_origin_error(profile_name)
     )
@@ -713,6 +824,34 @@ def status(
         raise typer.Exit(1)
 
 
+def _ci_federation_status(profile_name: str, state: str, *, check: bool) -> None:
+    """`rvs auth status` for a job that signs in with CI federation."""
+    federation, values, error = _federation_status(profile_name, check=check)
+    if error is not None:
+        authenticated = "no"
+    else:
+        authenticated = "yes" if check else "not checked (run with --check)"
+    pairs: dict[str, str | None] = {
+        "Local profile": profile_name,
+        "Authenticated": authenticated,
+        "Session state": state,
+        **federation,
+        "Credential store": "not used (CI federation)",
+    }
+    output.kv(
+        pairs,
+        title="Authentication status",
+        json_values={
+            "Local profile": profile_name,
+            "Authenticated": authenticated,
+            "session_state": state,
+            **values,
+        },
+    )
+    if error is not None:
+        _federation_fatal(error)
+
+
 @app.command("whoami")
 def whoami(
     profile: str | None = typer.Option(
@@ -726,12 +865,73 @@ def whoami(
         identity = ApiClient.from_profile(profile_name).get(platform_path("me")).json()
     except ApiError as exc:
         output.fatal(f"Could not verify the current identity: {exc}")
+    pairs: dict[str, str | None] = {
+        "Local profile": profile_name,
+        "User": identity_display(identity, with_token_account=True),
+    }
+    if (federation := identity_federation(identity)) is not None:
+        # A CI workload acts; no person is signed in.
+        pairs.update(
+            {
+                "Workload": _text(federation.get("workload_ref")),
+                "Trust": _text(federation.get("trust_ref")),
+                "Provider": _text(federation.get("provider")),
+                "Access ceiling": _text(federation.get("access_ceiling")),
+                "Authorization expires at": _text(federation.get("authorization_expires_at")),
+            }
+        )
+    output.kv(pairs, title="Authenticated Ravenstash user")
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+@ci_app.command("check")
+def ci_check(
+    profile: str | None = typer.Option(
+        None, "--profile", "-p", help="Local profile whose API to use (default: selected profile)."
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Print the result, or the error, as JSON."
+    ),
+) -> None:
+    """Exchange this job's OIDC token once and show what the workload may do.
+
+    Shows the account, workload, trust, provider, access ceiling, and
+    authorization expiry. Never prints the OIDC token or the workload session.
+    """
+    if json_output:
+        output.set_json(True)
+    try:
+        if auth_mod.credential_source() != "oidc":
+            raise auth_mod.FederationError(
+                "`rvs auth ci check` checks CI federation: set RVS_WORKLOAD to the workload "
+                "reference (wk_...) and remove RVS_TOKEN.",
+                code="federation_config_invalid",
+            )
+        session = auth_mod.workload_session(_target_profile(profile, cfg_mod.load()))
+    except auth_mod.FederationError as exc:
+        _federation_fatal(exc)
+    summary = session.summary()
+    if output.is_json():
+        click.echo(json.dumps(summary, separators=(",", ":")))
+        return
     output.kv(
         {
-            "Local profile": profile_name,
-            "User": identity_display(identity, with_token_account=True),
+            "Account": f"{payload_display_name(session.account)} ({session.account['ref']})",
+            "Workload": f"{session.workload['name']} ({session.workload['ref']})",
+            "Scenario": session.workload["scenario"],
+            "Trust": session.trust["ref"],
+            "Provider": session.trust["provider"],
+            "Access ceiling": session.trust["access_ceiling"],
+            "Session expires at": session.expires_at.isoformat(),
+            "Authorization expires at": session.authorization_expires_at.isoformat(),
+            "Audience": session.audience,
+            "OIDC token": _ASSERTION_SOURCES.get(session.assertion_source),
+            "Ravenstash API": session.api_origin,
         },
-        title="Authenticated Ravenstash user",
+        title="CI federation",
     )
 
 
