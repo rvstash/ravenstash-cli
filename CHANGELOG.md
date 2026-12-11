@@ -16,6 +16,7 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 - Ctrl-C during `rvs update --apply` lets APT, Homebrew, WinGet, or Nix stop on its own, then restores the previous version as after any failed install, and `rvs` dies from SIGINT. `rvs` used to kill the package manager a quarter of a second after the key press and skip the restore, so an interrupted Homebrew, WinGet, or Nix series change could leave no `rvs` installed.
 - Root `--json` output and messages keep `:name:` sequences such as `:ok:` as text instead of turning them into emoji.
 - In the Debian package and the portable Linux archives, tools started by `rvs` receive the caller's `LD_LIBRARY_PATH`, or none when the caller set none, instead of one that starts with the libraries bundled with `rvs`. This also covers the version check `rvs` runs before some tools, `pass`, `ldd`, and the package managers `rvs update` runs; the version check no longer receives `RVS_TOKEN` either.
+- Package-tool commands such as `rvs npm` and `rvs pip`, `rvs update`, and `rvs runtime doctor` look up tools only in absolute `PATH` directories. On Windows, `rvs` used to run a tool of that name from the current directory first, which PowerShell never does; elsewhere, an empty or relative `PATH` entry could also select one.
 
 ## [0.21.0] - 2026-12-08
 

@@ -104,7 +104,7 @@ def test_tools_resolve_prefers_managed_node_over_path(monkeypatch, tmp_path: Pat
     npm.parent.mkdir(parents=True)
     npm.touch()
     monkeypatch.setattr(node_rt, "RUNTIMES_DIR", runtimes_dir)
-    monkeypatch.setattr(tools.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(tools, "find_program", lambda name: f"/usr/bin/{name}")
     monkeypatch.chdir(tmp_path)
 
     assert tools.resolve("npm") == str(npm)
@@ -116,7 +116,7 @@ def test_tools_resolve_falls_back_to_path_without_managed_runtime(
 ) -> None:
     monkeypatch.setattr(python_rt, "RUNTIMES_DIR", tmp_path / "runtimes")
     monkeypatch.setattr(node_rt, "RUNTIMES_DIR", tmp_path / "runtimes")
-    monkeypatch.setattr(tools.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(tools, "find_program", lambda name: f"/usr/bin/{name}")
     monkeypatch.chdir(tmp_path)
 
     assert tools.resolve("python3") == "/usr/bin/python3"
@@ -135,7 +135,7 @@ def test_tools_require_explains_how_to_install_missing_tool(
     monkeypatch, tmp_path: Path, capsys, name: str, install_kind: str, hint: str
 ) -> None:
     monkeypatch.setattr(node_rt, "RUNTIMES_DIR", tmp_path / "runtimes")
-    monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(tools, "find_program", lambda _name: None)
     monkeypatch.chdir(tmp_path)
 
     with pytest.raises(SystemExit) as exited:
@@ -149,7 +149,7 @@ def test_tools_require_explains_how_to_install_missing_tool(
 
 def test_tools_pip_cmd_exits_when_no_pip_is_available(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(python_rt, "RUNTIMES_DIR", tmp_path / "runtimes")
-    monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(tools, "find_program", lambda _name: None)
     monkeypatch.chdir(tmp_path)
 
     with pytest.raises(SystemExit) as exited:
@@ -164,7 +164,7 @@ def test_tools_python_prefers_the_active_virtualenv(monkeypatch, tmp_path: Path)
     interpreter.parent.mkdir(parents=True)
     interpreter.touch()
     monkeypatch.setattr(python_rt, "RUNTIMES_DIR", tmp_path / "runtimes")
-    monkeypatch.setattr(tools.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(tools, "find_program", lambda name: f"/usr/bin/{name}")
     monkeypatch.chdir(tmp_path)
 
     monkeypatch.setenv("VIRTUAL_ENV", str(venv))
@@ -175,6 +175,6 @@ def test_tools_python_prefers_the_active_virtualenv(monkeypatch, tmp_path: Path)
 
     monkeypatch.delenv("VIRTUAL_ENV")
     monkeypatch.setattr(
-        tools.shutil, "which", lambda name: "/usr/bin/python3" if name == "python3" else None
+        tools, "find_program", lambda name: "/usr/bin/python3" if name == "python3" else None
     )
     assert tools.python() == "/usr/bin/python3"

@@ -12,6 +12,7 @@ from . import node as node_rt
 from . import python as python_rt
 from ._install import ENV_FILE, is_debian, runtime_platform, write_env_file, write_shim
 from .selection import selected_version
+from .tools import find_program
 
 
 app = typer.Typer(
@@ -314,7 +315,7 @@ def doctor() -> None:
     rows: list[list[str]] = []
     for kind, binary in (("python", "python3"), ("node", "node"), ("java", "java")):
         managed = _finder(kind)("")
-        system = shutil.which(binary)
+        system = find_program(binary)
         rows.append(
             [
                 kind,

@@ -5,6 +5,29 @@ import shutil
 from pathlib import Path
 
 
+def find_program(name: str) -> str | None:
+    """Return the absolute path of the program that the bare *name* runs, or None.
+
+    Each absolute PATH entry is tried in turn, with PATHEXT on Windows. Empty and
+    relative entries are skipped, so a bare name never runs a program from the
+    working directory, as in PowerShell. `shutil.which(name)` is not used: on
+    Windows it tries the working directory first, also when given `path=`.
+    """
+    separators = [os.sep, *([os.altsep] if os.altsep else [])]
+    if not name or any(separator in name for separator in separators):
+        return None
+    for directory in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        if os.name == "nt":
+            # cmd.exe accepts quoted entries such as "C:\Program Files\Tool".
+            directory = directory.strip('"')
+        if not os.path.isabs(directory):
+            continue
+        found = shutil.which(os.path.join(directory, name))
+        if found is not None:
+            return os.path.abspath(found)
+    return None
+
+
 def _managed_node_dir() -> Path | None:
     from .node import find
     from .selection import selected_version
@@ -50,7 +73,7 @@ def resolve(name: str) -> str | None:
                 if candidate.exists():
                     return str(candidate)
 
-    return shutil.which(name)
+    return find_program(name)
 
 
 def require(name: str, *, install_kind: str) -> str:
@@ -91,20 +114,10 @@ def interpreter(value: str) -> str:
 
     separators = [os.sep, *([os.altsep] if os.altsep else [])]
     if not any(separator in value for separator in separators):
-        # Each PATH entry in turn: on Windows, `shutil.which(value)` would also
-        # try the current directory first, which PowerShell never runs.
-        found = next(
-            (
-                match
-                for directory in os.environ.get("PATH", "").split(os.pathsep)
-                if directory and value
-                if (match := shutil.which(os.path.join(directory, value))) is not None
-            ),
-            None,
-        )
+        found = find_program(value)
         if found is None:
             output.fatal(f"--rvs-python: '{value}' was not found on PATH.")
-        return str(Path(found).absolute())
+        return found
     path = Path(value).expanduser().absolute()
     if os.name == "nt" and not path.is_file():
         # As in cmd and PowerShell, `.venv\Scripts\python` names python.exe.

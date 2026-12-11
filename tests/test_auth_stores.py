@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 @pytest.mark.skipif(os.name == "nt", reason="pass is POSIX-only")
 def test_pass_status_requires_initialized_store(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(stores.shutil, "which", lambda command: "/usr/bin/pass")
+    monkeypatch.setattr(stores, "find_program", lambda command: "/usr/bin/pass")
     monkeypatch.setattr(stores, "_password_store_dir", lambda: tmp_path)
 
     status = stores.pass_status()
@@ -27,7 +27,7 @@ def test_pass_status_requires_initialized_store(monkeypatch, tmp_path: Path) -> 
 @pytest.mark.skipif(os.name == "nt", reason="pass is POSIX-only")
 def test_pass_status_accepts_initialized_store(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / ".gpg-id").write_text("developer@example.test\n", encoding="utf-8")
-    monkeypatch.setattr(stores.shutil, "which", lambda command: "/usr/bin/pass")
+    monkeypatch.setattr(stores, "find_program", lambda command: "/usr/bin/pass")
     monkeypatch.setattr(stores, "_password_store_dir", lambda: tmp_path)
 
     status = stores.pass_status()
@@ -194,7 +194,7 @@ def test_password_store_dir_honors_configured_location(monkeypatch, tmp_path: Pa
 
 @pytest.mark.skipif(os.name == "nt", reason="pass is POSIX-only")
 def test_pass_status_requires_pass_on_path(monkeypatch) -> None:
-    monkeypatch.setattr(stores.shutil, "which", lambda command: None)
+    monkeypatch.setattr(stores, "find_program", lambda command: None)
 
     status = stores.pass_status()
 

@@ -152,7 +152,7 @@ def test_runtime_doctor_reports_managed_and_system_paths(monkeypatch, tmp_path: 
     python_dir = runtimes_dir / "python" / "3.12.3"
     python_dir.mkdir(parents=True)
     _point_runtime_dirs(monkeypatch, runtimes_dir)
-    monkeypatch.setattr(runtime_cmd.shutil, "which", lambda binary: f"/usr/bin/{binary}")
+    monkeypatch.setattr(runtime_cmd, "find_program", lambda binary: f"/usr/bin/{binary}")
     captured: dict[str, list[list[str]]] = {}
     monkeypatch.setattr(
         runtime_cmd.output,

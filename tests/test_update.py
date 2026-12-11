@@ -169,7 +169,7 @@ def test_winget_update_uses_exact_series_identifier(monkeypatch: Any) -> None:
     monkeypatch.setattr(update_mod, "_portable_installation", lambda: None)
     monkeypatch.setattr(update_mod, "_managed_method", lambda: "winget")
     monkeypatch.setattr(update_mod, "_cli_version", lambda: "0.16.3")
-    monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
+    monkeypatch.setattr(update_mod, "find_program", lambda command: command)
     monkeypatch.setattr(
         update_mod,
         "fetch_channel_manifest",
@@ -200,7 +200,7 @@ def test_winget_update_uses_exact_series_identifier(monkeypatch: Any) -> None:
 def test_nix_update_replaces_pinned_tag_and_rolls_back_on_failure(monkeypatch: Any) -> None:
     calls: list[list[str]] = []
     return_codes = iter((0, 1, 0))
-    monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
+    monkeypatch.setattr(update_mod, "find_program", lambda command: command)
     monkeypatch.setattr(
         update_mod,
         "spawn_and_wait",
@@ -230,7 +230,7 @@ def test_homebrew_exact_minor_selector_fails_without_mutating_package_state(
     monkeypatch.setattr(update_mod, "_portable_installation", lambda: None)
     monkeypatch.setattr(update_mod, "_managed_method", lambda: "homebrew")
     monkeypatch.setattr(update_mod, "_cli_version", lambda: "0.16.3")
-    monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
+    monkeypatch.setattr(update_mod, "find_program", lambda command: command)
     monkeypatch.setattr(
         update_mod,
         "fetch_channel_manifest",
@@ -1798,7 +1798,7 @@ def test_managed_update_apply_reports_package_manager_failure(
     monkeypatch: Any, which: str | None, exit_code: int, message: str
 ) -> None:
     _use_managed(monkeypatch, "homebrew", "0.16.3", _manifest("0.16.4"))
-    monkeypatch.setattr(update_mod.shutil, "which", lambda command: which)
+    monkeypatch.setattr(update_mod, "find_program", lambda command: which)
     monkeypatch.setattr(update_mod, "spawn_and_wait", lambda command, _env: _status(1))
 
     result = runner.invoke(app, ["update", "--apply", "--yes"])
@@ -1875,7 +1875,7 @@ def test_managed_series_replacement_restores_previous_package_on_failure(
 ) -> None:
     calls: list[list[str]] = []
     codes = iter(return_codes)
-    monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
+    monkeypatch.setattr(update_mod, "find_program", lambda command: command)
     monkeypatch.setattr(
         update_mod,
         "spawn_and_wait",
@@ -1896,7 +1896,7 @@ def test_nix_update_replaces_profile_with_target_tag(
     monkeypatch: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     calls: list[list[str]] = []
-    monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
+    monkeypatch.setattr(update_mod, "find_program", lambda command: command)
     monkeypatch.setattr(
         update_mod,
         "spawn_and_wait",
@@ -1951,7 +1951,7 @@ def test_interrupted_series_replacement_restores_then_ends_by_the_signal(
 ) -> None:
     calls: list[list[str]] = []
     results = iter(statuses)
-    monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
+    monkeypatch.setattr(update_mod, "find_program", lambda command: command)
     monkeypatch.setattr(
         update_mod, "spawn_and_wait", lambda command, _env: calls.append(command) or next(results)
     )
@@ -1969,7 +1969,7 @@ def test_interrupted_nix_install_restores_the_profile_then_ends_by_the_signal(
 ) -> None:
     calls: list[list[str]] = []
     results = iter((_status(), _INTERRUPTED, _status()))
-    monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
+    monkeypatch.setattr(update_mod, "find_program", lambda command: command)
     monkeypatch.setattr(
         update_mod, "spawn_and_wait", lambda command, _env: calls.append(command) or next(results)
     )

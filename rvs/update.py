@@ -4,7 +4,6 @@ import json
 import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,6 +42,7 @@ from .portable_update import (
     latest_for_minor,
     newer,
 )
+from .runtime.tools import find_program
 from .subprocesses import ChildStatus, child_environment, exit_like, spawn_and_wait
 
 
@@ -531,7 +531,7 @@ def _delegate_package_manager_update(
         _replace_managed_series(method, current, target)
         return
     assert command is not None
-    executable = shutil.which(command[0])
+    executable = find_program(command[0])
     if executable is None:
         output.fatal(f"Cannot update because {command[0]} is unavailable.")
     result = spawn_and_wait([executable, *command[1:]], child_environment())
@@ -547,7 +547,7 @@ def _replace_managed_series(method: str, current: str, target: str) -> None:
     }
     old_package, new_package = packages[method]
     executable_name = "brew" if method == "homebrew" else "winget"
-    executable = shutil.which(executable_name)
+    executable = find_program(executable_name)
     if executable is None:
         output.fatal(f"Cannot update because {executable_name} is unavailable.")
     exact = ["--exact", "--id"] if method == "winget" else []
@@ -582,7 +582,7 @@ def _replace_managed_series(method: str, current: str, target: str) -> None:
 def _replace_nix_profile(installed: str, target: str) -> None:
     """Replace a tag-pinned Nix profile element and restore it on failure."""
 
-    executable = shutil.which("nix")
+    executable = find_program("nix")
     if executable is None:
         output.fatal("Cannot update because nix is unavailable.")
     removed = spawn_and_wait([executable, "profile", "remove", PACKAGE_NAME], child_environment())

@@ -2,13 +2,13 @@
 
 import base64
 import os
-import shutil
 import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..runtime.tools import find_program
 from ..subprocesses import child_environment
 from . import file_store, os_keyring, vault
 
@@ -122,7 +122,7 @@ def pass_status() -> StoreStatus:
             detail="pass is a POSIX credential-store integration.",
             guidance="Use Windows Credential Manager through the OS keyring.",
         )
-    executable = shutil.which("pass")
+    executable = find_program("pass")
     if executable is None:
         return StoreStatus(
             name="pass",
