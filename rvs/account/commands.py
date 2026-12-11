@@ -8,6 +8,7 @@ from rich.markup import escape
 from .. import config as cfg_mod
 from .. import output
 from ..api import collection_all, platform_path
+from ..auth import control
 from ..auth.token_format import ACCOUNT_TOKEN_MARKERS
 from ..client import ApiClient, ApiError
 from ..interactive import select_index
@@ -39,9 +40,13 @@ _identities: dict[tuple[str, str | None], dict] = {}
 
 
 def verified_identity(profile: str | None = None) -> dict:
-    """Return the server's view of the signed-in principal, once per process."""
+    """Return the server's view of the signed-in principal, once per process.
+
+    It is cached per profile and control credential: the access token, or the
+    workload of a CI federation session.
+    """
     profile_name = _profile_name(profile)
-    key = (profile_name, os.environ.get("RVS_TOKEN"))
+    key = (profile_name, control.identity_key())
     if key not in _identities:
         try:
             identity = ApiClient.from_profile(profile_name).get(platform_path("me")).json()
@@ -61,34 +66,50 @@ def credential_account(identity: dict) -> dict | None:
 
 
 def has_account_token() -> bool:
-    """Return whether RVS_TOKEN holds an access token bound to one account."""
-    return os.environ.get("RVS_TOKEN", "").startswith(ACCOUNT_TOKEN_MARKERS)
+    """Return whether the control credential is bound to exactly one account.
+
+    An access token in RVS_TOKEN is, and so is a CI workload session; a person's
+    sign-in session is not.
+    """
+    source = control.credential_source()
+    if source == control.OIDC:
+        return True
+    return source == control.TOKEN and os.environ.get(control.ENV_TOKEN, "").startswith(
+        ACCOUNT_TOKEN_MARKERS
+    )
 
 
 def token_account(profile: str | None = None) -> dict | None:
-    """Return the account an access token in RVS_TOKEN acts for, or None."""
+    """Return the one account the automation credential acts for, or None.
+
+    A CI workload's account comes from its exchange; an access token's from the
+    server's identity endpoint.
+    """
+    if control.credential_source() == control.OIDC:
+        return dict(control.workload_session(profile).account)
     if not has_account_token():
         return None
     return credential_account(verified_identity(profile))
 
 
 def token_account_conflict(account: dict) -> str | None:
-    """Explain an RVS_ACCOUNT_REF that names another account than the token's."""
+    """Explain an RVS_ACCOUNT_REF that names another account than the credential's."""
     explicit = os.environ.get("RVS_ACCOUNT_REF")
     if not explicit or explicit == account["ref"]:
         return None
+    workload = control.credential_source() == control.OIDC
     return (
-        f"RVS_ACCOUNT_REF is {explicit}, but RVS_TOKEN acts only for "
+        f"RVS_ACCOUNT_REF is {explicit}, but {control.automation_label()} acts only for "
         f"{payload_display_name(account)} ({account['ref']}). Unset RVS_ACCOUNT_REF "
-        "or use a token for that account."
+        f"or use {'a workload' if workload else 'a token'} for that account."
     )
 
 
 def acting_account_ref(profile: str | None = None) -> str | None:
     """Return the account a command acts for when it has no --account option.
 
-    RVS_TOKEN acts for exactly one account, so that account wins over any saved
-    or shell selection. Without RVS_TOKEN, the local selection applies.
+    An access token or CI workload acts for exactly one account, so that account
+    wins over any saved or shell selection. Otherwise the local selection applies.
     """
     profile_name = _profile_name(profile)
     account = token_account(profile_name)
@@ -234,7 +255,20 @@ _CREDENTIAL_KINDS = {
     "user_personal": "personal-account PAT",
     "user_organization": "organization-account PAT",
     "organization_workload": "organization automation token",
+    "personal_workload": "personal CI workload",
 }
+# A CI federation session names its workload; the scenario says whose it is.
+_FEDERATED_KINDS = {
+    "organization_workload": "organization CI workload",
+    "personal_workload": "personal CI workload",
+}
+
+
+def identity_federation(identity: object) -> dict | None:
+    """Return the CI federation block of a workload session's identity, if any."""
+    credential = identity.get("credential") if isinstance(identity, dict) else None
+    federation = credential.get("federation") if isinstance(credential, dict) else None
+    return federation if isinstance(federation, dict) else None
 
 
 def identity_person(identity: dict) -> tuple[str | None, str | None]:
@@ -261,6 +295,13 @@ def identity_display(identity: object, *, with_token_account: bool = False) -> s
     credential = identity.get("credential")
     scenario = credential.get("scenario") if isinstance(credential, dict) else None
     credential_kind = _CREDENTIAL_KINDS.get(str(scenario), "access token") if scenario else None
+    if (federation := identity_federation(identity)) is not None:
+        kind = _FEDERATED_KINDS.get(str(scenario), "CI workload")
+        name = federation.get("workload_name")
+        ref = federation.get("workload_ref")
+        credential_kind = " ".join(
+            part for part in (kind, name if isinstance(name, str) else None) if part
+        ) + (f" ({ref})" if isinstance(ref, str) and ref else "")
     token_account = credential.get("account") if isinstance(credential, dict) else None
     if credential_kind and with_token_account and isinstance(token_account, dict):
         credential_kind = f"{credential_kind} for {payload_display_name(token_account)}"
@@ -354,6 +395,12 @@ def _select_account_interactive(profile_name: str) -> dict:
 
 
 def _switch_account(account: str | None, profile: str | None) -> None:
+    if control.credential_source() == control.OIDC:
+        output.fatal(
+            "`rvs account switch` chooses the account of a signed-in person. This job signs in "
+            f"with CI federation as {control.automation_label()}, which acts only for its own "
+            "account."
+        )
     profile_name = _profile_name(profile)
     try:
         selected = (

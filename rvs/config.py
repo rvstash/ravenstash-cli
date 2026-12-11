@@ -75,7 +75,7 @@ import re
 import stat
 import tempfile
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Literal, cast
@@ -316,7 +316,26 @@ class RvsConfig:
 
     def active_profile(self, profile_name: str | None = None) -> ProfileConfig:
         name = profile_name or os.environ.get("RVS_PROFILE") or self.default_profile
-        return self.profiles.get(name, _default_profile_config(name))
+        profile = self.profiles.get(name, _default_profile_config(name))
+        runtime = _runtime_native_registries.get(name)
+        if runtime is not None and runtime != profile.native_registries:
+            # A copy: the stored profile, and anything saved from it, keeps its own.
+            return replace(profile, native_registries=runtime)
+        return profile
+
+
+# Native registry endpoints that apply to one profile for this process only, such
+# as those a CI federation exchange returns. They are never saved.
+_runtime_native_registries: dict[str, NativeRegistryEndpoints] = {}
+
+
+def use_runtime_native_registries(profile_name: str, endpoints: NativeRegistryEndpoints) -> None:
+    """Use *endpoints* for *profile_name* until this process ends, without saving them."""
+    _runtime_native_registries[profile_name] = endpoints
+
+
+def clear_runtime_native_registries() -> None:
+    _runtime_native_registries.clear()
 
 
 def current_profile_name(cfg: RvsConfig | None = None) -> str:
