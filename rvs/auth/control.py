@@ -67,7 +67,7 @@ ASSERTION_FROM_GITHUB = "github_actions"
 FEDERATION_CONFIG_EXIT_CODE = 78
 FEDERATION_TEMPORARY_EXIT_CODE = 75
 
-WORKLOAD_SESSION_EXPIRED = "workload_session_expired"
+WORKLOAD_SESSION_EXPIRED = "WorkloadSessionExpired"
 
 _WORKLOAD_REF = re.compile(r"wk_[23456789abcdefghijkmnpqrstuvwxyz]{8}")
 _SESSION_FORMAT = re.compile(r"rvs_wis[A-Za-z0-9_-]{43}")
@@ -79,17 +79,18 @@ _EXCHANGE_BACKOFF_SECONDS = (0.5, 2.0)
 _RETRYABLE_EXCHANGE_STATUSES = frozenset({429, 502, 503, 504})
 # A session this close to its end is exchanged again before use.
 _EXPIRY_SKEW = timedelta(seconds=30)
-_TEMPORARY_CODES = frozenset(
-    {"workload_issuer_unavailable", "workload_exchange_disabled", "rate_limited"}
-)
+# Ravenstash API error codes of the workload exchange.
+ASSERTION_INVALID = "WorkloadAssertionInvalid"
+TRUST_DENIED = "WorkloadTrustDenied"
+WORKLOAD_UNAVAILABLE = "WorkloadUnavailable"
+WORKLOAD_NOT_FOUND = "WorkloadNotFound"
+ISSUER_UNAVAILABLE = "WorkloadIssuerUnavailable"
+EXCHANGE_DISABLED = "WorkloadExchangeDisabled"
+RATE_LIMITED = "RateLimited"
+VALIDATION_FAILED = "ValidationFailed"
+_TEMPORARY_CODES = frozenset({ISSUER_UNAVAILABLE, EXCHANGE_DISABLED, RATE_LIMITED})
 _REFUSAL_CODES = frozenset(
-    {
-        "workload_request_invalid",
-        "workload_assertion_invalid",
-        "workload_trust_denied",
-        "workload_unavailable",
-        "workload_not_found",
-    }
+    {VALIDATION_FAILED, ASSERTION_INVALID, TRUST_DENIED, WORKLOAD_UNAVAILABLE, WORKLOAD_NOT_FOUND}
 )
 
 
@@ -136,7 +137,7 @@ class FederationError(Exception):
 
 
 def _config_error(message: str) -> FederationError:
-    return FederationError(message, code="federation_config_invalid")
+    return FederationError(message, code="FederationConfigInvalid")
 
 
 # ── source selection ──────────────────────────────────────────────────────────
@@ -268,7 +269,7 @@ def missing_assertion_error(requested_audience: str) -> FederationError:
         )
     else:
         fix = "Set RVS_OIDC_TOKEN to the OIDC token your CI provider issued for this job."
-    return FederationError(prefix + fix, code="oidc_token_missing")
+    return FederationError(prefix + fix, code="OidcTokenMissing")
 
 
 def _assertion(requested_audience: str) -> tuple[str, str]:
@@ -314,7 +315,7 @@ def _github_assertion(requested_audience: str) -> str:
                         "GitHub Actions refused this job's OIDC token request "
                         f"(HTTP {response.status_code}). Check that the job has "
                         "`permissions: id-token: write`; pull requests from forks never get one.",
-                        code="oidc_token_request_failed",
+                        code="OidcTokenRequestFailed",
                         http_status=response.status_code,
                     )
                 else:
@@ -323,7 +324,7 @@ def _github_assertion(requested_audience: str) -> str:
                         raise FederationError(
                             "GitHub Actions returned an unreadable OIDC token response; "
                             "retry the job.",
-                            code="oidc_token_request_failed",
+                            code="OidcTokenRequestFailed",
                             exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
                         )
                     return value
@@ -331,7 +332,7 @@ def _github_assertion(requested_audience: str) -> str:
                 time.sleep(_GITHUB_BACKOFF_SECONDS[attempt])
     raise FederationError(
         f"Could not get this job's OIDC token from GitHub Actions ({problem}); retry the job.",
-        code="oidc_token_request_failed",
+        code="OidcTokenRequestFailed",
         exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
     )
 
@@ -496,7 +497,7 @@ def exchange(api_base_url: str) -> WorkloadSession:
                     raise FederationError(
                         f"Could not reach the Ravenstash API at {origin} for the CI exchange "
                         f"({type(exc).__name__}); retry the job.",
-                        code="workload_exchange_unreachable",
+                        code="WorkloadExchangeUnreachable",
                         exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
                     ) from None
                 time.sleep(_EXCHANGE_BACKOFF_SECONDS[attempt])
@@ -512,7 +513,7 @@ def exchange(api_base_url: str) -> WorkloadSession:
             time.sleep(delay)
             waited += delay
     if response is None:  # pragma: no cover - the loop always sends or raises
-        raise FederationError("The CI exchange was not sent.", code="workload_exchange_unreachable")
+        raise FederationError("The CI exchange was not sent.", code="WorkloadExchangeUnreachable")
     if not response.is_success:
         raise exchange_error(
             response,
@@ -533,7 +534,7 @@ def exchange(api_base_url: str) -> WorkloadSession:
     except ApiVersionMismatchError, ValueError, KeyError, TypeError:
         raise FederationError(
             f"The Ravenstash API at {origin} returned an invalid CI exchange response.",
-            code="workload_exchange_invalid_response",
+            code="WorkloadExchangeInvalidResponse",
             exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
             http_status=response.status_code,
         ) from None
@@ -621,6 +622,26 @@ def _error_envelope(response: httpx.Response) -> tuple[str | None, str | None, d
     )
 
 
+def _validation_messages(details: dict) -> list[str]:
+    """The messages of a ``ValidationFailed`` error's ``details.errors``."""
+    from ..output import plain
+
+    errors = details.get("errors")
+    return [
+        plain(item["message"])
+        for item in (errors if isinstance(errors, list) else [])
+        if isinstance(item, dict) and isinstance(item.get("message"), str) and item["message"]
+    ]
+
+
+def _details_retry_after(details: dict) -> float | None:
+    """``details.retry_after`` of an exchange error, when the header is missing."""
+    value = details.get("retry_after")
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        return None
+    return float(value)
+
+
 def exchange_error(
     response: httpx.Response,
     *,
@@ -637,9 +658,11 @@ def exchange_error(
     reason = details.get("reason") if isinstance(details.get("reason"), str) else None
     denial_ref = details.get("denial_ref") if isinstance(details.get("denial_ref"), str) else None
     retry_after = retry_after_seconds(response.headers)
+    if retry_after is None:
+        retry_after = _details_retry_after(details)
     said = f" Ravenstash said: {plain(server_message)}" if server_message else ""
     fields: dict[str, object] = {"reason": reason, "denial_ref": denial_ref}
-    if code == "workload_assertion_invalid":
+    if code == ASSERTION_INVALID:
         if reason == "audience_mismatch":
             received = claimed_audience or "unknown"
             fields |= {"expected_audience": requested_audience, "received_audience": received}
@@ -661,7 +684,7 @@ def exchange_error(
                 "It must come from the CI provider the workload's trust names."
             )
         message += said
-    elif code == "workload_trust_denied":
+    elif code == TRUST_DENIED:
         reference = denial_ref or "unavailable"
         message = (
             f"No trust rule of workload {workload} matches this job (denial {reference}). "
@@ -669,32 +692,35 @@ def exchange_error(
             "Ravenstash web app: open the workload's activity and search for the denial "
             "reference."
         )
-    elif code == "workload_not_found":
+    elif code == WORKLOAD_NOT_FOUND:
         message = (
             f"Workload {workload} was not found at {origin}. Check RVS_WORKLOAD and that the "
             "job uses the Ravenstash API that holds the workload."
         )
-    elif code == "workload_unavailable":
+    elif code == WORKLOAD_UNAVAILABLE:
         message = (
             f"Workload {workload} cannot sign in: it is disabled, revoked, or deleted, or its "
             "account is inactive."
         )
-    elif code == "workload_issuer_unavailable":
+    elif code == ISSUER_UNAVAILABLE:
         message = (
             "Ravenstash cannot verify this job's OIDC token right now because the CI "
             "provider's signing keys are unavailable; retry the job."
         )
-    elif code == "workload_exchange_disabled":
+    elif code == EXCHANGE_DISABLED:
         message = f"CI federation is turned off at {origin}; retry later or use RVS_TOKEN."
-    elif code == "rate_limited" or status == 429:
-        code = code or "rate_limited"
+    elif code == RATE_LIMITED or status == 429:
+        code = code or RATE_LIMITED
         wait = f" Retry after {retry_after:g} seconds." if retry_after is not None else ""
         message = (
             f"Too many CI exchanges for workload {workload}, or too many refused ones from this "
             f"address.{wait}"
         )
-    elif code == "workload_request_invalid":
+    elif code == VALIDATION_FAILED:
+        problems = "; ".join(_validation_messages(details))
         message = f"Ravenstash refused the CI exchange request.{said}"
+        if problems:
+            message += f" ({problems})"
     else:
         label = f" {code}" if code else ""
         message = f"The CI exchange failed: HTTP {status}{label}.{said}"
@@ -708,7 +734,7 @@ def exchange_error(
         exit_code = 1
     return FederationError(
         message,
-        code=code or "workload_exchange_failed",
+        code=code or "WorkloadExchangeFailed",
         exit_code=exit_code,
         http_status=status,
         details=fields,
