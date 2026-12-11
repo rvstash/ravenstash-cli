@@ -174,6 +174,18 @@ def test_exit_like_keeps_exit_codes_and_carries_signals() -> None:
     assert killed.value.code == 143
 
 
+def test_stopped_by_signal_includes_ctrl_c_on_windows(monkeypatch) -> None:
+    monkeypatch.setattr(subprocesses, "_WINDOWS", False)
+    assert ChildStatus(signal=2).stopped_by_signal
+    assert not ChildStatus(exit_code=130).stopped_by_signal
+    assert not ChildStatus(exit_code=0xC000013A).stopped_by_signal
+
+    monkeypatch.setattr(subprocesses, "_WINDOWS", True)
+
+    assert ChildStatus(exit_code=0xC000013A).stopped_by_signal
+    assert not ChildStatus(exit_code=1).stopped_by_signal
+
+
 def test_exit_like_keeps_windows_status_codes(monkeypatch) -> None:
     monkeypatch.setattr(subprocesses, "_WINDOWS", True)
 
@@ -539,6 +551,72 @@ def test_sigterm_outside_a_wrapper_keeps_its_default_action(cli_env) -> None:
     )
 
     assert result.stdout.strip() == "True", result.stderr
+
+
+@POSIX
+def test_ctrl_c_during_an_update_install_still_restores_the_previous_release(
+    cli_env, tmp_path
+) -> None:
+    # A Nix series update removes the profile element, then installs the target.
+    # Ctrl-C during that install must let it finish its own cleanup and still
+    # run the rollback, or no rvs is left installed.
+    log = tmp_path / "nix.log"
+    nix = tmp_path / "bin" / "nix"
+    nix.write_text(
+        f"#!{sys.executable}\n"
+        + textwrap.dedent(
+            f"""
+            import os, signal, sys, time
+
+            def record(text):
+                with open({str(log)!r}, "a") as handle:
+                    handle.write(text + "\\n")
+
+            if sys.argv[-1].endswith("/v0.16.4"):
+                received = []
+                signal.signal(signal.SIGINT, lambda signum, frame: received.append(signum))
+                print("ready", flush=True)
+                while not received:
+                    time.sleep(0.01)
+                time.sleep(0.6)
+                record(f"install stopped after {{len(received)}} SIGINT")
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
+                os.kill(os.getpid(), signal.SIGINT)
+            record(" ".join(sys.argv[1:]))
+            """
+        ),
+        encoding="utf-8",
+    )
+    nix.chmod(0o755)
+    code = textwrap.dedent(
+        """
+        import sys
+        import typer
+        import rvs.cli
+        from rvs import update
+
+        app = typer.Typer()
+
+        @app.command()
+        def replace() -> None:
+            update._replace_nix_profile("0.16.3", "0.16.4")
+
+        rvs.cli.app = app
+        sys.argv = ["rvs"]
+        from rvs.entrypoint import main
+        main()
+        """
+    )
+
+    text, status = _run_in_terminal([sys.executable, "-c", code], cli_env, marker=b"ready")
+
+    assert log.read_text().splitlines() == [
+        "profile remove ravenstash-cli",
+        "install stopped after 1 SIGINT",
+        "profile install github:rvstash/ravenstash-cli/v0.16.3",
+    ]
+    assert "rvs 0.16.3 was restored" in " ".join(text.split())
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGINT, text
 
 
 @POSIX

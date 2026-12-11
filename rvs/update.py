@@ -43,7 +43,7 @@ from .portable_update import (
     latest_for_minor,
     newer,
 )
-from .subprocesses import child_environment
+from .subprocesses import ChildStatus, child_environment, exit_like, spawn_and_wait
 
 
 _APT_CACHE = Path("/usr/bin/apt-cache")
@@ -98,12 +98,23 @@ def _root_command(command: list[str]) -> list[str]:
     return [str(_SUDO), *command]
 
 
-def _run_visible(command: list[str]) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        _root_command(command),
-        check=False,
-        env=_safe_environment(),
-    )
+def _run_visible(command: list[str]) -> ChildStatus:
+    return spawn_and_wait(_root_command(command), _safe_environment())
+
+
+def _fail(message: str, *statuses: ChildStatus) -> NoReturn:
+    """Report a failed update step, then end like the first tool a signal stopped.
+
+    The package managers run through `spawn_and_wait`, so Ctrl-C reaches them from
+    the terminal and rvs waits for them: an interrupted install is a failed one,
+    and its rollback still runs. rvs then ends by that signal, so a shell loop or
+    a supervisor sees the interruption instead of exit status 1.
+    """
+    stopped = next((status for status in statuses if status.stopped_by_signal), None)
+    if stopped is None:
+        output.fatal(message)
+    output.error(message)
+    exit_like(stopped)
 
 
 def _apt_versions() -> tuple[str | None, str | None]:
@@ -215,7 +226,7 @@ def _channel_manifest() -> dict[str, Any] | None:
     return payload
 
 
-def _refresh_ravenstash_source() -> bool:
+def _refresh_ravenstash_source() -> ChildStatus:
     """Refresh APT metadata for the Ravenstash source only.
 
     Other sources keep their cached indexes, so a broken or slow third-party
@@ -232,7 +243,7 @@ def _refresh_ravenstash_source() -> bool:
             "-o",
             "APT::Get::List-Cleanup=0",
         ]
-    return _run_visible(command).returncode == 0
+    return _run_visible(command)
 
 
 def _channel_latest(manifest: dict[str, Any] | None, channel: str | None) -> str | None:
@@ -347,8 +358,9 @@ def _update_candidate(
             output.fatal("Cannot update because /usr/bin/apt-get is unavailable.")
         if not yes:
             typer.confirm(f"Install signed rvs release candidate {candidate}?", abort=True)
-        if _run_visible([str(_APT_GET), "install", "--yes", str(package)]).returncode != 0:
-            _restore_apt_version(installed, candidate)
+        installed_status = _run_visible([str(_APT_GET), "install", "--yes", str(package)])
+        if not installed_status.succeeded:
+            _restore_apt_version(installed, candidate, installed_status)
     output.success(f"Updated rvs to release candidate {candidate}.")
 
 
@@ -522,9 +534,9 @@ def _delegate_package_manager_update(
     executable = shutil.which(command[0])
     if executable is None:
         output.fatal(f"Cannot update because {command[0]} is unavailable.")
-    result = subprocess.run([executable, *command[1:]], check=False, env=child_environment())
-    if result.returncode != 0:
-        output.fatal(f"{method} could not install the rvs update.")
+    result = spawn_and_wait([executable, *command[1:]], child_environment())
+    if not result.succeeded:
+        _fail(f"{method} could not install the rvs update.", result)
     output.success(f"{method} updated the rvs package; open a new shell and run rvs --version.")
 
 
@@ -539,31 +551,32 @@ def _replace_managed_series(method: str, current: str, target: str) -> None:
     if executable is None:
         output.fatal(f"Cannot update because {executable_name} is unavailable.")
     exact = ["--exact", "--id"] if method == "winget" else []
-    removed = subprocess.run(
-        [executable, "uninstall", *exact, old_package], check=False, env=child_environment()
+    removed = spawn_and_wait([executable, "uninstall", *exact, old_package], child_environment())
+    if not removed.succeeded:
+        _fail(f"{method} could not remove the existing {old_package} package.", removed)
+    install_result = spawn_and_wait(
+        [executable, "install", *exact, new_package], child_environment()
     )
-    if removed.returncode != 0:
-        output.fatal(f"{method} could not remove the existing {old_package} package.")
-    install_result = subprocess.run(
-        [executable, "install", *exact, new_package], check=False, env=child_environment()
-    )
-    if install_result.returncode == 0:
+    if install_result.succeeded:
         output.success(
             f"{method} moved rvs from {current} to {target}; "
             "open a new shell and run rvs --version."
         )
         return
     output.warn(f"{method} could not install {new_package}; restoring {old_package}.")
-    restored = subprocess.run(
-        [executable, "install", *exact, old_package], check=False, env=child_environment()
-    )
-    if restored.returncode != 0:
+    restored = spawn_and_wait([executable, "install", *exact, old_package], child_environment())
+    if not restored.succeeded:
         restore_command = " ".join([executable_name, "install", *exact, old_package])
-        output.fatal(
+        _fail(
             f"{method} series migration and rollback both failed. "
-            f"Restore the package with: {restore_command}"
+            f"Restore the package with: {restore_command}",
+            install_result,
+            restored,
         )
-    output.fatal(f"{method} could not move rvs to {target}; the {current} package was restored.")
+    _fail(
+        f"{method} could not move rvs to {target}; the {current} package was restored.",
+        install_result,
+    )
 
 
 def _replace_nix_profile(installed: str, target: str) -> None:
@@ -572,34 +585,30 @@ def _replace_nix_profile(installed: str, target: str) -> None:
     executable = shutil.which("nix")
     if executable is None:
         output.fatal("Cannot update because nix is unavailable.")
-    removed = subprocess.run(
-        [executable, "profile", "remove", PACKAGE_NAME], check=False, env=child_environment()
-    )
-    if removed.returncode != 0:
-        output.fatal(f"Nix could not remove the existing {PACKAGE_NAME} profile element.")
+    removed = spawn_and_wait([executable, "profile", "remove", PACKAGE_NAME], child_environment())
+    if not removed.succeeded:
+        _fail(f"Nix could not remove the existing {PACKAGE_NAME} profile element.", removed)
     repository = NIX_FLAKE
-    installed_result = subprocess.run(
-        [executable, "profile", "install", f"{repository}/v{target}"],
-        check=False,
-        env=child_environment(),
+    installed_result = spawn_and_wait(
+        [executable, "profile", "install", f"{repository}/v{target}"], child_environment()
     )
-    if installed_result.returncode == 0:
+    if installed_result.succeeded:
         output.success(
             f"Nix updated the rvs profile to {target}; open a new shell and run rvs --version."
         )
         return
     output.warn(f"Nix could not install rvs {target}; restoring rvs {installed}.")
-    restored = subprocess.run(
-        [executable, "profile", "install", f"{repository}/v{installed}"],
-        check=False,
-        env=child_environment(),
+    restored = spawn_and_wait(
+        [executable, "profile", "install", f"{repository}/v{installed}"], child_environment()
     )
-    if restored.returncode != 0:
-        output.fatal(
+    if not restored.succeeded:
+        _fail(
             "Nix update and rollback both failed. Restore the profile with: "
-            f"nix profile install {repository}/v{installed}"
+            f"nix profile install {repository}/v{installed}",
+            installed_result,
+            restored,
         )
-    output.fatal(f"Nix could not install rvs {target}; rvs {installed} was restored.")
+    _fail(f"Nix could not install rvs {target}; rvs {installed} was restored.", installed_result)
 
 
 def update(
@@ -696,8 +705,9 @@ def update(
     if not yes:
         typer.confirm(f"Install signed rvs package {target}?", abort=True)
 
-    if not _refresh_ravenstash_source():
-        output.fatal("APT metadata refresh for the Ravenstash source failed.")
+    refreshed = _refresh_ravenstash_source()
+    if not refreshed.succeeded:
+        _fail("APT metadata refresh for the Ravenstash source failed.", refreshed)
     refreshed_installed, refreshed_candidate = _apt_versions()
     if refreshed_installed != installed:
         output.fatal("The installed package changed during refresh; run rvs update again.")
@@ -711,13 +721,11 @@ def update(
             f"APT now offers rvs {refreshed_candidate} instead of {target}; "
             "run rvs update again to review it."
         )
-    if (
-        _run_visible(
-            [str(_APT_GET), "install", "--only-upgrade", "--yes", f"{PACKAGE_NAME}={target}"]
-        ).returncode
-        != 0
-    ):
-        _restore_apt_version(installed, target)
+    installed_status = _run_visible(
+        [str(_APT_GET), "install", "--only-upgrade", "--yes", f"{PACKAGE_NAME}={target}"]
+    )
+    if not installed_status.succeeded:
+        _restore_apt_version(installed, target, installed_status)
     output.success(f"Updated rvs to {target}.")
 
 
@@ -746,46 +754,43 @@ def _update_series(
         return
     if not yes:
         typer.confirm(f"Install rvs {target_version} from {target_label}?", abort=True)
-    if not _refresh_ravenstash_source():
-        output.fatal("APT metadata refresh for the Ravenstash source failed.")
+    refreshed = _refresh_ravenstash_source()
+    if not refreshed.succeeded:
+        _fail("APT metadata refresh for the Ravenstash source failed.", refreshed)
 
     installed_after_refresh, _candidate = _apt_versions()
     if installed_after_refresh != installed:
         output.fatal("The installed package changed during refresh; run rvs update again.")
-    if (
-        _run_visible(
-            [
-                str(_APT_GET),
-                "install",
-                "--only-upgrade",
-                "--yes",
-                f"{PACKAGE_NAME}={target_version}",
-            ]
-        ).returncode
-        != 0
-    ):
-        _restore_apt_version(installed, target_version)
+    installed_status = _run_visible(
+        [str(_APT_GET), "install", "--only-upgrade", "--yes", f"{PACKAGE_NAME}={target_version}"]
+    )
+    if not installed_status.succeeded:
+        _restore_apt_version(installed, target_version, installed_status)
     output.success(f"Updated rvs to {target_version} from {target_label}.")
 
 
-def _restore_apt_version(installed: str, target: str) -> NoReturn:
+def _restore_apt_version(installed: str, target: str, failed: ChildStatus) -> NoReturn:
     """Report a failed exact-version install after restoring the prior package."""
 
     current, _candidate = _apt_versions()
     if current == installed:
-        output.fatal(f"APT could not install rvs {target}; rvs {installed} is still installed.")
+        _fail(f"APT could not install rvs {target}; rvs {installed} is still installed.", failed)
     if "~" in installed:
         # Release candidates and test builds never enter an APT suite.
-        output.fatal(
+        _fail(
             f"APT could not install rvs {target}; rvs {installed} is not published to APT "
-            "and was not restored."
+            "and was not restored.",
+            failed,
         )
     output.warn(f"APT could not install rvs {target}; restoring rvs {installed}.")
     package = f"{PACKAGE_NAME}={installed}"
     restore = [str(_APT_GET), "install", "--yes", "--allow-downgrades", package]
-    if _run_visible(restore).returncode != 0:
-        output.fatal(
+    restored = _run_visible(restore)
+    if not restored.succeeded:
+        _fail(
             f"APT could not install rvs {target}, and restoring rvs {installed} also failed. "
-            f"Restore the package with: sudo apt-get install --allow-downgrades {package}"
+            f"Restore the package with: sudo apt-get install --allow-downgrades {package}",
+            failed,
+            restored,
         )
-    output.fatal(f"APT could not install rvs {target}; rvs {installed} was restored.")
+    _fail(f"APT could not install rvs {target}; rvs {installed} was restored.", failed)

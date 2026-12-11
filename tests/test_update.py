@@ -10,6 +10,7 @@ from rvs import portable_update as portable_update_mod
 from rvs import update as update_mod
 from rvs.cli import app
 from rvs.installations import Installation
+from rvs.subprocesses import ChildStatus, SignalExit
 from typer.testing import CliRunner
 
 
@@ -22,6 +23,10 @@ _verified_apt_channel_manifest = update_mod._channel_manifest
 
 def _completed(returncode: int = 0, stdout: str = "") -> Any:
     return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+
+
+def _status(exit_code: int = 0) -> ChildStatus:
+    return ChildStatus(exit_code=exit_code)
 
 
 def _newer(installed: str, candidate: str) -> bool:
@@ -181,9 +186,9 @@ def test_winget_update_uses_exact_series_identifier(monkeypatch: Any) -> None:
         },
     )
     monkeypatch.setattr(
-        update_mod.subprocess,
-        "run",
-        lambda command, **_kwargs: calls.append(command) or _completed(),
+        update_mod,
+        "spawn_and_wait",
+        lambda command, _env: calls.append(command) or _status(),
     )
 
     result = runner.invoke(app, ["update", "--apply", "--yes"])
@@ -197,9 +202,9 @@ def test_nix_update_replaces_pinned_tag_and_rolls_back_on_failure(monkeypatch: A
     return_codes = iter((0, 1, 0))
     monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
     monkeypatch.setattr(
-        update_mod.subprocess,
-        "run",
-        lambda command, **_kwargs: calls.append(command) or _completed(next(return_codes)),
+        update_mod,
+        "spawn_and_wait",
+        lambda command, _env: calls.append(command) or _status(next(return_codes)),
     )
 
     try:
@@ -242,9 +247,9 @@ def test_homebrew_exact_minor_selector_fails_without_mutating_package_state(
         },
     )
     monkeypatch.setattr(
-        update_mod.subprocess,
-        "run",
-        lambda command, **_kwargs: calls.append(command) or _completed(),
+        update_mod,
+        "spawn_and_wait",
+        lambda command, _env: calls.append(command) or _status(),
     )
 
     result = runner.invoke(app, ["update", "--to", "0.17", "--apply", "--yes"])
@@ -303,7 +308,7 @@ def test_candidate_apply_installs_verified_local_package(monkeypatch: Any, tmp_p
     monkeypatch.setattr(
         update_mod,
         "_run_visible",
-        lambda command: calls.append(command) or _completed(),
+        lambda command: calls.append(command) or _status(),
     )
 
     result = runner.invoke(app, ["update", "--candidate", "0.16.4rc1", "--apply", "--yes"])
@@ -420,7 +425,7 @@ def test_update_apply_uses_fixed_apt_paths(monkeypatch: Any, tmp_path: Path) -> 
 
     def fake_run(command: list[str]) -> Any:
         calls.append(command)
-        return _completed()
+        return _status()
 
     monkeypatch.setattr(update_mod, "_run_visible", fake_run)
 
@@ -470,7 +475,7 @@ def test_exact_minor_upgrade_uses_authenticated_manifest_without_changing_source
 
     def fake_visible(command: list[str]) -> Any:
         calls.append(command)
-        return _completed()
+        return _status()
 
     monkeypatch.setattr(update_mod, "_run_visible", fake_visible)
 
@@ -579,7 +584,7 @@ def test_update_to_current_series_still_applies_available_update(monkeypatch, tm
     )
     calls = []
     monkeypatch.setattr(
-        update_mod, "_run_visible", lambda command: calls.append(command) or _completed()
+        update_mod, "_run_visible", lambda command: calls.append(command) or _status()
     )
     result = runner.invoke(app, ["update", "--to", "0.17", "--apply", "--yes"])
     assert result.exit_code == 0, result.output
@@ -634,7 +639,7 @@ def test_update_to_stops_if_installed_package_changes(monkeypatch):
     )
     calls = []
     monkeypatch.setattr(
-        update_mod, "_run_visible", lambda command: calls.append(command) or _completed()
+        update_mod, "_run_visible", lambda command: calls.append(command) or _status()
     )
     result = runner.invoke(app, ["update", "--to", "0.17", "--apply", "--yes"])
     assert result.exit_code == 1
@@ -701,7 +706,7 @@ def test_update_to_restores_the_installed_version_when_apt_fails(
     monkeypatch.setattr(update_mod, "_current_channel", lambda: "v0")
     monkeypatch.setattr(update_mod, "_channel_manifest", lambda: _MINOR_LINES)
     monkeypatch.setattr(
-        update_mod, "_run_visible", lambda command: calls.append(command) or _completed(next(exits))
+        update_mod, "_run_visible", lambda command: calls.append(command) or _status(next(exits))
     )
 
     result = runner.invoke(app, ["update", "--to", "0.17", "--apply", "--yes"])
@@ -773,7 +778,7 @@ def test_update_apply_restores_the_installed_version_when_apt_fails(
     monkeypatch.setattr(update_mod, "_current_channel", lambda: "v0")
     monkeypatch.setattr(update_mod, "_channel_manifest", lambda: _manifest("0.16.8"))
     monkeypatch.setattr(
-        update_mod, "_run_visible", lambda command: calls.append(command) or _completed(next(exits))
+        update_mod, "_run_visible", lambda command: calls.append(command) or _status(next(exits))
     )
 
     result = runner.invoke(app, ["update", "--apply", "--yes"])
@@ -866,7 +871,7 @@ def test_candidate_apply_restores_the_installed_version_when_apt_fails(
 
     monkeypatch.setattr(update_mod, "_download_candidate", fake_download)
     monkeypatch.setattr(
-        update_mod, "_run_visible", lambda command: calls.append(command) or _completed(next(exits))
+        update_mod, "_run_visible", lambda command: calls.append(command) or _status(next(exits))
     )
 
     result = runner.invoke(app, ["update", "--candidate", "0.16.4rc1", "--apply", "--yes"])
@@ -896,7 +901,7 @@ def test_apt_restore_leaves_a_version_that_apt_never_published(
     )
 
     with pytest.raises(SystemExit) as exc_info:
-        update_mod._restore_apt_version(installed, "0.16.4")
+        update_mod._restore_apt_version(installed, "0.16.4", _status(100))
 
     assert exc_info.value.code == 1
     assert _one_line(capsys.readouterr().err) == (
@@ -917,7 +922,7 @@ def test_update_to_minor_leaves_later_plain_updates_on_the_newest_release(
         calls.append(command)
         if command[1] == "install":
             installed[0] = command[-1].removeprefix("ravenstash-cli=")
-        return _completed()
+        return _status()
 
     monkeypatch.setattr(update_mod, "_APT_GET", apt_get)
     monkeypatch.setattr(update_mod, "_apt_versions", lambda: (installed[0], "0.18.0"))
@@ -959,7 +964,7 @@ def test_update_reports_a_release_the_local_apt_list_does_not_know_yet(
     monkeypatch.setattr(update_mod, "_upgrade_available", _newer)
     monkeypatch.setattr(update_mod, "_current_channel", lambda: "v0")
     monkeypatch.setattr(update_mod, "_channel_manifest", lambda: _manifest("0.16.8"))
-    monkeypatch.setattr(update_mod, "_run_visible", lambda command: _completed(1))
+    monkeypatch.setattr(update_mod, "_run_visible", lambda command: _status(1))
 
     result = runner.invoke(app, ["update"])
     output = " ".join(result.output.split())
@@ -988,7 +993,7 @@ def test_update_apply_refreshes_only_the_ravenstash_source_then_installs(
 
     def fake_run(command: list[str]) -> Any:
         calls.append(command)
-        return _completed()
+        return _status()
 
     monkeypatch.setattr(update_mod, "_run_visible", fake_run)
 
@@ -1025,7 +1030,7 @@ def test_update_apply_stops_when_apt_still_lacks_the_signed_release(
 
     def fake_run(command: list[str]) -> Any:
         calls.append(command)
-        return _completed()
+        return _status()
 
     monkeypatch.setattr(update_mod, "_run_visible", fake_run)
 
@@ -1045,7 +1050,7 @@ def test_update_apply_reports_a_failed_ravenstash_refresh(monkeypatch: Any, tmp_
     monkeypatch.setattr(update_mod, "_upgrade_available", _newer)
     monkeypatch.setattr(update_mod, "_current_channel", lambda: "v0")
     monkeypatch.setattr(update_mod, "_channel_manifest", lambda: _manifest("0.16.8"))
-    monkeypatch.setattr(update_mod, "_run_visible", lambda command: _completed(100))
+    monkeypatch.setattr(update_mod, "_run_visible", lambda command: _status(100))
 
     result = runner.invoke(app, ["update", "--apply", "--yes"])
 
@@ -1388,7 +1393,7 @@ def test_update_apply_stops_when_apt_state_disagrees(
     monkeypatch.setattr(update_mod, "_current_channel", lambda: "v0")
     monkeypatch.setattr(update_mod, "_channel_manifest", lambda: _manifest("0.16.8"))
     monkeypatch.setattr(
-        update_mod, "_run_visible", lambda command: calls.append(command) or _completed()
+        update_mod, "_run_visible", lambda command: calls.append(command) or _status()
     )
 
     result = runner.invoke(app, ["update", "--apply", "--yes"])
@@ -1794,7 +1799,7 @@ def test_managed_update_apply_reports_package_manager_failure(
 ) -> None:
     _use_managed(monkeypatch, "homebrew", "0.16.3", _manifest("0.16.4"))
     monkeypatch.setattr(update_mod.shutil, "which", lambda command: which)
-    monkeypatch.setattr(update_mod.subprocess, "run", lambda command, **_kwargs: _completed(1))
+    monkeypatch.setattr(update_mod, "spawn_and_wait", lambda command, _env: _status(1))
 
     result = runner.invoke(app, ["update", "--apply", "--yes"])
 
@@ -1872,9 +1877,9 @@ def test_managed_series_replacement_restores_previous_package_on_failure(
     codes = iter(return_codes)
     monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
     monkeypatch.setattr(
-        update_mod.subprocess,
-        "run",
-        lambda command, **_kwargs: calls.append(command) or _completed(next(codes)),
+        update_mod,
+        "spawn_and_wait",
+        lambda command, _env: calls.append(command) or _status(next(codes)),
     )
 
     try:
@@ -1893,12 +1898,141 @@ def test_nix_update_replaces_profile_with_target_tag(
     calls: list[list[str]] = []
     monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
     monkeypatch.setattr(
-        update_mod.subprocess,
-        "run",
-        lambda command, **_kwargs: calls.append(command) or _completed(),
+        update_mod,
+        "spawn_and_wait",
+        lambda command, _env: calls.append(command) or _status(),
     )
 
     update_mod._replace_nix_profile("0.16.3", "0.16.4")
 
     assert calls[-1] == ["nix", "profile", "install", "github:rvstash/ravenstash-cli/v0.16.4"]
     assert "Nix updated the rvs profile to 0.16.4" in _one_line(capsys.readouterr().out)
+
+
+# A package manager stopped by Ctrl-C (or SIGTERM) fails its step like any other
+# exit, so the rollback still runs; rvs then ends by that signal.
+_INTERRUPTED = ChildStatus(signal=2)
+
+
+@pytest.mark.parametrize(
+    ("statuses", "commands", "message"),
+    [
+        (
+            (_status(), _INTERRUPTED, _status()),
+            [
+                ["brew", "uninstall", "ravenstash-cli@0"],
+                ["brew", "install", "ravenstash-cli@1"],
+                ["brew", "install", "ravenstash-cli@0"],
+            ],
+            "homebrew could not move rvs to v1; the v0 package was restored.",
+        ),
+        (
+            (_status(), _INTERRUPTED, _status(1)),
+            [
+                ["brew", "uninstall", "ravenstash-cli@0"],
+                ["brew", "install", "ravenstash-cli@1"],
+                ["brew", "install", "ravenstash-cli@0"],
+            ],
+            "Restore the package with: brew install ravenstash-cli@0",
+        ),
+        (
+            (_INTERRUPTED,),
+            [["brew", "uninstall", "ravenstash-cli@0"]],
+            "homebrew could not remove the existing ravenstash-cli@0 package.",
+        ),
+    ],
+)
+def test_interrupted_series_replacement_restores_then_ends_by_the_signal(
+    monkeypatch: Any,
+    capsys: pytest.CaptureFixture[str],
+    statuses: tuple[ChildStatus, ...],
+    commands: list[list[str]],
+    message: str,
+) -> None:
+    calls: list[list[str]] = []
+    results = iter(statuses)
+    monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
+    monkeypatch.setattr(
+        update_mod, "spawn_and_wait", lambda command, _env: calls.append(command) or next(results)
+    )
+
+    with pytest.raises(SignalExit) as stopped:
+        update_mod._replace_managed_series("homebrew", "v0", "v1")
+
+    assert stopped.value.signum == 2
+    assert calls == commands
+    assert message in _one_line(capsys.readouterr().err)
+
+
+def test_interrupted_nix_install_restores_the_profile_then_ends_by_the_signal(
+    monkeypatch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[list[str]] = []
+    results = iter((_status(), _INTERRUPTED, _status()))
+    monkeypatch.setattr(update_mod.shutil, "which", lambda command: command)
+    monkeypatch.setattr(
+        update_mod, "spawn_and_wait", lambda command, _env: calls.append(command) or next(results)
+    )
+
+    with pytest.raises(SignalExit) as stopped:
+        update_mod._replace_nix_profile("0.16.3", "0.16.4")
+
+    assert stopped.value.signum == 2
+    assert calls[-1] == ["nix", "profile", "install", "github:rvstash/ravenstash-cli/v0.16.3"]
+    assert "rvs 0.16.3 was restored" in _one_line(capsys.readouterr().err)
+
+
+@pytest.mark.parametrize(
+    ("restore", "message"),
+    [
+        (_status(), "APT could not install rvs 0.16.4; rvs 0.16.3 was restored."),
+        (_status(100), "Restore the package with: sudo apt-get install --allow-downgrades"),
+    ],
+)
+def test_interrupted_apt_install_restores_then_ends_by_the_signal(
+    monkeypatch: Any, capsys: pytest.CaptureFixture[str], restore: ChildStatus, message: str
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(update_mod, "_apt_versions", lambda: ("0.16.4", None))
+    monkeypatch.setattr(update_mod.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(
+        update_mod, "spawn_and_wait", lambda command, _env: calls.append(command) or restore
+    )
+
+    with pytest.raises(SignalExit) as stopped:
+        update_mod._restore_apt_version("0.16.3", "0.16.4", _INTERRUPTED)
+
+    assert stopped.value.signum == 2
+    assert calls == [
+        [
+            str(update_mod._APT_GET),
+            "install",
+            "--yes",
+            "--allow-downgrades",
+            "ravenstash-cli=0.16.3",
+        ]
+    ]
+    assert message in _one_line(capsys.readouterr().err)
+
+
+def test_interrupted_apt_refresh_ends_by_the_signal_without_installing(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    apt_get = tmp_path / "apt-get"
+    apt_get.touch()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(update_mod, "_APT_GET", apt_get)
+    monkeypatch.setattr(update_mod, "_apt_versions", lambda: ("0.16.7", "0.16.8"))
+    monkeypatch.setattr(update_mod, "_upgrade_available", _newer)
+    monkeypatch.setattr(update_mod, "_current_channel", lambda: "v0")
+    monkeypatch.setattr(update_mod, "_channel_manifest", lambda: _manifest("0.16.8"))
+    monkeypatch.setattr(
+        update_mod, "_run_visible", lambda command: calls.append(command) or _INTERRUPTED
+    )
+
+    result = runner.invoke(app, ["update", "--apply", "--yes"])
+
+    assert isinstance(result.exception, SignalExit)
+    assert result.exception.signum == 2
+    assert calls == [[str(apt_get), "update"]]
+    assert "refresh for the Ravenstash source failed" in _one_line(result.stderr)

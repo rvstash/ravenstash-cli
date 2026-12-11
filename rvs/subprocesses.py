@@ -79,6 +79,11 @@ class ChildStatus:
     def succeeded(self) -> bool:
         return self.signal is None and self.exit_code == 0
 
+    @property
+    def stopped_by_signal(self) -> bool:
+        """A signal killed the child; on Windows, it ended with Ctrl-C's status."""
+        return self.signal is not None or (_WINDOWS and self.exit_code == _STATUS_CONTROL_C_EXIT)
+
     @classmethod
     def from_returncode(cls, returncode: int) -> ChildStatus:
         if returncode < 0 and not _WINDOWS:
