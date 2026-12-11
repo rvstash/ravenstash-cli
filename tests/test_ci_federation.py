@@ -757,6 +757,7 @@ def test_status_and_doctor_report_a_conflict(monkeypatch, server) -> None:
 def test_whoami_shows_the_workload_as_the_actor(oidc) -> None:
     result = runner.invoke(app, ["auth", "whoami"])
     assert result.exit_code == 0, result.output
+    assert "Authenticated CI workload" in result.stdout
     assert "organization CI workload release (wk_23456789) for org:acme" in result.stdout
     assert "ft_23456789" in result.stdout
     assert "github_actions" in result.stdout

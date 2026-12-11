@@ -880,7 +880,10 @@ def whoami(
                 "Authorization expires at": _text(federation.get("authorization_expires_at")),
             }
         )
-    output.kv(pairs, title="Authenticated Ravenstash user")
+    title = (
+        "Authenticated CI workload" if federation is not None else "Authenticated Ravenstash user"
+    )
+    output.kv(pairs, title=title)
 
 
 def _text(value: object) -> str | None:
