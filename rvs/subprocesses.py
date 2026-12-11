@@ -1,24 +1,301 @@
-"""Safe environment construction for child processes launched by RVS."""
+"""Child processes launched by rvs: their environment, signals, and exit status.
+
+Every wrapped tool runs through `spawn_and_wait`, and its status reaches the
+shell through `exit_like`:
+
+- The child stays in rvs's process group, so the terminal delivers Ctrl-C,
+  Ctrl-\\ and a hangup to both processes once. rvs ignores those signals while
+  it is in the terminal's foreground process group and forwards them otherwise
+  (CI, containers, supervisors, background jobs).
+- SIGTERM, SIGUSR1 and SIGUSR2 are always forwarded. As PID 1, rvs reaps every
+  orphan while it waits, so `docker stop` reaches the tool.
+- A tool that dies from a signal makes rvs die from the same signal, after the
+  caller's cleanup has run, so shells and scripts see what they would have seen
+  without rvs (a Ctrl-C ends a shell loop).
+"""
 
 import os
-from typing import TYPE_CHECKING
+import signal
+import subprocess
+import sys
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, NoReturn
 
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
 
 _CONTROL_CREDENTIAL_VARIABLES = ("RVS_TOKEN",)
 
+_WINDOWS = os.name == "nt"
+_STATUS_CONTROL_C_EXIT = 0xC000013A
+
+
+def _signals(*names: str) -> tuple[int, ...]:
+    return tuple(getattr(signal, name) for name in names if hasattr(signal, name))
+
+
+# Delivered by the terminal to its whole foreground process group.
+_TERMINAL_SIGNALS = _signals("SIGINT", "SIGQUIT", "SIGHUP")
+# Sent to one process, so the child only receives them through rvs.
+_FORWARDED_SIGNALS = _signals("SIGTERM", "SIGUSR1", "SIGUSR2")
+# Signals whose default action writes a core file: rvs exits 128+N instead of
+# dumping its own core next to the tool's.
+_CORE_SIGNALS = frozenset(
+    _signals(
+        "SIGQUIT",
+        "SIGILL",
+        "SIGTRAP",
+        "SIGABRT",
+        "SIGBUS",
+        "SIGFPE",
+        "SIGSEGV",
+        "SIGSYS",
+        "SIGXCPU",
+        "SIGXFSZ",
+    )
+)
+# Their disposition cannot change; the kernel delivers them as they are.
+_UNCATCHABLE_SIGNALS = frozenset(_signals("SIGKILL", "SIGSTOP"))
+# Signals that end rvs itself through `SignalExit`, so cleanup runs first.
+_TERMINATING_SIGNALS = _signals("SIGTERM", "SIGHUP")
+
+
+@dataclass(frozen=True)
+class ChildStatus:
+    """How a child process ended: an exit code, or the signal that killed it."""
+
+    exit_code: int | None = None
+    signal: int | None = None
+
+    @property
+    def succeeded(self) -> bool:
+        return self.signal is None and self.exit_code == 0
+
+    @classmethod
+    def from_returncode(cls, returncode: int) -> ChildStatus:
+        if returncode < 0 and not _WINDOWS:
+            return cls(signal=-returncode)
+        return cls(exit_code=returncode)
+
+
+class SignalExit(SystemExit):
+    """Unwind rvs, running every cleanup, then die from *signum*.
+
+    The exit code is the shell's 128+N, which is what remains when nothing
+    turns the exception into the signal (see `die_from_signal`).
+    """
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(128 + signum)
+        self.signum = signum
+
 
 def child_environment(updates: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Copy the process environment without forwarding RVS control credentials."""
+    """Copy the process environment for a child process.
+
+    RVS control credentials are not forwarded, and in the frozen Linux build
+    the library path the bundle's bootloader set for rvs itself is undone, so
+    tools never load rvs's bundled libraries.
+    """
     env = dict(os.environ)
     for variable in _CONTROL_CREDENTIAL_VARIABLES:
         env.pop(variable, None)
+    _restore_library_path(env)
     if updates:
         env.update(updates)
     return env
 
 
-__all__ = ["child_environment"]
+def _restore_library_path(env: dict[str, str]) -> None:
+    # The PyInstaller bootloader prepends the bundle to LD_LIBRARY_PATH and keeps
+    # the caller's value, when there was one, in LD_LIBRARY_PATH_ORIG.
+    if not getattr(sys, "frozen", False) or sys.platform in {"win32", "darwin"}:
+        return
+    original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    if original:
+        env["LD_LIBRARY_PATH"] = original
+    else:
+        env.pop("LD_LIBRARY_PATH", None)
+
+
+def spawn_and_wait(argv: Sequence[str], env: Mapping[str, str]) -> ChildStatus:
+    """Start *argv*, wait for it with the signal rules above, and return its status.
+
+    It never exits: callers clean up, print their hints, then call `exit_like`.
+    """
+    if _WINDOWS:
+        return _spawn_and_wait_windows(argv, env)
+    process: subprocess.Popen[bytes] | None = None
+    pending: list[int] = []
+    as_init = os.getpid() == 1
+
+    def relay(signum: int, _frame: object) -> None:
+        if signum in _TERMINAL_SIGNALS and _in_terminal_foreground():
+            return  # The terminal already delivered it to the child.
+        if process is None:
+            pending.append(signum)
+        else:
+            _send(process, signum, as_init=as_init)
+
+    with _SignalHandlers((*_TERMINAL_SIGNALS, *_FORWARDED_SIGNALS), relay):
+        process = subprocess.Popen(list(argv), env=dict(env))
+        for signum in pending:
+            _send(process, signum, as_init=as_init)
+        returncode = _wait_as_init(process) if as_init else process.wait()
+    return ChildStatus.from_returncode(returncode)
+
+
+def _spawn_and_wait_windows(argv: Sequence[str], env: Mapping[str, str]) -> ChildStatus:
+    # The console delivers Ctrl-C and Ctrl-Break to every process attached to
+    # it, so rvs only has to survive them while the child decides.
+    with _SignalHandlers(_signals("SIGINT", "SIGBREAK"), lambda _signum, _frame: None):
+        process = subprocess.Popen(list(argv), env=dict(env))
+        returncode = process.wait()
+    return ChildStatus(exit_code=returncode)
+
+
+def _send(process: subprocess.Popen[bytes], signum: int, *, as_init: bool) -> None:
+    if not as_init:
+        if process.poll() is None:
+            process.send_signal(signum)
+        return
+    # As PID 1 only `_wait_as_init` reaps, so the pid cannot be reused while
+    # returncode is unset, and polling here would steal the status it waits for.
+    if process.returncode is None:
+        try:
+            os.kill(process.pid, signum)
+        except ProcessLookupError:
+            pass
+
+
+def _wait_as_init(process: subprocess.Popen[bytes]) -> int:
+    """Reap orphans re-parented to rvs as PID 1 until the child itself exits."""
+    while True:
+        try:
+            pid, status = os.waitpid(-1, 0)
+        except ChildProcessError:
+            return process.wait()
+        if pid == process.pid:
+            process.returncode = os.waitstatus_to_exitcode(status)
+            return process.returncode
+
+
+def _in_terminal_foreground() -> bool:
+    try:
+        terminal = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
+    except OSError:
+        return False
+    try:
+        return os.tcgetpgrp(terminal) == os.getpgrp()
+    except OSError:
+        return False
+    finally:
+        os.close(terminal)
+
+
+class _SignalHandlers:
+    """Install *handler* for each signal, keeping any that the caller ignores.
+
+    An ignored signal stays ignored: `nohup` and background jobs rely on the
+    child inheriting that disposition through exec, which a handler would reset.
+    """
+
+    def __init__(self, signums: Sequence[int], handler: Callable[[int, object], None]) -> None:
+        self._signums = signums
+        self._handler = handler
+        self._previous: dict[int, object] = {}
+
+    def __enter__(self) -> None:
+        for signum in self._installable(self._signums):
+            self._previous[signum] = signal.signal(signum, self._handler)
+
+    def __exit__(self, *_exc: object) -> None:
+        for signum, previous in self._previous.items():
+            signal.signal(signum, previous)  # type: ignore[arg-type]
+
+    @staticmethod
+    def _installable(signums: Sequence[int]) -> Iterator[int]:
+        for signum in dict.fromkeys(signums):
+            current = signal.getsignal(signum)
+            if current is not signal.SIG_IGN and current is not None:
+                yield signum
+
+
+def exit_like(status: ChildStatus) -> NoReturn:
+    """Leave rvs with the child's status; `SignalExit` carries a death by signal."""
+    if status.signal is not None:
+        raise SignalExit(status.signal)
+    code = status.exit_code or 0
+    if _WINDOWS and code >= 2**31:
+        # NTSTATUS codes such as STATUS_CONTROL_C_EXIT keep their value only as
+        # the signed number the C runtime passes to ExitProcess.
+        code -= 2**32
+    raise SystemExit(code)
+
+
+def install_termination_handlers() -> None:
+    """Turn SIGTERM and SIGHUP into `SignalExit`, so cleanup runs before rvs dies.
+
+    Without this, a signal that arrives before a tool starts (for example during
+    an API call) ends rvs at once and leaves its temporary directory behind.
+    """
+    if _WINDOWS:
+        return
+
+    def terminate(signum: int, _frame: object) -> None:
+        raise SignalExit(signum)
+
+    for signum in _SignalHandlers._installable(_TERMINATING_SIGNALS):
+        signal.signal(signum, terminate)
+
+
+def die_from_signal(signum: int) -> NoReturn:
+    """End the process by *signum*, as the default action would have.
+
+    Shells stop a loop only when the interrupted command died from SIGINT, and
+    report 128+N for a command killed by signal N. A core-dumping signal, or
+    PID 1 (which the kernel shields from its own signals), exits 128+N instead.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except OSError, ValueError, AttributeError:
+            pass
+    if _WINDOWS and signum == signal.SIGINT:
+        # What a console program interrupted by Ctrl-C reports on Windows.
+        raise SystemExit(_STATUS_CONTROL_C_EXIT - 2**32)
+    if not _WINDOWS and os.getpid() != 1 and signum not in _CORE_SIGNALS:
+        try:
+            if signum not in _UNCATCHABLE_SIGNALS:
+                signal.signal(signum, signal.SIG_DFL)
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signum})
+            os.kill(os.getpid(), signum)
+        except OSError, ValueError:
+            pass
+    raise SystemExit(128 + signum)
+
+
+def interrupted_by_keyboard(exc: BaseException) -> bool:
+    """Whether *exc* is Typer's exit status 130 for a Ctrl-C (`KeyboardInterrupt`)."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, KeyboardInterrupt):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+__all__ = [
+    "ChildStatus",
+    "SignalExit",
+    "child_environment",
+    "die_from_signal",
+    "exit_like",
+    "install_termination_handlers",
+    "interrupted_by_keyboard",
+    "spawn_and_wait",
+]

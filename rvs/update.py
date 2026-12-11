@@ -43,6 +43,7 @@ from .portable_update import (
     latest_for_minor,
     newer,
 )
+from .subprocesses import child_environment
 
 
 _APT_CACHE = Path("/usr/bin/apt-cache")
@@ -521,7 +522,7 @@ def _delegate_package_manager_update(
     executable = shutil.which(command[0])
     if executable is None:
         output.fatal(f"Cannot update because {command[0]} is unavailable.")
-    result = subprocess.run([executable, *command[1:]], check=False)
+    result = subprocess.run([executable, *command[1:]], check=False, env=child_environment())
     if result.returncode != 0:
         output.fatal(f"{method} could not install the rvs update.")
     output.success(f"{method} updated the rvs package; open a new shell and run rvs --version.")
@@ -538,10 +539,14 @@ def _replace_managed_series(method: str, current: str, target: str) -> None:
     if executable is None:
         output.fatal(f"Cannot update because {executable_name} is unavailable.")
     exact = ["--exact", "--id"] if method == "winget" else []
-    removed = subprocess.run([executable, "uninstall", *exact, old_package], check=False)
+    removed = subprocess.run(
+        [executable, "uninstall", *exact, old_package], check=False, env=child_environment()
+    )
     if removed.returncode != 0:
         output.fatal(f"{method} could not remove the existing {old_package} package.")
-    install_result = subprocess.run([executable, "install", *exact, new_package], check=False)
+    install_result = subprocess.run(
+        [executable, "install", *exact, new_package], check=False, env=child_environment()
+    )
     if install_result.returncode == 0:
         output.success(
             f"{method} moved rvs from {current} to {target}; "
@@ -549,7 +554,9 @@ def _replace_managed_series(method: str, current: str, target: str) -> None:
         )
         return
     output.warn(f"{method} could not install {new_package}; restoring {old_package}.")
-    restored = subprocess.run([executable, "install", *exact, old_package], check=False)
+    restored = subprocess.run(
+        [executable, "install", *exact, old_package], check=False, env=child_environment()
+    )
     if restored.returncode != 0:
         restore_command = " ".join([executable_name, "install", *exact, old_package])
         output.fatal(
@@ -565,12 +572,16 @@ def _replace_nix_profile(installed: str, target: str) -> None:
     executable = shutil.which("nix")
     if executable is None:
         output.fatal("Cannot update because nix is unavailable.")
-    removed = subprocess.run([executable, "profile", "remove", PACKAGE_NAME], check=False)
+    removed = subprocess.run(
+        [executable, "profile", "remove", PACKAGE_NAME], check=False, env=child_environment()
+    )
     if removed.returncode != 0:
         output.fatal(f"Nix could not remove the existing {PACKAGE_NAME} profile element.")
     repository = NIX_FLAKE
     installed_result = subprocess.run(
-        [executable, "profile", "install", f"{repository}/v{target}"], check=False
+        [executable, "profile", "install", f"{repository}/v{target}"],
+        check=False,
+        env=child_environment(),
     )
     if installed_result.returncode == 0:
         output.success(
@@ -579,7 +590,9 @@ def _replace_nix_profile(installed: str, target: str) -> None:
         return
     output.warn(f"Nix could not install rvs {target}; restoring rvs {installed}.")
     restored = subprocess.run(
-        [executable, "profile", "install", f"{repository}/v{installed}"], check=False
+        [executable, "profile", "install", f"{repository}/v{installed}"],
+        check=False,
+        env=child_environment(),
     )
     if restored.returncode != 0:
         output.fatal(

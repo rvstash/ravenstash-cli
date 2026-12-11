@@ -15,6 +15,7 @@ import httpx2 as httpx
 
 from .. import output
 from ..paths import rvs_home
+from ..subprocesses import child_environment
 
 
 # ── Directory constants ────────────────────────────────────────────────────────
@@ -66,6 +67,7 @@ def _linux_libc() -> str:
             check=False,
             capture_output=True,
             text=True,
+            env=child_environment(),
         )
     except OSError:
         return "glibc"

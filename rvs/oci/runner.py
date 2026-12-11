@@ -4,8 +4,6 @@ import json
 import os
 import re
 import shutil
-import signal
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,7 +27,7 @@ from ..auth.token_format import STATIC_NATIVE_DURATION_SECONDS, validate_public_
 from ..client import ApiClient, ApiError
 from ..publishing import confirm_publish, oci_artifacts
 from ..runtime import tools
-from ..subprocesses import child_environment
+from ..subprocesses import child_environment, exit_like, spawn_and_wait
 from ..tool_advisories import warn_if_old
 from . import docker, helm, oras
 from .registry import normalized_registry_host
@@ -456,31 +454,14 @@ def run(tool: OciTool, argv: list[str], options: OciOptions) -> None:
 
 
 def _run_process(argv: list[str], env: dict[str, str]) -> None:
-    process = subprocess.Popen(argv, env=env)
-    forwarded_signals = tuple(
-        candidate
-        for candidate in (
-            getattr(signal, "SIGINT", None),
-            getattr(signal, "SIGTERM", None),
-            getattr(signal, "SIGHUP", None),
-        )
-        if candidate is not None
-    )
-    previous_handlers = {signum: signal.getsignal(signum) for signum in forwarded_signals}
+    """Run one tool command; a failure leaves rvs with the tool's status.
 
-    def _forward(signum: int, _frame) -> None:
-        if process.poll() is None:
-            process.send_signal(signum)
-
-    try:
-        for signum in forwarded_signals:
-            signal.signal(signum, _forward)
-        returncode = process.wait()
-    finally:
-        for signum, previous in previous_handlers.items():
-            signal.signal(signum, previous)
-    if returncode:
-        raise typer.Exit(128 - returncode if returncode < 0 else returncode)
+    The exit is raised inside the caller's credential directory block, so the
+    broker and registry configuration are removed before rvs ends.
+    """
+    status = spawn_and_wait(argv, env)
+    if not status.succeeded:
+        exit_like(status)
 
 
 __all__ = ["OciFormat", "OciOptions", "OciTool", "resolve_route", "run"]

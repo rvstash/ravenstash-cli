@@ -2,6 +2,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -163,7 +164,7 @@ account_ref = "ac_23456789"
 def test_oci_publish_decline_does_not_launch(monkeypatch, tmp_path: Path, tool, args) -> None:
     _setup(monkeypatch, tmp_path)
     calls = []
-    monkeypatch.setattr(oci_runner.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
     result = runner.invoke(app, [tool, "--rvs-target", "main/images", *args], input="\n")
     assert result.exit_code != 0
     assert "Publish to repo:main/images (user:personal)" in result.output
@@ -199,7 +200,7 @@ def test_docker_uses_exact_ephemeral_helper_without_secret_in_argv(
         def wait(self):
             return 0
 
-    monkeypatch.setattr(oci_runner.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(subprocess, "Popen", FakeProcess)
     result = runner.invoke(
         app,
         [
@@ -380,7 +381,7 @@ def test_docker_preserves_other_native_credentials_but_replaces_ravenstash(
         def wait(self):
             return 0
 
-    monkeypatch.setattr(oci_runner.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(subprocess, "Popen", FakeProcess)
 
     result = runner.invoke(
         app,
@@ -422,7 +423,7 @@ def test_native_signal_is_forwarded_with_shell_exit_code_and_secret_cleanup(
             os.kill(os.getpid(), signal.SIGTERM)
             return -signal.SIGTERM
 
-    monkeypatch.setattr(oci_runner.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(subprocess, "Popen", FakeProcess)
 
     result = runner.invoke(
         app,
@@ -641,13 +642,11 @@ def test_short_push_tags_exact_source_before_push(monkeypatch, tmp_path, command
         inspections.append(cmd)
         assert "RVS_TOKEN" not in kwargs["env"]
         if cmd[-1] == "team/api:RC1":
-            return oci_runner.subprocess.CompletedProcess(cmd, 0, identity + "\n", "")
+            return subprocess.CompletedProcess(cmd, 0, identity + "\n", "")
         assert cmd[-1] == destination
-        return oci_runner.subprocess.CompletedProcess(
-            cmd, 1, "", "Error: No such image: " + destination
-        )
+        return subprocess.CompletedProcess(cmd, 1, "", "Error: No such image: " + destination)
 
-    monkeypatch.setattr(oci_runner.subprocess, "run", inspect)
+    monkeypatch.setattr(subprocess, "run", inspect)
     monkeypatch.setattr(oci_runner, "_run_process", lambda cmd, env: launches.append((cmd, env)))
     result = runner.invoke(
         app,
@@ -698,13 +697,11 @@ def test_short_push_failure_does_not_push_wrong_image(monkeypatch, tmp_path, fai
     def inspect(cmd, **kwargs):
         inspections.append(cmd)
         if failure == "missing-source":
-            return oci_runner.subprocess.CompletedProcess(cmd, 1, "", "No such image: api:latest")
+            return subprocess.CompletedProcess(cmd, 1, "", "No such image: api:latest")
         if len(inspections) == 2 and failure == "daemon":
-            return oci_runner.subprocess.CompletedProcess(
-                cmd, 1, "", "Cannot connect to Docker daemon"
-            )
+            return subprocess.CompletedProcess(cmd, 1, "", "Cannot connect to Docker daemon")
         letter = "b" if len(inspections) == 2 and failure == "collision" else "a"
-        return oci_runner.subprocess.CompletedProcess(cmd, 0, "sha256:" + letter * 64, "")
+        return subprocess.CompletedProcess(cmd, 0, "sha256:" + letter * 64, "")
 
     def launch(cmd, env):
         launches.append(cmd)
@@ -713,7 +710,7 @@ def test_short_push_failure_does_not_push_wrong_image(monkeypatch, tmp_path, fai
 
             raise typer.Exit(17)
 
-    monkeypatch.setattr(oci_runner.subprocess, "run", inspect)
+    monkeypatch.setattr(subprocess, "run", inspect)
     monkeypatch.setattr(oci_runner, "_run_process", launch)
     result = runner.invoke(
         app,
@@ -741,7 +738,7 @@ def test_short_pull_uses_saved_target_without_local_alias(monkeypatch, tmp_path)
     launches = []
     monkeypatch.setattr(oci_runner, "_run_process", lambda cmd, env: launches.append(cmd))
     monkeypatch.setattr(
-        oci_runner.subprocess,
+        subprocess,
         "run",
         lambda *args, **kwargs: pytest.fail("No local tagging on pull"),
     )
@@ -761,9 +758,9 @@ def test_short_tag_keeps_source_from_another_repo_local(monkeypatch, tmp_path):
 
     def inspect(cmd, **kwargs):
         inspections.append(cmd[-1])
-        return oci_runner.subprocess.CompletedProcess(cmd, 0, identity, "")
+        return subprocess.CompletedProcess(cmd, 0, identity, "")
 
-    monkeypatch.setattr(oci_runner.subprocess, "run", inspect)
+    monkeypatch.setattr(subprocess, "run", inspect)
     monkeypatch.setattr(oci_runner, "_run_process", lambda cmd, env: launches.append(cmd))
     result = runner.invoke(
         app, ["docker", "--rvs-target", "main/images", "image", "tag", source, "api:release"]

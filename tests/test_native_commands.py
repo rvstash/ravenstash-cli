@@ -17,6 +17,7 @@ from rvs.native import runner as native_runner
 from rvs.native.adapters import ADAPTERS, adapter_for
 from rvs.native.npm import NPM_GRAMMAR, spec_has_version
 from rvs.runtime import tools as runtime_tools
+from rvs.subprocesses import ChildStatus
 from typer.testing import CliRunner
 
 
@@ -257,15 +258,14 @@ def _capture_run(
     calls: list[dict[str, Any]],
     hook: Callable[[list[str], dict[str, str]], None] | None = None,
 ) -> None:
-    def fake_run(cmd: list[str], *, env: dict[str, str], check: bool) -> _Completed:
-        del check
+    def fake_spawn(cmd: list[str], env: dict[str, str]) -> ChildStatus:
         assert "RVS_TOKEN" not in env
         if hook:
             hook(cmd, env)
         calls.append({"cmd": cmd, "env": env.copy()})
-        return _Completed()
+        return ChildStatus(exit_code=0)
 
-    monkeypatch.setattr(native_runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(native_runner, "spawn_and_wait", fake_spawn)
 
 
 @pytest.mark.parametrize(
@@ -508,9 +508,7 @@ def test_native_npm_unpublish_mints_delete_authority_and_explains_refusals(
         returncode = 1
 
     monkeypatch.setattr(
-        native_runner.subprocess,
-        "run",
-        lambda cmd, *, env, check: _Refused(),
+        native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=_Refused.returncode)
     )
 
     result = runner.invoke(
@@ -1863,7 +1861,9 @@ def test_pnpm_unpublish_explains_trash_and_refusals(monkeypatch: Any, tmp_path: 
     class _Refused:
         returncode = 1
 
-    monkeypatch.setattr(native_runner.subprocess, "run", lambda cmd, *, env, check: _Refused())
+    monkeypatch.setattr(
+        native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=_Refused.returncode)
+    )
 
     result = runner.invoke(
         app, ["pnpm", "--rvs-target", "staging/repo-npm", "unpublish", "demo", "--force"]
@@ -2533,7 +2533,9 @@ def _failing_run(
         pass
 
     _Failed.returncode = returncode  # type: ignore[attr-defined]
-    monkeypatch.setattr(native_runner.subprocess, "run", lambda cmd, *, env, check: _Failed())
+    monkeypatch.setattr(
+        native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=returncode)
+    )
     return reads
 
 

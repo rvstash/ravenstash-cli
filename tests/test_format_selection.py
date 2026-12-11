@@ -12,6 +12,7 @@ from rvs.cli import app
 from rvs.client import ApiClient, ApiError
 from rvs.native import runner as native_runner
 from rvs.runtime import tools as runtime_tools
+from rvs.subprocesses import ChildStatus
 from typer.testing import CliRunner
 
 
@@ -206,9 +207,9 @@ def capture_pip(monkeypatch) -> list[list[str]]:
     monkeypatch.setattr(runtime_tools, "pip_cmd", lambda: ["/bin/pip"])
     monkeypatch.setattr(runtime_tools, "require", lambda name, *, install_kind: f"/bin/{name}")
     monkeypatch.setattr(
-        native_runner.subprocess,
-        "run",
-        lambda cmd, *, env, check: calls.append(cmd) or Completed(),
+        native_runner,
+        "spawn_and_wait",
+        lambda cmd, env: calls.append(cmd) or ChildStatus(exit_code=0),
     )
     return calls
 

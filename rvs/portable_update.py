@@ -31,6 +31,7 @@ from .identity import (
 )
 from .installations import Installation, compatibility_channel, write_receipt
 from .paths import rvs_path
+from .subprocesses import child_environment
 from .update_trust import VerificationError, verify_detached
 
 
@@ -393,7 +394,12 @@ def update_lock(root: Path) -> Iterator[None]:
 
 def _smoke(executable: Path, version: str) -> None:
     result = subprocess.run(
-        [str(executable), "--version"], check=False, capture_output=True, text=True, timeout=30
+        [str(executable), "--version"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=child_environment(),
     )
     if result.returncode != 0 or version not in result.stdout:
         raise UpdateError("the staged rvs executable failed its version health check")
@@ -543,6 +549,7 @@ def stage_windows(extracted: Path, installation: Installation, version: str) -> 
             ],
             close_fds=True,
             creationflags=creation_flags,
+            env=child_environment(),
         )
     except Exception:
         pending.unlink(missing_ok=True)

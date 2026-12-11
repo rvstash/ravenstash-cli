@@ -37,6 +37,31 @@ def main() -> None:
 
         raise SystemExit(hook_main())
 
+    from .subprocesses import (
+        SignalExit,
+        die_from_signal,
+        install_termination_handlers,
+        interrupted_by_keyboard,
+    )
+
+    install_termination_handlers()
+    try:
+        _run_app()
+    except SignalExit as exc:
+        # A wrapped tool died from a signal, or rvs received SIGTERM or SIGHUP:
+        # every cleanup has run, so rvs now ends the same way.
+        die_from_signal(exc.signum)
+    except SystemExit as exc:
+        # Typer turns Ctrl-C into exit status 130; a shell loop only stops when
+        # the command died from SIGINT.
+        if exc.code == 130 and interrupted_by_keyboard(exc):
+            import signal
+
+            die_from_signal(signal.SIGINT)
+        raise
+
+
+def _run_app() -> None:
     from .auth import STORE_STATE_EXIT_CODE, StoreConflictError, StoreStateError
     from .auth.stores import StoreError
     from .cli import app

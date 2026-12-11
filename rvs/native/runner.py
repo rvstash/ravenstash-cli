@@ -6,13 +6,10 @@ short-lived credentials for the child process without editing lockfiles. Each
 tool's behavior lives in its adapter (see `adapters.py`).
 """
 
-import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
-
-import typer
 
 from .. import config as cfg_mod
 from .. import output
@@ -25,7 +22,7 @@ from ..artifacts.targets import (
 )
 from ..auth.token_format import CODE_RUN_NATIVE_DURATION_SECONDS, STATIC_NATIVE_DURATION_SECONDS
 from ..publishing import PublishItem, confirm_change, confirm_context
-from ..subprocesses import child_environment
+from ..subprocesses import child_environment, exit_like, spawn_and_wait
 from ..tool_advisories import warn_if_old
 from .adapters import NativeTool, adapter_for
 from .common import PackageOperation, RegistryRoute
@@ -78,13 +75,14 @@ def run(tool: NativeTool, argv: list[str], options: NativeOptions) -> None:
         if targeted:
             warn_if_old(adapter.advisory, list(plan.native_command))
             adapter.before_run(argv)
-        result = subprocess.run(plan.cmd, env=plan.env, check=False)
-        code = getattr(result, "returncode", 0)
-        if code:
-            if targeted:
-                adapter.after_failure(argv)
-                _plan_limit_hint(plan)
-            raise typer.Exit(code)
+        status = spawn_and_wait(plan.cmd, plan.env)
+        if status.exit_code and targeted:
+            # A tool killed by a signal was interrupted, not refused: no hints.
+            adapter.after_failure(argv)
+            _plan_limit_hint(plan)
+        if not status.succeeded:
+            # Raised inside the block, so the temporary credentials go first.
+            exit_like(status)
 
 
 def _plan_limit_hint(plan: ExecutionPlan) -> None:

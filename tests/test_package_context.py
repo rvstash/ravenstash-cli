@@ -7,6 +7,7 @@ from rvs.cli import app
 from rvs.client import ApiClient
 from rvs.native import runner as native_runner
 from rvs.runtime import tools as runtime_tools
+from rvs.subprocesses import ChildStatus
 from typer.testing import CliRunner
 
 
@@ -381,9 +382,9 @@ def test_native_wrapper_uses_selected_cache_and_one_shot_does_not_mutate_it(
 
     monkeypatch.setattr(runtime_tools, "pip_cmd", lambda: ["/bin/pip"])
     monkeypatch.setattr(
-        native_runner.subprocess,
-        "run",
-        lambda cmd, *, env, check: calls.append((cmd, env.copy())) or Completed(),
+        native_runner,
+        "spawn_and_wait",
+        lambda cmd, env: calls.append((cmd, env.copy())) or ChildStatus(exit_code=0),
     )
 
     result = runner.invoke(

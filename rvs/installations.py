@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .identity import RECEIPT_NAME
+from .subprocesses import child_environment
 
 
 _VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*)?$")
@@ -79,7 +80,13 @@ def platform_target() -> str:
     if libc.lower() == "musl":
         return f"linux-musl-{architecture}"
     try:
-        result = subprocess.run(["ldd", "--version"], check=False, capture_output=True, text=True)
+        result = subprocess.run(
+            ["ldd", "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=child_environment(),
+        )
         details = f"{result.stdout}\n{result.stderr}".lower()
     except OSError:
         details = ""

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..subprocesses import child_environment
 from . import file_store, os_keyring, vault
 
 
@@ -153,11 +154,11 @@ def _pass_entry(account: str) -> str:
     return f"ravenstash/rvs/{encoded}"
 
 
-def _pass_environment() -> dict[str, str] | None:
+def _pass_environment() -> dict[str, str]:
     """Without a terminal, make GnuPG fail instead of showing a passphrase prompt."""
+    environment = child_environment()
     if os_keyring.terminal_attached():
-        return None
-    environment = os.environ.copy()
+        return environment
     options = environment.get("PASSWORD_STORE_GPG_OPTS", "")
     environment["PASSWORD_STORE_GPG_OPTS"] = f"{options} --pinentry-mode=error".strip()
     return environment
