@@ -3,11 +3,11 @@
 Every wrapped tool runs through `spawn_and_wait`, and its status reaches the
 shell through `exit_like`:
 
-- The child stays in rvs's process group, so the terminal delivers Ctrl-C,
-  Ctrl-\\ and a hangup to both processes once. rvs ignores those signals while
-  it is in the terminal's foreground process group, and a hangup after its
-  terminal has gone; it forwards them otherwise (CI, containers, supervisors,
-  background jobs).
+- The child stays in rvs's process group, so the terminal delivers Ctrl-C and
+  Ctrl-\\ to both processes once. rvs ignores those signals while it is in the
+  terminal's foreground process group, and a hangup after its terminal has
+  gone unless rvs leads the session (the kernel then signals only rvs); it
+  forwards them otherwise (CI, containers, supervisors, background jobs).
 - SIGTERM, SIGUSR1 and SIGUSR2 are always forwarded. As PID 1, rvs reaps every
   orphan while it waits, so `docker stop` reaches the tool.
 - A tool that dies from a signal makes rvs die from the same signal, after the
@@ -142,15 +142,18 @@ def spawn_and_wait(argv: Sequence[str], env: Mapping[str, str]) -> ChildStatus:
     pending: list[int] = []
     as_init = os.getpid() == 1
     had_terminal = _terminal_state() is not None
+    leads_session = os.getsid(0) == os.getpid()
 
     def relay(signum: int, _frame: object) -> None:
         if signum in _TERMINAL_SIGNALS:
             state = _terminal_state()
             if state == "foreground":
                 return  # The terminal already delivered it to the child.
-            if state is None and had_terminal and signum == _SIGHUP:
-                # The terminal hung up: the kernel signals its foreground job and
-                # the shell signals its jobs, the child included.
+            if state is None and had_terminal and signum == _SIGHUP and not leads_session:
+                # The terminal hung up. The kernel signals only the session
+                # leader; a leading shell signals its jobs or exits, and then the
+                # kernel signals the foreground job, the child included. When rvs
+                # leads the session (after `exec`), only rvs got it: forward it.
                 return
         if process is None:
             pending.append(signum)

@@ -359,14 +359,21 @@ def test_ctrl_c_stops_a_shell_loop(cli_env) -> None:
 
 @POSIX
 @pytest.mark.parametrize(("wrapper", "_stub"), WRAPPERS)
-def test_a_terminal_hangup_reaches_the_tool_once(cli_env, tmp_path, wrapper, _stub) -> None:
+@pytest.mark.parametrize("leader", ["shell", "rvs"])
+def test_a_terminal_hangup_reaches_the_tool_once(cli_env, tmp_path, wrapper, _stub, leader) -> None:
     log = tmp_path / "hangup.log"
     cli_env |= {"STUB_MODE": "hangup", "STUB_LOG": str(log)}
-    # A shell leads the session, as in a terminal window: on hangup the kernel
-    # signals the foreground job, so rvs must not forward a second SIGHUP.
-    command = " ".join(_rvs(*wrapper))
+    # On hangup the kernel signals only the session leader. A shell that leads
+    # the session, as in a terminal window, either signals its jobs or exits,
+    # and the kernel then signals the foreground job: rvs must not add a second
+    # SIGHUP. When rvs itself leads the session, as after `exec`, it must pass
+    # the SIGHUP on, or the tool never learns of the hangup.
+    argv = _rvs(*wrapper)
+    if leader == "shell":
+        # `; true` keeps a shell that would otherwise exec the last command.
+        argv = ["/bin/sh", "-c", f"{' '.join(argv)}; true"]
 
-    _run_in_terminal(["/bin/sh", "-c", command], cli_env, marker=b"ready", hang_up=True)
+    _run_in_terminal(argv, cli_env, marker=b"ready", hang_up=True)
 
     for _ in range(100):
         if log.exists():
@@ -419,10 +426,10 @@ def test_tool_exit_codes_pass_through(cli_env, wrapper, _stub, code) -> None:
 @pytest.mark.parametrize(
     ("signum", "returncode"),
     [
-        (signal.SIGTERM, -signal.SIGTERM),
-        (signal.SIGKILL, -signal.SIGKILL),
-        # rvs writes no core file of its own next to the tool's.
-        (signal.SIGSEGV, 128 + signal.SIGSEGV),
+        (15, -15),  # SIGTERM; numbers, because Windows has no SIGKILL
+        (9, -9),  # SIGKILL
+        # SIGSEGV: rvs writes no core file of its own next to the tool's.
+        (11, 128 + 11),
     ],
 )
 def test_tool_killed_by_a_signal_ends_rvs_the_same_way(
