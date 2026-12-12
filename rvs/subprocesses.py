@@ -6,8 +6,9 @@ shell through `exit_like`:
 - The child stays in rvs's process group, so the terminal delivers Ctrl-C and
   Ctrl-\\ to both processes once. rvs ignores those signals while it is in the
   terminal's foreground process group, and a hangup after its terminal has
-  gone unless rvs leads the session (the kernel then signals only rvs); it
-  forwards them otherwise (CI, containers, supervisors, background jobs).
+  gone; it forwards them otherwise (CI, containers, supervisors, background
+  jobs). When rvs leads the session, the kernel sends a hangup's SIGHUP to rvs
+  alone, so rvs always forwards SIGHUP.
 - SIGTERM, SIGUSR1 and SIGUSR2 are always forwarded. As PID 1, rvs reaps every
   orphan while it waits, so `docker stop` reaches the tool.
 - A tool that dies from a signal makes rvs die from the same signal, after the
@@ -145,16 +146,16 @@ def spawn_and_wait(argv: Sequence[str], env: Mapping[str, str]) -> ChildStatus:
     leads_session = os.getsid(0) == os.getpid()
 
     def relay(signum: int, _frame: object) -> None:
-        if signum in _TERMINAL_SIGNALS:
+        # On hangup the kernel signals only the session leader. A leading shell
+        # then signals its jobs, or exits and the kernel signals the foreground
+        # job, the child included. When rvs leads the session (after a shell's
+        # `exec`), nobody else tells the child, so its SIGHUP is always passed on.
+        if signum in _TERMINAL_SIGNALS and not (signum == _SIGHUP and leads_session):
             state = _terminal_state()
             if state == "foreground":
                 return  # The terminal already delivered it to the child.
-            if state is None and had_terminal and signum == _SIGHUP and not leads_session:
-                # The terminal hung up. The kernel signals only the session
-                # leader; a leading shell signals its jobs or exits, and then the
-                # kernel signals the foreground job, the child included. When rvs
-                # leads the session (after `exec`), only rvs got it: forward it.
-                return
+            if state is None and had_terminal and signum == _SIGHUP:
+                return  # A hangup, which the shell or the kernel passes on.
         if process is None:
             pending.append(signum)
         else:
