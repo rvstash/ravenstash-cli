@@ -57,6 +57,19 @@ GITHUB_REQUEST_TOKEN = "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
 # Variables that can authenticate to Ravenstash, directly or by minting an
 # assertion. Wrapped package tools, install scripts, and test runners never get them.
 CHILD_EXCLUDED_VARIABLES = (ENV_TOKEN, ENV_OIDC_TOKEN, GITHUB_REQUEST_TOKEN, GITHUB_REQUEST_URL)
+# Set for every program rvs starts, so an rvs run by a wrapped tool (an npm
+# script calling `rvs pip install`) can say why it has no credential.
+ENV_WRAPPED = "RVS_WRAPPED_TOOL"
+_WRAPPED_HINT = (
+    "This rvs runs inside a tool that rvs started, and rvs never passes the job's "
+    "credentials to the tools it runs. Run this rvs command as its own CI step."
+)
+
+
+def running_under_rvs() -> bool:
+    """Return whether this process was started by a tool that rvs wrapped."""
+    return os.environ.get(ENV_WRAPPED) == "1"
+
 
 # How the assertion was obtained (`rvs auth ci check --json`'s `assertion_source`).
 ASSERTION_FROM_ENV = "RVS_OIDC_TOKEN"
@@ -158,6 +171,12 @@ def credential_source() -> Source:
     token = os.environ.get(ENV_TOKEN, "")
     workload = os.environ.get(ENV_WORKLOAD, "").strip()
     if not pinned:
+        if token_set and workload and not token.strip():
+            raise _config_error(
+                "RVS_TOKEN is set but empty, and RVS_WORKLOAD is set. An undefined CI secret "
+                "expands to an empty value: remove RVS_TOKEN from this job to sign in with CI "
+                "federation, or set RVS_AUTH=oidc."
+            )
         if token_set and workload:
             raise _config_error(
                 "Both RVS_TOKEN and RVS_WORKLOAD are set; remove one. RVS_WORKLOAD signs in "
@@ -170,6 +189,10 @@ def credential_source() -> Source:
             return OIDC
         return SESSION
     if pinned == TOKEN:
+        if not token and running_under_rvs():
+            raise _config_error(
+                f"RVS_TOKEN is not available here (RVS_AUTH=token). {_WRAPPED_HINT}"
+            )
         if not token:
             raise _config_error(
                 "This job is configured for token authentication (RVS_AUTH=token), but "
@@ -259,7 +282,9 @@ def missing_assertion_error(requested_audience: str) -> FederationError:
     prefix = (
         "CI federation (RVS_WORKLOAD) needs this job's OIDC identity token, and there is none. "
     )
-    if os.environ.get("GITHUB_ACTIONS") == "true":
+    if running_under_rvs():
+        fix = _WRAPPED_HINT
+    elif os.environ.get("GITHUB_ACTIONS") == "true":
         fix = (
             "Add `permissions: id-token: write` to this job (pull requests from forks never "
             "get one)."
@@ -786,7 +811,10 @@ def exchange_error(
             f"address.{wait}"
         )
     elif code == VALIDATION_FAILED:
-        problems = "; ".join(_validation_messages(details))
+        messages = _validation_messages(details)
+        problems = "; ".join(messages)
+        if messages:
+            fields["errors"] = messages
         message = f"Ravenstash refused the CI exchange request.{said}"
         if problems:
             message += f" ({problems})"

@@ -59,6 +59,7 @@ FEDERATION_VARIABLES = (
     "RVS_API_URL",
     "RVS_REPOSITORY_DOMAIN",
     "RVS_ENV_FILE",
+    "RVS_WRAPPED_TOOL",
 )
 
 
@@ -272,7 +273,7 @@ def _main(monkeypatch, *arguments: str) -> int:
         (None, ACCOUNT_TOKEN, None, "token"),
         (None, None, WORKLOAD, "oidc"),
         (None, ACCOUNT_TOKEN, WORKLOAD, "Both RVS_TOKEN and RVS_WORKLOAD are set"),
-        (None, "", WORKLOAD, "Both RVS_TOKEN and RVS_WORKLOAD are set"),
+        (None, "", WORKLOAD, "RVS_TOKEN is set but empty"),
         (None, None, None, "session"),
         # An empty RVS_TOKEN is still a token without RVS_AUTH=oidc; it fails validation.
         (None, "", None, "token"),
@@ -616,6 +617,20 @@ def test_every_error_code_maps_to_a_message_and_exit_code(oidc, reply, exit_code
     assert message in " ".join(result.stderr.split())
 
 
+def test_validation_errors_reach_the_json_details(oidc) -> None:
+    oidc.exchange_replies = [
+        error(
+            422,
+            "ValidationFailed",
+            "invalid",
+            errors=[{"location": ["body"], "message": "too long"}],
+        )
+    ]
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+    assert raised.value.details["errors"] == ["too long"]
+
+
 def test_the_entry_point_maps_errors_of_any_command(monkeypatch, oidc) -> None:
     oidc.exchange_replies = [refusal(403, "WorkloadTrustDenied", denial_ref="dn_23456789")]
     assert _main(monkeypatch, "art", "token", "mint", "--target", "platform/packages") == 78
@@ -827,6 +842,10 @@ def test_status_and_doctor_check_show_the_trust(oidc) -> None:
     values = json.loads(status.stdout)["values"]
     assert values["check"]["trust"]["ref"] == "ft_23456789"
     assert values["Authenticated"] == "yes"
+    # The keys token and session states emit are there too.
+    assert values["Credential source"] == "CI federation (RVS_WORKLOAD)"
+    assert values["Credential store"] == "not used (CI federation)"
+    assert values["credential_source"] == "ci_federation"
 
     text = runner.invoke(app, ["auth", "status", "--check"])
     assert "ft_23456789" in text.stdout
@@ -1048,6 +1067,36 @@ def test_wrapped_children_never_inherit_federation_secrets(monkeypatch, oidc) ->
     assert env["RVS_NATIVE_TOKEN"] == NATIVE_TOKEN
     # Non-secret selections stay, so a nested rvs explains what is missing.
     assert env["RVS_WORKLOAD"] == WORKLOAD
+    assert env["RVS_WRAPPED_TOOL"] == "1"
+
+
+def test_an_rvs_inside_a_wrapped_tool_says_why_it_has_no_token(monkeypatch, server) -> None:
+    """An npm script that calls `rvs pip install` in a job with `id-token: write`."""
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("RVS_WRAPPED_TOOL", "1")
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+    assert raised.value.code == "OidcTokenMissing"
+    assert "runs inside a tool that rvs started" in str(raised.value)
+    assert "id-token" not in str(raised.value)
+
+
+def test_a_token_job_inside_a_wrapped_tool_says_why_it_has_no_token(monkeypatch, home) -> None:
+    monkeypatch.setenv("RVS_AUTH", "token")
+    monkeypatch.setenv("RVS_WRAPPED_TOOL", "1")
+    with pytest.raises(control.FederationError) as raised:
+        control.credential_source()
+    assert "runs inside a tool that rvs started" in str(raised.value)
+
+
+def test_an_empty_token_beside_a_workload_names_the_undefined_secret(monkeypatch, home) -> None:
+    monkeypatch.setenv("RVS_TOKEN", "")
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+    with pytest.raises(control.FederationError) as raised:
+        control.credential_source()
+    assert raised.value.code == "FederationConfigInvalid"
+    assert "RVS_TOKEN is set but empty" in str(raised.value)
 
 
 def test_federation_errors_carry_json_fields() -> None:

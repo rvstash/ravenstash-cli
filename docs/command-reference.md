@@ -62,7 +62,7 @@ A CI job signs in without a person in one of two ways:
 | --- | --- | --- | --- |
 | unset | set | unset | Access token |
 | unset | unset | set | CI federation |
-| unset | set | set | Error: both are set |
+| unset | set | set | Error: both are set (an empty `RVS_TOKEN`, such as an undefined CI secret, is named as such) |
 | unset | unset | unset | Stored login session |
 | `token` | set | unset | Access token |
 | `token` | unset or empty | any | Error: `RVS_TOKEN` is empty |
@@ -73,7 +73,7 @@ A CI job signs in without a person in one of two ways:
 
 An empty `RVS_TOKEN` counts as unset only with `RVS_AUTH=oidc`; otherwise it is a token that fails validation. CI federation never falls back to `RVS_TOKEN` or a stored login, and a stored login is never used while `RVS_AUTH` is set.
 
-`rvs` gets the OIDC token from `RVS_OIDC_TOKEN` when it is set. Otherwise, in GitHub Actions, it requests one for the audience from `ACTIONS_ID_TOKEN_REQUEST_URL` with `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which GitHub sets only for jobs with `permissions: id-token: write` (never for pull requests from forks), and requests a fresh one for every exchange. Without either, the command stops before any network call and says what the job needs: the `id-token: write` permission in GitHub Actions, an `id_tokens:` block named `RVS_OIDC_TOKEN` in GitLab CI, or `RVS_OIDC_TOKEN` elsewhere. `rvs` does not verify the token; Ravenstash does.
+`rvs` gets the OIDC token from `RVS_OIDC_TOKEN` when it is set. Otherwise, in GitHub Actions, it requests one for the audience from `ACTIONS_ID_TOKEN_REQUEST_URL` with `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which GitHub sets only for jobs with `permissions: id-token: write` (never for pull requests from forks), and requests a fresh one for every exchange. Without either, the command stops before any network call and says what the job needs: the `id-token: write` permission in GitHub Actions, an `id_tokens:` block named `RVS_OIDC_TOKEN` in GitLab CI, or `RVS_OIDC_TOKEN` elsewhere. `rvs` does not verify the token; Ravenstash does. Tools that `rvs` runs never receive `RVS_TOKEN`, `RVS_OIDC_TOKEN` or GitHub's token-request variables, so an `rvs` command started by such a tool, for example from an npm script under `rvs npm run`, cannot sign in and says so; run it as its own CI step.
 
 The exchange happens once per `rvs` process, when a command first needs the credential, and its session is used for that profile's API only. When the API reports the session expired (`401 WorkloadSessionExpired`), `rvs` exchanges again once and repeats the call. The session, the OIDC token, and the registry addresses the exchange returns stay in the process's memory: nothing is written to the profile, a credential store, a file, or the environment. The session acts for the workload's account only, as an access token does; there is no device refresh, no default mirror, and no account switch. `rvs auth login`, `rvs auth logout`, and `rvs account switch` refuse to run while `RVS_WORKLOAD` selects CI federation.
 

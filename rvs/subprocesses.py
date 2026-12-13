@@ -113,11 +113,12 @@ def child_environment(updates: Mapping[str, str] | None = None) -> dict[str, str
     """
     # Imported here: the auth package launches programs through this module, and
     # the entry point loads this module before the CLI.
-    from .auth.control import CHILD_EXCLUDED_VARIABLES
+    from .auth.control import CHILD_EXCLUDED_VARIABLES, ENV_WRAPPED
 
     env = dict(os.environ)
     for variable in CHILD_EXCLUDED_VARIABLES:
         env.pop(variable, None)
+    env[ENV_WRAPPED] = "1"
     _restore_library_path(env)
     if updates:
         env.update(updates)

@@ -841,12 +841,8 @@ def _ci_federation_status(profile_name: str, state: str, *, check: bool) -> None
     output.kv(
         pairs,
         title="Authentication status",
-        json_values={
-            "Local profile": profile_name,
-            "Authenticated": authenticated,
-            "session_state": state,
-            **values,
-        },
+        # The keys of the token and session states, plus the federation fields.
+        json_values={**pairs, "session_state": state, **values},
     )
     if error is not None:
         _federation_fatal(error)
