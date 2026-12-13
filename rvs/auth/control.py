@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx2 as httpx
 
@@ -88,6 +88,8 @@ ISSUER_UNAVAILABLE = "WorkloadIssuerUnavailable"
 EXCHANGE_DISABLED = "WorkloadExchangeDisabled"
 RATE_LIMITED = "RateLimited"
 VALIDATION_FAILED = "ValidationFailed"
+# rvs's own code: the token was not sent because its audience is not this API's.
+AUDIENCE_MISMATCH = "OidcAudienceMismatch"
 _TEMPORARY_CODES = frozenset({ISSUER_UNAVAILABLE, EXCHANGE_DISABLED, RATE_LIMITED})
 _REFUSAL_CODES = frozenset(
     {VALIDATION_FAILED, ASSERTION_INVALID, TRUST_DENIED, WORKLOAD_UNAVAILABLE, WORKLOAD_NOT_FOUND}
@@ -291,6 +293,13 @@ def _github_assertion(requested_audience: str) -> str:
     from ..client import rvs_user_agent
 
     base = os.environ[GITHUB_REQUEST_URL]
+    parsed = urlsplit(base)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise FederationError(
+            f"{GITHUB_REQUEST_URL} is not an https URL, so rvs does not send this job's "
+            "token request to it. It is set by the GitHub Actions runner; do not override it.",
+            code="OidcTokenRequestFailed",
+        )
     separator = "&" if "?" in base else "?"
     url = f"{base}{separator}audience={quote(requested_audience, safe='')}"
     headers = {
@@ -361,13 +370,51 @@ def unverified_claims(assertion: str) -> dict[str, object]:
     return claims if isinstance(claims, dict) else {}
 
 
-def _claimed_audience(assertion: str) -> str | None:
+def _token_audiences(assertion: str) -> list[str]:
+    """Return the audiences an assertion names (unverified), or none it can read."""
     value = unverified_claims(assertion).get("aud")
     if isinstance(value, str):
-        return value
+        return [value]
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return ", ".join(value)
-    return None
+        return list(value)
+    return []
+
+
+def _claimed_audience(assertion: str) -> str | None:
+    return ", ".join(_token_audiences(assertion)) or None
+
+
+def audience_mismatch_error(
+    requested_audience: str,
+    received: str | None,
+    *,
+    code: str,
+    said: str = "",
+    http_status: int | None = None,
+    request_id: str | None = None,
+) -> FederationError:
+    """Explain an OIDC token whose audience is not the one this API expects."""
+    received = received or "unknown"
+    refused_by = "rvs did not send" if code == AUDIENCE_MISMATCH else "Ravenstash refused"
+    message = (
+        f"{refused_by} this job's OIDC token: its audience does not match the "
+        f"workload's trust (audience_mismatch). The token's audience is {received}; "
+        f"rvs expects {requested_audience}. Use the audience shown on the trust: set "
+        "RVS_OIDC_AUDIENCE for GitHub Actions, or the `aud:` of the GitLab `id_tokens:` "
+        "block, and check that RVS_API_URL or the profile names the Ravenstash API that "
+        "holds the workload."
+    ) + said
+    return FederationError(
+        message,
+        code=code,
+        http_status=http_status,
+        details={
+            "reason": "audience_mismatch",
+            "expected_audience": requested_audience,
+            "received_audience": received,
+        },
+        request_id=request_id,
+    )
 
 
 # ── the exchange ──────────────────────────────────────────────────────────────
@@ -388,9 +435,13 @@ class WorkloadSession:
     workload: dict[str, str]
     trust: dict[str, str]
     registry_endpoints: object = field(default=None, repr=False, compare=False)
+    # When the session ends by this machine's clock: the receive time plus the
+    # granted lifetime, so a runner clock that is off cannot force re-exchanges.
+    local_expires_at: datetime | None = field(default=None, repr=False, compare=False)
 
     def expires_soon(self) -> bool:
-        return self.expires_at - _EXPIRY_SKEW <= datetime.now(UTC)
+        deadline = self.local_expires_at or self.expires_at
+        return deadline - _EXPIRY_SKEW <= datetime.now(UTC)
 
     def summary(self) -> dict[str, object]:
         """Return the exchange result without the session (`rvs auth ci check --json`)."""
@@ -482,6 +533,14 @@ def exchange(api_base_url: str) -> WorkloadSession:
     origin = cfg_mod.api_origin(api_base_url)
     requested_audience = audience(api_base_url)
     assertion, source = _assertion(requested_audience)
+    # The token goes only to an API it was issued for: a token for another
+    # audience (another service, or another API than a saved profile names) is
+    # refused here instead of being sent.
+    token_audiences = _token_audiences(assertion)
+    if requested_audience not in token_audiences:
+        raise audience_mismatch_error(
+            requested_audience, ", ".join(token_audiences) or None, code=AUDIENCE_MISMATCH
+        )
     url = api_url(api_base_url, platform_path("auth/workload/exchange"))
     headers = {"Accept": "application/json", "User-Agent": rvs_user_agent()}
     body = {"workload": workload, "assertion": assertion}
@@ -514,6 +573,7 @@ def exchange(api_base_url: str) -> WorkloadSession:
             waited += delay
     if response is None:  # pragma: no cover - the loop always sends or raises
         raise FederationError("The CI exchange was not sent.", code="WorkloadExchangeUnreachable")
+    received_at = datetime.now(UTC)
     if not response.is_success:
         raise exchange_error(
             response,
@@ -530,6 +590,7 @@ def exchange(api_base_url: str) -> WorkloadSession:
             requested_audience=requested_audience,
             source=source,
             workload=workload,
+            received_at=received_at,
         )
     except ApiVersionMismatchError, ValueError, KeyError, TypeError:
         raise FederationError(
@@ -565,6 +626,7 @@ def _parse_session(
     requested_audience: str,
     source: str,
     workload: str,
+    received_at: datetime,
 ) -> WorkloadSession:
     if not isinstance(payload, dict):
         raise TypeError("expected an object")
@@ -584,6 +646,12 @@ def _parse_session(
     workload_fields = _text_fields(payload["workload"], "ref", "name", "scenario")
     if workload_fields["ref"] != workload:
         raise ValueError("the exchange answered for another workload")
+    lifetime = payload.get("expires_in")
+    local_expires_at = (
+        received_at + timedelta(seconds=lifetime)
+        if isinstance(lifetime, int) and not isinstance(lifetime, bool) and lifetime > 0
+        else None
+    )
     return WorkloadSession(
         session=session,
         api_origin=origin,
@@ -595,6 +663,7 @@ def _parse_session(
         workload=workload_fields,
         trust=_text_fields(payload["trust"], "ref", "provider", "access_ceiling"),
         registry_endpoints=payload.get("registry_endpoints"),
+        local_expires_at=local_expires_at,
     )
 
 

@@ -540,9 +540,30 @@ def test_a_session_near_its_end_is_replaced_before_use(oidc) -> None:
         **{
             **{name: getattr(first, name) for name in first.__dataclass_fields__},
             "expires_at": datetime.now(UTC) + timedelta(seconds=10),
+            "local_expires_at": datetime.now(UTC) + timedelta(seconds=10),
         }
     )
     assert control.workload_session().session == SESSIONS[1]
+
+
+def test_expiry_follows_the_granted_lifetime_not_the_runner_clock(oidc) -> None:
+    """A runner clock 20 minutes fast must not turn every call into an exchange."""
+    payload = oidc.session_payload(API)
+    payload["expires_at"] = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    oidc.exchange_replies = [httpx.Response(200, json=payload)]
+
+    first = control.workload_session()
+    assert control.workload_session().session == first.session
+    assert len(oidc.exchanges()) == 1
+
+
+def test_a_github_request_url_that_is_not_https_is_refused(monkeypatch, github) -> None:
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", f"http://{GITHUB_HOST}/_apis/token")
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+    assert raised.value.code == "OidcTokenRequestFailed"
+    assert GITHUB_REQUEST not in str(raised.value)
+    assert github.github() == [] and github.exchanges() == []
 
 
 @pytest.mark.parametrize(
@@ -600,8 +621,52 @@ def test_the_entry_point_maps_errors_of_any_command(monkeypatch, oidc) -> None:
     assert _main(monkeypatch, "art", "token", "mint", "--target", "platform/packages") == 78
 
 
-def test_an_audience_mismatch_shows_both_audiences(monkeypatch, oidc) -> None:
+def test_a_token_for_another_audience_is_never_sent(monkeypatch, oidc) -> None:
     monkeypatch.setenv("RVS_OIDC_TOKEN", assertion("https://elsewhere.example.test"))
+
+    result = runner.invoke(app, ["auth", "ci", "check", "--json"])
+
+    assert result.exit_code == 78
+    assert oidc.exchanges() == []
+    failure = _stderr_json(result)
+    assert failure["code"] == "OidcAudienceMismatch"
+    assert failure["details"] == {
+        "reason": "audience_mismatch",
+        "expected_audience": API,
+        "received_audience": "https://elsewhere.example.test",
+    }
+    assert "rvs did not send this job's OIDC token" in failure["message"]
+    assert "The token's audience is https://elsewhere.example.test" in failure["message"]
+    assert f"rvs expects {API}" in failure["message"]
+
+
+def test_a_profile_with_another_api_never_receives_the_token(oidc) -> None:
+    """A shared runner HOME whose profile names another host cannot collect the token."""
+    cfg_mod.save(cfg_mod.RvsConfig(profiles={"two": cfg_mod.ProfileConfig(api_url=OTHER_API)}))
+
+    with pytest.raises(control.FederationError) as raised:
+        ApiClient.from_profile("two").get("/v0/platform/me")
+
+    assert raised.value.code == "OidcAudienceMismatch"
+    assert oidc.requests == []
+
+
+def test_a_token_with_several_audiences_is_sent_when_one_matches(monkeypatch, oidc) -> None:
+    monkeypatch.setenv("RVS_OIDC_TOKEN", assertion(["https://vault.example.test", API]))  # type: ignore[arg-type]
+    assert control.workload_session().session == SESSIONS[0]
+    assert len(oidc.exchanges()) == 1
+
+
+def test_an_unreadable_token_is_never_sent(monkeypatch, oidc) -> None:
+    monkeypatch.setenv("RVS_OIDC_TOKEN", "not-a-jwt")
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+    assert raised.value.code == "OidcAudienceMismatch"
+    assert raised.value.details["received_audience"] == "unknown"
+    assert oidc.exchanges() == []
+
+
+def test_a_server_audience_mismatch_shows_both_audiences(oidc) -> None:
     oidc.exchange_replies = [refusal(401, "WorkloadAssertionInvalid", reason="audience_mismatch")]
 
     result = runner.invoke(app, ["auth", "ci", "check", "--json"])
@@ -612,10 +677,9 @@ def test_an_audience_mismatch_shows_both_audiences(monkeypatch, oidc) -> None:
     assert failure["details"] == {
         "reason": "audience_mismatch",
         "expected_audience": API,
-        "received_audience": "https://elsewhere.example.test",
+        "received_audience": API,
     }
-    assert "The token's audience is https://elsewhere.example.test" in failure["message"]
-    assert f"rvs expects {API}" in failure["message"]
+    assert "Ravenstash refused this job's OIDC token" in failure["message"]
 
 
 def test_a_trust_denial_json_error_carries_the_denial_reference(oidc) -> None:
@@ -887,7 +951,8 @@ def test_nothing_is_written_anywhere(monkeypatch, home, oidc, memory_keyring) ->
     assert not session_file.exists() or not any(session_file.iterdir())
 
 
-def test_a_session_is_never_sent_to_another_api_origin(monkeypatch, oidc) -> None:
+def test_a_session_is_never_sent_to_another_api_origin(monkeypatch, github) -> None:
+    oidc = github  # GitHub mints a token for each API origin's audience.
     cfg_mod.save(
         cfg_mod.RvsConfig(
             profiles={

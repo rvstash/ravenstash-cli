@@ -98,7 +98,8 @@ When CI federation cannot sign in, the command stops with a message on stderr. W
 | --- | --- | --- |
 | `FederationConfigInvalid` | The variables conflict, or `RVS_WORKLOAD` or `RVS_AUTH` is malformed. | 78 |
 | `OidcTokenMissing` | The job has no OIDC token; the message names the fix for GitHub Actions or GitLab CI. | 78 |
-| `OidcTokenRequestFailed` | GitHub Actions refused the token request (78) or failed after two retries (75). | 78 or 75 |
+| `OidcTokenRequestFailed` | GitHub Actions refused the token request, or `ACTIONS_ID_TOKEN_REQUEST_URL` is not an https URL (78), or failed after two retries (75). | 78 or 75 |
+| `OidcAudienceMismatch` | The OIDC token's audience is not the API's, so `rvs` did not send it. `details` has `expected_audience` and `received_audience`; fix `RVS_OIDC_AUDIENCE`, the GitLab `id_tokens:` `aud:`, or the API URL. | 78 |
 | `WorkloadAssertionInvalid` | Ravenstash refused the OIDC token; `details.reason` says why, such as `expired` or `audience_mismatch`. For `audience_mismatch`, `details` also has `expected_audience` and `received_audience`. | 78 |
 | `WorkloadTrustDenied` | No trust rule of the workload matches the job. `details.denial_ref` (`dn_...`) finds the denial in the workload's activity in the web app. | 78 |
 | `WorkloadNotFound`, `WorkloadUnavailable` | The workload does not exist at this API, or is disabled, revoked, or deleted. | 78 |
