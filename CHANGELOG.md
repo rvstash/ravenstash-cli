@@ -6,6 +6,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-13
+
 ### Added
 
 - CI federation: a CI job signs in without a stored Ravenstash secret. Set `RVS_WORKLOAD` to a workload reference (`wk_...`) and `rvs` exchanges the job's OIDC token, from `RVS_OIDC_TOKEN` or the GitHub Actions token request, for a 15-minute workload session held only in memory. It is exchanged when a command first needs it and again once when it expires. `RVS_OIDC_AUDIENCE` overrides the requested audience, which defaults to the API origin. `rvs` sends the token only to an API whose audience the token names; any other token stops with `OidcAudienceMismatch` before it leaves the job. This is the first release with CI federation.
@@ -31,6 +33,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 - Root `--json` output and messages keep `:name:` sequences such as `:ok:` as text instead of turning them into emoji.
 - In the Debian package and the portable Linux archives, tools started by `rvs` receive the caller's `LD_LIBRARY_PATH`, or none when the caller set none, instead of one that starts with the libraries bundled with `rvs`. This also covers the version check `rvs` runs before some tools, `pass`, `ldd`, and the package managers `rvs update` runs; the version check no longer receives `RVS_TOKEN` either.
 - Package-tool commands such as `rvs npm` and `rvs pip`, `rvs update`, and `rvs runtime doctor` look up tools only in absolute `PATH` directories. On Windows, `rvs` used to run a tool of that name from the current directory first, which PowerShell never does; elsewhere, an empty or relative `PATH` entry could also select one.
+
+Detailed release notes: [Ravenstash CLI 0.22.0](docs/releases/0.22.0.md).
 
 ## [0.21.0] - 2026-12-08
 
@@ -201,7 +205,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.22.0
 [0.21.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.21.0
 [0.20.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.20.0
 [0.19.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.19.0
