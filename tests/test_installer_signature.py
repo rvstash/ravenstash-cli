@@ -14,8 +14,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 from release_signing import (
     DIGESTS,
     OTHER_P,
@@ -62,6 +60,10 @@ def _installer_function(name: str) -> str:
 
 
 def _pem(modulus: int, exponent: int = TOY_EXPONENT) -> bytes:
+    # cryptography is not installed on Windows, where these tests are skipped.
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
     return (
         rsa.RSAPublicNumbers(exponent, modulus)
         .public_key()
@@ -237,6 +239,9 @@ def test_rejects_an_unarmored_or_unterminated_signature(tmp_path: Path) -> None:
 
 
 def test_embedded_key_is_the_pinned_release_key() -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
     source = INSTALLER.read_text(encoding="utf-8")
     match = re.search(
         r'^readonly signing_key_pem="(-----BEGIN PUBLIC KEY-----\n.*?\n-----END PUBLIC KEY-----)"$',

@@ -156,7 +156,7 @@ verify_signature_with_openssl() {
 
   mkdir -p "$work" || return 1
   # Keep the base64 body: drop the armor headers, the checksum, and the end line.
-  tr -d '\r' <"$armored" | awk '
+  LC_ALL=C tr -d '\r' <"$armored" | LC_ALL=C awk '
     state == 0 && $0 == "-----BEGIN PGP SIGNATURE-----" { state = 1; next }
     state == 1 && $0 ~ /^[ \t]*$/ { state = 2; next }
     state == 1 { next }
