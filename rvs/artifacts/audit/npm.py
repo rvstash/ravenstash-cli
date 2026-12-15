@@ -8,6 +8,7 @@ not from a registry.
 
 import json
 import re
+from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
@@ -42,11 +43,12 @@ def is_registry_version(version: object) -> bool:
     return isinstance(version, str) and _SEMVER.fullmatch(version) is not None
 
 
-def non_registry_reason(value: object) -> str | None:
+def non_registry_reason(value: object, *, name: str = "", version: str = "") -> str | None:
     """Name why a resolved address or range is not a registry package, or None.
 
-    The address itself is never repeated: lockfiles can carry private hosts
-    and credentials.
+    *name* and *version*, when known, also recognize GitHub Packages tarballs,
+    addressed as ``<registry>/download/<name>/<version>/<digest>``. The address
+    itself is never repeated: lockfiles can carry private hosts and credentials.
     """
     if not isinstance(value, str) or not value:
         return None
@@ -63,6 +65,8 @@ def non_registry_reason(value: object) -> str | None:
             return "Git"
         # Registry tarballs are addressed as <registry>/<name>/-/<file>.tgz.
         if "/-/" in parts.path:
+            return None
+        if name and version and f"/download/{name}/{version}/" in unquote(parts.path):
             return None
         return "tarball URL"
     return None
@@ -136,35 +140,65 @@ def read_package_lock(path: Path, *, hidden: bool = False) -> ReadResult:
             for key, entry in packages.items()
             if isinstance(entry, dict) and not _is_install_path(key)
         }
-    result = ReadResult("npm", str(path))
+    result = ReadResult(str(path))
     direct_names = {
         folder: set(_manifest_dependencies(manifest)) for folder, manifest in folders.items()
     }
+    workspace_patterns = _workspace_patterns(folders.get("", {}))
     for key, entry in packages.items():
-        if not isinstance(entry, dict) or not _is_install_path(key) or entry.get("link"):
-            # Workspace folders and the links to them are the project itself.
+        if not isinstance(entry, dict) or not _is_install_path(key):
             continue
         install_name = key.rsplit("node_modules/", 1)[1]
         parent = key[: -len(f"node_modules/{install_name}")].rstrip("/")
         name = str(entry["name"]) if isinstance(entry.get("name"), str) else install_name
+        if entry.get("link"):
+            # Links to workspace folders are the project itself; other links
+            # are `file:` dependencies on a local folder.
+            if not _is_workspace(entry.get("resolved"), workspace_patterns):
+                result.not_from_registry.append(Skipped(name, "local path"))
+            continue
         version = entry.get("version")
-        reason = non_registry_reason(entry.get("resolved"))
+        reason = non_registry_reason(
+            entry.get("resolved"), name=name, version=version if isinstance(version, str) else ""
+        )
         if reason is None and not is_registry_version(version):
             reason = non_registry_reason(version) or "no registry version"
         if reason is not None:
             result.not_from_registry.append(Skipped(name, reason))
             continue
         assert isinstance(version, str)
+        dev = bool(entry.get("dev"))
+        optional = bool(entry.get("optional"))
         result.packages.append(
             Package(
                 name=name,
                 version=version,
                 direct=install_name in direct_names.get(parent, set()),
-                dev=bool(entry.get("dev")),
-                optional=bool(entry.get("optional") or entry.get("devOptional")),
+                dev=dev,
+                optional=optional,
+                # Reached through dev and through optional dependencies: npm
+                # leaves it out only when both kinds are omitted.
+                dev_optional=bool(entry.get("devOptional")) and not (dev or optional),
             )
         )
     return result
+
+
+def _workspace_patterns(root: dict[str, Any]) -> list[str]:
+    """The root package's workspace folder patterns (`workspaces` or `workspaces.packages`)."""
+    workspaces = root.get("workspaces")
+    if isinstance(workspaces, dict):
+        workspaces = workspaces.get("packages")
+    if not isinstance(workspaces, list):
+        return []
+    return [str(item).strip().removeprefix("./").rstrip("/") for item in workspaces if item]
+
+
+def _is_workspace(resolved: object, patterns: list[str]) -> bool:
+    if not isinstance(resolved, str) or not patterns:
+        return False
+    folder = resolved.removeprefix("file:").removeprefix("./").rstrip("/")
+    return any(fnmatchcase(folder, pattern) for pattern in patterns)
 
 
 def _is_install_path(key: str) -> bool:
@@ -193,7 +227,7 @@ def read_installed(project: Path) -> ReadResult:
     hidden_lock = node_modules / ".package-lock.json"
     if hidden_lock.is_file():
         return read_package_lock(hidden_lock, hidden=True)
-    result = ReadResult("npm", f"{node_modules} (installed packages)")
+    result = ReadResult(f"{node_modules} (installed packages)")
     direct = set(_manifest_dependencies(_manifest(project / "package.json")))
     _walk_node_modules(node_modules, direct, result, depth=0)
     result.notes.append(
@@ -273,7 +307,7 @@ def read_pnpm_lock(path: Path) -> ReadResult:
     if not isinstance(importers, dict):
         # A single-project version 6 lockfile keeps its dependencies at the top level.
         importers = {".": data}
-    result = ReadResult("npm", str(path))
+    result = ReadResult(str(path))
 
     roots: dict[str, set[str]] = {"prod": set(), "optional": set(), "dev": set()}
     direct: set[tuple[str, str]] = set()
@@ -454,7 +488,7 @@ def _parse_yarn_classic(text: str) -> list[dict[str, Any]]:
 
 
 def _read_yarn_classic(path: Path, text: str) -> ReadResult:
-    result = ReadResult("npm", str(path))
+    result = ReadResult(str(path))
     index: dict[str, int] = {}
     coordinates: list[tuple[str, str] | None] = []
     edges: dict[int, list[str]] = {}
@@ -506,7 +540,7 @@ def _read_yarn_berry(path: Path, text: str) -> ReadResult:
         raise ReaderError(f"Cannot read {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ReaderError(f"{path} is not a Yarn lockfile.")
-    result = ReadResult("npm", str(path))
+    result = ReadResult(str(path))
     index: dict[str, int] = {}
     coordinates: list[tuple[str, str] | None] = []
     edges: dict[int, list[str]] = {}
@@ -548,7 +582,8 @@ def _berry_reference(reference: str) -> tuple[str, str]:
     if reference.startswith("virtual:") and "#" in reference:
         reference = reference.split("#", 1)[1]
     if reference.startswith("npm:"):
-        return "npm", reference.removeprefix("npm:")
+        # `npm:1.2.3::__archiveUrl=...` adds parameters to a registry version.
+        return "npm", reference.removeprefix("npm:").split("::", 1)[0]
     if reference.startswith("patch:"):
         # `patch:name@npm%3A1.2.3#./patch` patches a registry package.
         inner = split_descriptor(unquote(reference.removeprefix("patch:").split("#", 1)[0]))

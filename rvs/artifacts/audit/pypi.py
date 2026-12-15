@@ -120,7 +120,7 @@ def read_uv_lock(path: Path) -> ReadResult:
     manifest = data.get("manifest") if isinstance(data.get("manifest"), dict) else {}
     assert isinstance(manifest, dict)
     members = {canonicalize_name(str(name)) for name in manifest.get("members") or []}
-    result = ReadResult("pypi", str(path))
+    result = ReadResult(str(path))
 
     by_name: dict[str, list[tuple[str, str]]] = {}
     for entry in entries:
@@ -227,7 +227,7 @@ def _uv_source_reason(source: dict[str, Any]) -> str | None:
 def read_poetry_lock(path: Path) -> ReadResult:
     data = _load_toml(path)
     roots = project_roots(path.parent)
-    result = ReadResult("pypi", str(path))
+    result = ReadResult(str(path))
     for entry in data.get("package") or []:
         if not isinstance(entry, dict) or not entry.get("name"):
             continue
@@ -272,7 +272,7 @@ def read_pylock(path: Path) -> ReadResult:
             f"{path} has lock-version {lock_version or 'unknown'}; rvs reads version 1."
         )
     roots = project_roots(path.parent)
-    result = ReadResult("pypi", str(path))
+    result = ReadResult(str(path))
     for entry in data.get("packages") or []:
         if not isinstance(entry, dict) or not entry.get("name"):
             continue
@@ -309,19 +309,23 @@ _EDITABLE_OPTIONS = ("-e", "--editable")
 _ALL_LINE_OPTIONS = (*_INCLUDE_OPTIONS, *_CONSTRAINT_OPTIONS, *_EDITABLE_OPTIONS)
 
 
-def _logical_lines(text: str) -> list[str]:
-    lines: list[str] = []
+def _logical_lines(text: str) -> list[tuple[int, str]]:
+    """Return each logical line with the number of the physical line it starts on."""
+    lines: list[tuple[int, str]] = []
     pending = ""
-    for raw in text.splitlines():
+    start = 0
+    for number, raw in enumerate(text.splitlines(), start=1):
+        if not pending:
+            start = number
         if raw.endswith("\\"):
             pending += raw[:-1] + " "
             continue
         line = _COMMENT.sub("", pending + raw).strip()
         pending = ""
         if line:
-            lines.append(line)
+            lines.append((start, line))
     if pending.strip():
-        lines.append(_COMMENT.sub("", pending).strip())
+        lines.append((start, _COMMENT.sub("", pending).strip()))
     return lines
 
 
@@ -358,8 +362,8 @@ def read_requirements(path: Path, *, _seen: set[Path] | None = None) -> ReadResu
     except (OSError, UnicodeDecodeError) as exc:
         raise ReaderError(f"Cannot read {path}: {exc}") from exc
     seen.add(resolved)
-    result = ReadResult("pypi", str(path))
-    for line in _logical_lines(text):
+    result = ReadResult(str(path))
+    for number, line in _logical_lines(text):
         if line.startswith("-"):
             option, value = _split_option(line)
             if option in _INCLUDE_OPTIONS:
@@ -382,7 +386,10 @@ def read_requirements(path: Path, *, _seen: set[Path] | None = None) -> ReadResu
         try:
             requirement = Requirement(requirement_text)
         except InvalidRequirement:
-            result.not_pinned.append(Skipped(requirement_text, "not a readable requirement"))
+            # The line is not echoed: an unreadable line may hold anything, even a secret.
+            result.not_pinned.append(
+                Skipped(f"{path.name} line {number}", "not a readable requirement")
+            )
             continue
         if requirement.url:
             reason = "Git" if requirement.url.lower().startswith("git+") else "URL or local path"
@@ -535,7 +542,7 @@ def project_environment(directory: Path, *, use_virtual_env: bool) -> Environmen
 
 def read_environment(environment: Environment) -> ReadResult:
     """Read every distribution installed in *environment*, by its metadata folders."""
-    result = ReadResult("pypi", f"{environment.label} (installed packages)")
+    result = ReadResult(f"{environment.label} (installed packages)")
     for folder in environment.site_packages:
         try:
             entries = sorted(folder.iterdir())

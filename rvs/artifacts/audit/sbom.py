@@ -95,7 +95,7 @@ def read_cyclonedx(path: Path) -> SbomContents:
         if isinstance(dependency, dict) and subject_ref and dependency.get("ref") == subject_ref:
             direct_refs.update(str(item) for item in dependency.get("dependsOn") or [])
 
-    contents = SbomContents({kind: ReadResult(kind, str(path)) for kind in AUDIT_FORMATS})
+    contents = SbomContents({kind: ReadResult(str(path)) for kind in AUDIT_FORMATS})
     for component in _components(data.get("components")):
         purl = parse_purl(str(component.get("purl") or ""))
         if purl is None:

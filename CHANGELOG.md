@@ -8,7 +8,7 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Added
 
-- `rvs art audit [PATH ...]` audits a project's npm and PyPI dependencies against the repository or mirror selected for each format. It reads `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `poetry.lock`, `pylock.toml`, pinned `requirements.txt` files, installed `node_modules` and Python environments, or a CycloneDX SBOM (`--sbom`), and sends only package names and versions. Options: `--target`, `--format`, `--lockfile`, `--env`, `--python`, `--recursive`, `--omit dev`, and `--fail-on critical|high|moderate|low|blocked|none`. It exits 1 for findings and 2 when a format could not be audited; root `--json` returns one result per format.
+- `rvs art audit [PATH ...]` audits a project's npm and PyPI dependencies against the repository or mirror selected for each format. It reads `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `poetry.lock`, `pylock.toml`, pinned `requirements.txt` files, installed `node_modules` and Python environments, or a CycloneDX SBOM (`--sbom`), and sends only package names and versions. Options: `--target` (a mirror target applies to its own format), `--format`, `--lockfile`, `--env`, `--python`, `--recursive`, `--omit dev|optional`, and `--fail-on critical|high|moderate|low|blocked|none`. It exits 1 for findings and 2 when a format could not be audited or setup stops the audit; root `--json` returns one result per format.
 
 ### Fixed
 

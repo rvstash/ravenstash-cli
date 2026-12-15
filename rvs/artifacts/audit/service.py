@@ -1,6 +1,7 @@
 """Choose each format's target and send the audit request to Ravenstash."""
 
 import json
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -9,7 +10,7 @@ from packaging.utils import canonicalize_name
 
 from ... import config as cfg_mod
 from ...api import artifacts_path, collection_all
-from ...client import ApiError
+from ...client import MAX_RETRY_AFTER_SECONDS, ApiError
 from ..targets import (
     matching_remote_caches,
     parse_target,
@@ -36,6 +37,12 @@ MAX_BODY_BYTES = 900_000
 _LANE_OVERHEAD_BYTES = 512
 # Audits of thousands of packages take longer than ordinary reads.
 _AUDIT_TIMEOUT_SECONDS = 120.0
+# An account runs a few audits at a time; a lane that finds none free answers
+# `RateLimited`. Such lanes, and requests answered 429 or 503 or not answered
+# at all, are sent again after these waits (or the server's Retry-After).
+_RETRY_DELAYS_SECONDS = (1.0, 3.0)
+_RETRYABLE_STATUSES = frozenset({429, 503})
+_BUSY_CODE = "RateLimited"
 
 
 @dataclass(frozen=True)
@@ -74,19 +81,30 @@ def merge_packages(kind: AuditFormat, packages: Iterable[Package]) -> list[Packa
         existing = merged.get(key)
         if existing is None:
             merged[key] = Package(
-                key[0], key[1], direct=item.direct, dev=item.dev, optional=item.optional
+                key[0],
+                key[1],
+                direct=item.direct,
+                dev=item.dev,
+                optional=item.optional,
+                dev_optional=item.dev_optional,
             )
             continue
         existing.direct = existing.direct or item.direct
+        # Left out under both omits only if every occurrence is.
+        existing.dev_optional = _any_scope(existing) and _any_scope(item)
         existing.dev = existing.dev and item.dev
         existing.optional = existing.optional and item.optional
     return sorted(merged.values(), key=lambda item: (item.name, item.version))
 
 
+def _any_scope(item: Package) -> bool:
+    return item.dev or item.optional or item.dev_optional
+
+
 # ── targets ──
 
 
-def no_selection_message(client: ApiClient, account_ref: str, kind: AuditFormat) -> str:
+def _no_selection_message(client: ApiClient, account_ref: str, kind: AuditFormat) -> str:
     message = (
         f"No {kind} repository or mirror is selected, and audits use no default. "
         f"Run `rvs art select NAMESPACE/REPOSITORY --format {kind}`, or pass --target."
@@ -114,8 +132,10 @@ def resolve_targets(
 ) -> tuple[dict[AuditFormat, LaneTarget], dict[AuditFormat, str]]:
     """Return each format's target, or the reason it has none.
 
-    ``--target`` applies to every format. Otherwise the `rvs art select` choice
-    for the format is used; there is no fallback to a default mirror.
+    A repository ``--target`` applies to every format. A mirror has one format,
+    so a mirror ``--target`` applies to that format and the others keep their
+    `rvs art select` choices. Without ``--target`` each format uses its
+    selection; there is no fallback to a default mirror.
     """
     targets: dict[AuditFormat, LaneTarget] = {}
     errors: dict[AuditFormat, str] = {}
@@ -150,41 +170,57 @@ def resolve_targets(
             except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                 errors[kind] = str(exc)
                 continue
-            if len(matches) != 1:
-                errors[kind] = (
-                    f"'{target}' is not a {kind} mirror of this account."
-                    if not matches
-                    else f"'{target}' matches several {kind} mirrors; use its rc_... ID."
+            if len(matches) > 1:
+                errors[kind] = f"'{target}' matches several {kind} mirrors; use its rc_... ID."
+            elif matches:
+                remote = matches[0]
+                targets[kind] = LaneTarget(
+                    "mirror",
+                    str(remote["ref"]),
+                    remote_target_name(remote),
+                    str(remote["account"]["ref"]),
                 )
-                continue
-            remote = matches[0]
-            targets[kind] = LaneTarget(
-                "mirror",
-                str(remote["ref"]),
-                remote_target_name(remote),
-                str(remote["account"]["ref"]),
-            )
+        if not targets and not errors:
+            return {}, {
+                kind: f"'{target}' is not a mirror of this account for {' or '.join(formats)}."
+                for kind in formats
+            }
+        for kind in formats:
+            if kind not in targets and kind not in errors:
+                _selected(client, profile_name, account_ref, kind, targets, errors)
         return targets, errors
     for kind in formats:
-        saved = cfg_mod.selected_artifact_target(
-            profile_name, account_ref, cast("cfg_mod.Format", kind)
-        )
-        if saved is None:
-            errors[kind] = no_selection_message(client, account_ref, kind)
-        elif saved.target_type == "repository":
-            targets[kind] = LaneTarget(
-                "repository", saved.stable_selector, saved.display_selector, saved.account_ref
-            )
-        elif saved.remote_cache_ref:
-            targets[kind] = LaneTarget(
-                "mirror", saved.remote_cache_ref, saved.display_selector, saved.account_ref
-            )
-        else:
-            errors[kind] = (
-                f"The {kind} selection '{saved.display_selector}' has no permanent ID; "
-                "select it again with `rvs art select`."
-            )
+        _selected(client, profile_name, account_ref, kind, targets, errors)
     return targets, errors
+
+
+def _selected(
+    client: ApiClient,
+    profile_name: str,
+    account_ref: str,
+    kind: AuditFormat,
+    targets: dict[AuditFormat, LaneTarget],
+    errors: dict[AuditFormat, str],
+) -> None:
+    """Record the `rvs art select` choice of *kind*, or why there is none."""
+    saved = cfg_mod.selected_artifact_target(
+        profile_name, account_ref, cast("cfg_mod.Format", kind)
+    )
+    if saved is None:
+        errors[kind] = _no_selection_message(client, account_ref, kind)
+    elif saved.target_type == "repository":
+        targets[kind] = LaneTarget(
+            "repository", saved.stable_selector, saved.display_selector, saved.account_ref
+        )
+    elif saved.remote_cache_ref:
+        targets[kind] = LaneTarget(
+            "mirror", saved.remote_cache_ref, saved.display_selector, saved.account_ref
+        )
+    else:
+        errors[kind] = (
+            f"The {kind} selection '{saved.display_selector}' has no permanent ID; "
+            "select it again with `rvs art select`."
+        )
 
 
 # ── request ──
@@ -269,42 +305,91 @@ def _batches(chunks: Sequence[_Chunk]) -> list[list[_Chunk]]:
 def run_audits(
     client: ApiClient, lanes: Sequence[tuple[AuditFormat, LaneTarget, Sequence[Package]]]
 ) -> dict[AuditFormat, LaneOutcome]:
-    """Audit every lane, splitting large lanes and bodies, and merge the results per format."""
+    """Audit every lane, splitting large lanes and bodies, and merge the results per format.
+
+    An audit only reads, so a request is sent again after a wait when Ravenstash
+    is busy or briefly unreachable, and so is a lane that answers `RateLimited`.
+    """
     chunks = [
         chunk for kind, target, packages in lanes for chunk in _split_lane(kind, target, packages)
     ]
     outcomes: dict[AuditFormat, LaneOutcome] = {kind: LaneOutcome() for kind, _, _ in lanes}
     for batch in _batches(chunks):
-        body = {
-            "lanes": [
-                {
-                    "format": chunk.kind,
-                    **chunk.target.wire(),
-                    "packages": [_wire_package(item) for item in chunk.packages],
-                }
-                for chunk in batch
-            ]
-        }
-        try:
-            payload = client.post(
-                artifacts_path("audits"), json=body, timeout=_AUDIT_TIMEOUT_SECONDS
-            ).json()
-            results = payload.get("results") if isinstance(payload, dict) else None
-            if not isinstance(results, list) or len(results) != len(batch):
-                raise ValueError("Ravenstash returned an unreadable audit response.")
-        except (ApiError, httpx.HTTPError, ValueError) as exc:
-            for chunk in batch:
-                _add_error(outcomes[chunk.kind], _request_error(exc))
-            continue
-        for chunk, entry in zip(batch, results, strict=True):
-            outcome = outcomes[chunk.kind]
-            if not isinstance(entry, dict):
-                _add_error(outcome, "Ravenstash returned an unreadable audit result.")
-            elif entry.get("status") == "ok" and isinstance(entry.get("result"), dict):
-                _merge(outcome, entry["result"])
-            else:
-                _add_error(outcome, _lane_error(entry))
+        pending = list(batch)
+        for delay in (*_RETRY_DELAYS_SECONDS, None):
+            pending, retry_after = _send_batch(
+                client, pending, outcomes, may_retry=delay is not None
+            )
+            if not pending or delay is None:
+                break
+            if retry_after is not None and retry_after <= MAX_RETRY_AFTER_SECONDS:
+                delay = retry_after
+            time.sleep(delay)
     return outcomes
+
+
+def _is_busy(entry: dict[str, Any]) -> bool:
+    error = entry.get("error")
+    return (
+        entry.get("status") == "error"
+        and isinstance(error, dict)
+        and error.get("code") == _BUSY_CODE
+    )
+
+
+def _send_batch(
+    client: ApiClient,
+    batch: Sequence[_Chunk],
+    outcomes: dict[AuditFormat, LaneOutcome],
+    *,
+    may_retry: bool,
+) -> tuple[list[_Chunk], float | None]:
+    """Send one request and record its lanes.
+
+    Return the lanes to send again, when *may_retry*, and the server's
+    ``Retry-After`` if it gave one.
+    """
+    body = {
+        "lanes": [
+            {
+                "format": chunk.kind,
+                **chunk.target.wire(),
+                "packages": [_wire_package(item) for item in chunk.packages],
+            }
+            for chunk in batch
+        ]
+    }
+    try:
+        payload = client.post(
+            artifacts_path("audits"), json=body, timeout=_AUDIT_TIMEOUT_SECONDS
+        ).json()
+        results = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(results, list) or len(results) != len(batch):
+            raise ValueError("Ravenstash returned an unreadable audit response.")
+    except (ApiError, httpx.HTTPError, ValueError) as exc:
+        if may_retry and _temporary(exc):
+            return list(batch), exc.retry_after if isinstance(exc, ApiError) else None
+        for chunk in batch:
+            _add_error(outcomes[chunk.kind], _request_error(exc))
+        return [], None
+    again: list[_Chunk] = []
+    for chunk, entry in zip(batch, results, strict=True):
+        outcome = outcomes[chunk.kind]
+        if not isinstance(entry, dict):
+            _add_error(outcome, "Ravenstash returned an unreadable audit result.")
+        elif entry.get("status") == "ok" and isinstance(entry.get("result"), dict):
+            _merge(outcome, entry["result"])
+        elif may_retry and _is_busy(entry):
+            again.append(chunk)
+        else:
+            _add_error(outcome, _lane_error(entry))
+    return again, None
+
+
+def _temporary(exc: Exception) -> bool:
+    if isinstance(exc, ApiError):
+        return exc.status_code in _RETRYABLE_STATUSES
+    return isinstance(exc, httpx.TransportError)
 
 
 def _add_error(outcome: LaneOutcome, message: str) -> None:
@@ -326,5 +411,12 @@ def _merge(outcome: LaneOutcome, result: dict[str, Any]) -> None:
         or synced < merged["advisories_synced_at"]
     ):
         merged["advisories_synced_at"] = synced
+    # Parts audited across an advisory sync report the older data.
+    revision = result.get("advisory_revision")
+    if isinstance(revision, int) and (
+        not isinstance(merged.get("advisory_revision"), int)
+        or revision < merged["advisory_revision"]
+    ):
+        merged["advisory_revision"] = revision
     if merged.get("upsell") is None and result.get("upsell") is not None:
         merged["upsell"] = result["upsell"]

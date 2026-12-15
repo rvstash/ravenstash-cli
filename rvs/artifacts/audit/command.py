@@ -41,7 +41,7 @@ def audit(
         None,
         "--target",
         "-t",
-        help="Repository or mirror to audit every format against, instead of the `rvs art select` choices.",
+        help="Repository to audit every format against, or mirror for its own format, instead of the `rvs art select` choices.",
     ),
     kinds: list[str] | None = typer.Option(
         None, "--format", "-f", help="Audit only these formats: npm | pypi. Repeat or use commas."
@@ -49,7 +49,7 @@ def audit(
     lockfiles: list[Path] | None = typer.Option(
         None,
         "--lockfile",
-        help="Read this lockfile or requirements file; repeatable. Its format is not discovered.",
+        help="Read this lockfile or requirements file (*.txt, *.in); repeatable. Its format is not discovered.",
     ),
     sbom: Path | None = typer.Option(
         None, "--sbom", help="Audit the npm and PyPI components of a CycloneDX JSON SBOM instead."
@@ -107,13 +107,29 @@ def audit(
         except ReaderError as exc:
             output.fatal(str(exc), exit_code=EXIT_INCOMPLETE)
         not_audited = contents.not_audited
-        found = {
-            kind: inputs_mod.FormatInputs(results=[contents.results[kind]])
-            for kind in formats
-            if contents.results[kind].packages
-            or contents.results[kind].not_from_registry
-            or contents.results[kind].not_pinned
+        listed = {
+            kind: result
+            for kind, result in contents.results.items()
+            if result.packages or result.not_from_registry or result.not_pinned
         }
+        for kind, result in listed.items():
+            if kind not in formats:
+                # Components of a format --format leaves out are counted, not dropped.
+                not_audited[kind] += (
+                    len(result.packages) + len(result.not_from_registry) + len(result.not_pinned)
+                )
+        found = {
+            kind: inputs_mod.FormatInputs(results=[result])
+            for kind, result in listed.items()
+            if kind in formats
+        }
+        if not found:
+            others = ", ".join(f"{kind} {count}" for kind, count in sorted(not_audited.items()))
+            output.fatal(
+                f"Nothing to audit: {sbom} has no {' or '.join(formats)} components"
+                + (f" (it has: {others})." if others else "."),
+                exit_code=EXIT_INCOMPLETE,
+            )
     else:
         roots = paths or [Path()]
         options = inputs_mod.Options(
@@ -123,11 +139,11 @@ def audit(
             recursive=recursive,
             explicit_formats=bool(kinds),
         )
-        found = {
-            kind: value
-            for kind, value in inputs_mod.collect(roots, lockfiles or [], options).items()
-            if value.found
-        }
+        try:
+            collected = inputs_mod.collect(roots, lockfiles or [], options)
+        except ReaderError as exc:
+            output.fatal(str(exc), exit_code=EXIT_INCOMPLETE)
+        found = {kind: value for kind, value in collected.items() if value.found}
         if not found:
             _nothing_to_audit(roots, formats)
 
@@ -172,12 +188,7 @@ def _format_report(
 ) -> FormatReport:
     results: list[ReadResult] = found.results
     merged = merge_packages(kind, (item for result in results for item in result.packages))
-    kept = [
-        item
-        for item in merged
-        if not ("dev" in omitted_kinds and item.dev)
-        and not ("optional" in omitted_kinds and item.optional)
-    ]
+    kept = [item for item in merged if not item.omitted(omitted_kinds)]
     return FormatReport(
         format=kind,
         sources=[result.source for result in results],
@@ -193,16 +204,23 @@ def _format_report(
 def _audit(
     reports: list[FormatReport], *, target: str | None, account: str | None, profile: str | None
 ) -> None:
-    account_ref = str(resolve_account(account, profile)["ref"]) if account else None
-    profile_name, selected = ensure_active_account(profile, account_ref)
-    client = ApiClient.from_profile(profile_name)
-    targets, errors = resolve_targets(
-        client,
-        profile_name=profile_name,
-        account_ref=selected.account_ref,
-        formats=[report.format for report in reports],
-        target=target,
-    )
+    try:
+        account_ref = str(resolve_account(account, profile)["ref"]) if account else None
+        profile_name, selected = ensure_active_account(profile, account_ref)
+        client = ApiClient.from_profile(profile_name)
+        targets, errors = resolve_targets(
+            client,
+            profile_name=profile_name,
+            account_ref=selected.account_ref,
+            formats=[report.format for report in reports],
+            target=target,
+        )
+    except SystemExit as exc:
+        # Sign-in, account, and --target problems stop the audit before it
+        # runs: that is an incomplete audit (2), never "findings" (1).
+        if exc.code == 1:
+            raise SystemExit(EXIT_INCOMPLETE) from exc
+        raise
     lanes: list[tuple[AuditFormat, LaneTarget, list]] = []
     for report in reports:
         report.target = targets.get(report.format)

@@ -76,12 +76,62 @@ def test_package_lock_reads_real_names_flags_and_skips_links(tmp_path: Path, ver
     assert packages["jest"].dev and packages["jest"].direct
     assert packages["chalk"].dev and not packages["chalk"].direct
     assert packages["fsevents"].optional and not packages["fsevents"].dev
-    assert packages["both"].optional and not packages["both"].dev
+    both = packages["both"]
+    assert both.dev_optional and not both.dev and not both.optional
+    assert not both.omitted(frozenset({"dev"})) and not both.omitted(frozenset({"optional"}))
+    assert both.omitted(frozenset({"dev", "optional"}))
     assert {(item.name, item.detail) for item in result.not_from_registry} == {
         ("gitdep", "Git"),
         ("tarball", "tarball URL"),
         ("filedep", "local path"),
+        ("local", "local path"),
     }
+
+
+def test_package_lock_reads_github_packages_tarballs_as_registry_packages(tmp_path):
+    lock = _write(
+        tmp_path / "package-lock.json",
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "app", "dependencies": {"@o/p": "^1.0.0"}},
+                "node_modules/@o/p": {
+                    "version": "1.0.0",
+                    "resolved": "https://npm.pkg.github.com/download/@o/p/1.0.0/0123abcd",
+                    "integrity": "sha512-x",
+                },
+                "node_modules/q": {
+                    "version": "2.0.0",
+                    "resolved": "https://npm.pkg.github.com/download/@o/other/2.0.0/0123abcd",
+                    "integrity": "sha512-y",
+                },
+            },
+        },
+    )
+    result = npm.read_package_lock(lock)
+    assert _coordinates(result.packages) == {("@o/p", "1.0.0")}
+    assert [(item.name, item.detail) for item in result.not_from_registry] == [("q", "tarball URL")]
+
+
+def test_package_lock_workspaces_object_form_and_local_folders(tmp_path):
+    lock = _write(
+        tmp_path / "package-lock.json",
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "root", "workspaces": {"packages": ["./apps/*"]}},
+                "apps/web": {"name": "web", "version": "1.0.0"},
+                "node_modules/web": {"resolved": "apps/web", "link": True},
+                "libs/util": {"name": "util", "version": "1.0.0"},
+                "node_modules/util": {"resolved": "libs/util", "link": True},
+            },
+        },
+    )
+    result = npm.read_package_lock(lock)
+    assert result.packages == []
+    assert [(item.name, item.detail) for item in result.not_from_registry] == [
+        ("util", "local path")
+    ]
 
 
 def test_package_lock_workspace_members_are_skipped_and_their_dependencies_direct(tmp_path):
@@ -406,7 +456,7 @@ def test_yarn_berry_reads_resolutions_patches_and_workspaces(tmp_path):
 
         "tool@npm:^2.0.0":
           version: 2.0.0
-          resolution: "tool@npm:2.0.0"
+          resolution: "tool@npm:2.0.0::__archiveUrl=https%3A%2F%2Fnpm.example.test%2Ftool-2.0.0.tgz"
           languageName: node
           linkType: hard
 
@@ -896,6 +946,48 @@ def test_lockfile_reader_dispatches_by_name(tmp_path):
         assert inputs.lockfile_reader(tmp_path / name)[0] == kind
     pnpm_hidden = tmp_path / ".pnpm" / "lock.yaml"
     assert inputs.lockfile_reader(pnpm_hidden)[0] == "npm"
+    assert inputs.lockfile_reader(tmp_path / "constraints.in")[0] == "pypi"
+    for unknown in ("package.json", ".npmrc", "Pipfile.lock", ".env"):
+        with pytest.raises(ReaderError, match="Cannot tell what"):
+            inputs.lockfile_reader(tmp_path / unknown)
+
+
+def test_unreadable_requirement_lines_are_never_echoed(tmp_path):
+    requirements = _write(
+        tmp_path / "requirements.txt",
+        "a==1.0\n:_authToken=ghp_secret\nb==\\\n  2.0 !!\n",
+    )
+    result = pypi.read_requirements(requirements)
+    names = [item.name for item in result.not_pinned]
+    assert names == ["requirements.txt line 2", "requirements.txt line 3"]
+    assert "ghp_secret" not in repr(result)
+
+
+def test_python_flag_ignored_for_a_lockfile_is_noted(tmp_path):
+    _write(tmp_path / "requirements.txt", "a==1.0\n")
+    found = inputs.collect([tmp_path], [], _options("pypi", python=str(tmp_path / "venv")))
+    assert "--python" in found["pypi"].results[0].notes[0]
+
+
+def test_unpinned_requirements_in_a_subfolder_are_listed(tmp_path, monkeypatch):
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    _write(tmp_path / "docs" / "requirements.txt", "sphinx>=7\n")
+    found = inputs.collect([tmp_path], [], _options("pypi", recursive=True))
+    [result] = found["pypi"].results
+    assert [(item.name, item.detail) for item in result.not_pinned] == [("sphinx", ">=7")]
+
+
+def test_env_does_not_read_an_active_environment_for_a_folder_that_is_not_python(
+    tmp_path, monkeypatch
+):
+    active = tmp_path / "active"
+    _write(active / "pyvenv.cfg", "")
+    _write(_site_packages(active) / "c-3.0.dist-info" / "METADATA", _meta("c", "3.0"))
+    monkeypatch.setenv("VIRTUAL_ENV", str(active))
+    web = tmp_path / "web"
+    _write(web / "package.json", {"name": "web"})
+    found = inputs.collect([web], [], _options("npm", "pypi", env=True))
+    assert not found["pypi"].found
 
 
 def test_several_python_lockfiles_use_the_first_with_a_note(tmp_path):

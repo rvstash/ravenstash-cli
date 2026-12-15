@@ -48,9 +48,20 @@ class FormatReport:
         local = {(item.name, item.version): item for item in self.packages}
         merged: list[dict[str, Any]] = []
         for entry in self.result.get("packages") or []:
-            name = str(entry.get("normalized_name") or entry.get("name") or "")
-            key = (normalized_name(self.format, name), str(entry.get("version") or ""))
-            flags = local.get(key)
+            version = str(entry.get("version") or "")
+            # The name as sent first: the server's normalized name may differ in case.
+            flags = next(
+                (
+                    local[key]
+                    for key in (
+                        (normalized_name(self.format, str(name)), version)
+                        for name in (entry.get("name"), entry.get("normalized_name"))
+                        if name
+                    )
+                    if key in local
+                ),
+                None,
+            )
             merged.append(
                 {
                     **entry,
@@ -70,13 +81,19 @@ def _severity_rank(value: object) -> int:
     return _SEVERITY_RANK.get(str(value or "unknown").lower(), _SEVERITY_RANK["unknown"])
 
 
-def _is_allowed(finding: dict[str, Any], package: dict[str, Any]) -> bool:
+def _is_allowed(finding: dict[str, Any]) -> bool:
     """Whether an allow rule or release accepted this finding.
 
     A package decision of ``allowed`` only says policy lets the version install;
     its findings still count, as they do for ``npm audit``.
     """
     return finding.get("allowed") is True
+
+
+def _unchecked(package: dict[str, Any]) -> bool:
+    """Not checked yet or not by this plan; a version the target does not serve
+    is counted as not served instead."""
+    return package.get("check_status") in _UNCHECKED and package.get("source") != "not_served"
 
 
 def _findings(package: dict[str, Any]) -> list[dict[str, Any]]:
@@ -96,7 +113,7 @@ def exit_status(reports: Sequence[FormatReport], fail_on: str | None) -> int:
                     return EXIT_FINDINGS
                 continue
             for finding in _findings(package):
-                if _is_allowed(finding, package):
+                if _is_allowed(finding):
                     continue
                 if (
                     fail_on is None
@@ -140,7 +157,7 @@ def summarize(report: FormatReport) -> dict[str, Any]:
         if findings:
             with_findings += 1
         for finding in findings:
-            if _is_allowed(finding, package):
+            if _is_allowed(finding):
                 allowed += 1
             else:
                 severities[severity_label(finding.get("severity"))] += 1
@@ -151,7 +168,7 @@ def summarize(report: FormatReport) -> dict[str, Any]:
         "allowed_findings": allowed,
         "blocked": sum(1 for item in packages if item.get("decision") == "blocked"),
         "not_served": sum(1 for item in packages if item.get("source") == "not_served"),
-        "not_checked": sum(1 for item in packages if item.get("check_status") in _UNCHECKED),
+        "not_checked": sum(1 for item in packages if _unchecked(item)),
         "invalid_version": sum(
             1 for item in packages if item.get("check_status") == "invalid_version"
         ),
@@ -190,7 +207,7 @@ def render(
         output.info(
             "Not audited: "
             + ", ".join(f"{kind} {count}" for kind, count in sorted(not_audited.items()))
-            + " (only npm and pypi packages are audited)."
+            + " (outside the audited formats)."
         )
     _warnings(reports, now=now)
 
@@ -255,6 +272,22 @@ def _render_text(report: FormatReport) -> None:
         label = str(package.get("name") or "")
         if package.get("dev"):
             label += " (dev)"
+        decision = str(package.get("decision") or "none")
+        if not findings and decision in ("flagged", "blocked"):
+            # Repository policy, or findings this plan or this audit does not
+            # list (such as those of declared dependencies), decided it.
+            rows.append(
+                [
+                    label,
+                    str(package.get("version") or ""),
+                    str(package.get("source") or ""),
+                    "-",
+                    f"{decision} by the repository's security policy; see the package page",
+                    "-",
+                    decision,
+                ]
+            )
+            continue
         for index, finding in enumerate(findings):
             first = index == 0
             rows.append(
@@ -265,9 +298,7 @@ def _render_text(report: FormatReport) -> None:
                     severity_label(finding.get("severity")),
                     _finding_advisory(finding),
                     ", ".join(str(item) for item in finding.get("fixed_versions") or []) or "-",
-                    "allowed"
-                    if _is_allowed(finding, package)
-                    else str(package.get("decision") or "none"),
+                    "allowed" if _is_allowed(finding) else str(package.get("decision") or "none"),
                 ]
             )
     if rows:
@@ -340,7 +371,7 @@ def _render_counts(
             f"{item.get('name')}@{item.get('version')} "
             f"({str(item.get('check_reason') or item.get('check_status')).replace('_', ' ')})"
             for item in packages
-            if item.get("check_status") in _UNCHECKED
+            if _unchecked(item)
         )
         output.info(f"{plural(summary['not_checked'], 'package')} not checked: {_names(names)}.")
     if summary["invalid_version"]:

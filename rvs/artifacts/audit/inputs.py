@@ -52,10 +52,15 @@ class Options:
     explicit_formats: bool = False
 
 
+# Suffixes of the files read as pip requirements files, besides requirements.txt.
+_REQUIREMENTS_SUFFIXES = (".txt", ".in")
+
+
 def lockfile_reader(path: Path) -> tuple[AuditFormat, Callable[[], ReadResult]]:
     """Return the format and reader for a file named with ``--lockfile``.
 
-    Files with other names are read as pip requirements files.
+    Other ``.txt`` and ``.in`` files are read as pip requirements files; any other
+    name raises ReaderError, since its format cannot be told.
     """
     name = path.name
     if name in npm.NPM_LOCKFILES:
@@ -72,7 +77,13 @@ def lockfile_reader(path: Path) -> tuple[AuditFormat, Callable[[], ReadResult]]:
         return "pypi", lambda: pypi.read_poetry_lock(path)
     if pypi.is_pylock_name(name):
         return "pypi", lambda: pypi.read_pylock(path)
-    return "pypi", lambda: pypi.read_requirements(path)
+    if path.suffix.lower() in _REQUIREMENTS_SUFFIXES:
+        return "pypi", lambda: pypi.read_requirements(path)
+    raise ReaderError(
+        f"Cannot tell what {path} is. Pass an npm or Python lockfile (package-lock.json, "
+        "pnpm-lock.yaml, yarn.lock, uv.lock, poetry.lock, pylock.toml) or a pip "
+        "requirements file ending in .txt or .in."
+    )
 
 
 def collect(
@@ -82,6 +93,7 @@ def collect(
 
     Formats named by ``--lockfile`` use only those files; the other formats are
     discovered in *paths*. A path that is a file is treated like ``--lockfile``.
+    A file whose format cannot be told raises ReaderError.
     """
     found: dict[AuditFormat, FormatInputs] = {kind: FormatInputs() for kind in options.formats}
     explicit = [*lockfiles, *(path for path in paths if path.is_file())]
@@ -226,6 +238,7 @@ def _read_pypi(
                     f"{', '.join(locks[1:])} in {directory} ignored; pass --lockfile to "
                     "audit another lockfile."
                 )
+            _note_python_ignored(inputs, options, top=top)
             return
         requirements = directory / pypi.REQUIREMENTS_FILE
         if requirements.is_file():
@@ -236,8 +249,13 @@ def _read_pypi(
                 return
             if result.packages:
                 inputs.results.append(result)
+                _note_python_ignored(inputs, options, top=top)
                 return
             unpinned_requirements = requirements
+            if not top:
+                # A subfolder's environment is never read: list what it leaves out.
+                inputs.results.append(result)
+                return
     if not top:
         return
     python_project = (
@@ -252,7 +270,7 @@ def _read_pypi(
                 directory,
                 # An active environment is the project's only when the folder
                 # is a Python project or the user asked for Python explicitly.
-                use_virtual_env=python_project or options.env or options.explicit_formats,
+                use_virtual_env=python_project or options.explicit_formats,
             )
         )
     except ReaderError as exc:
@@ -282,12 +300,16 @@ def _read_pypi(
         )
 
 
+def _note_python_ignored(inputs: FormatInputs, options: Options, *, top: bool) -> None:
+    if top and options.python and inputs.results:
+        inputs.results[-1].notes.append(
+            f"--python {options.python} was not read: the lockfile was audited. "
+            "Add --env to audit the installed packages instead."
+        )
+
+
 def _read_pypi_lock(path: Path) -> ReadResult:
-    if path.name == "uv.lock":
-        return pypi.read_uv_lock(path)
-    if path.name == "poetry.lock":
-        return pypi.read_poetry_lock(path)
-    return pypi.read_pylock(path)
+    return lockfile_reader(path)[1]()
 
 
 # ── nothing found ──

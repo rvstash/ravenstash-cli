@@ -26,6 +26,16 @@ class Package:
     direct: bool = False
     dev: bool = False
     optional: bool = False
+    # Needed by dev and by optional dependencies: left out only when both are omitted.
+    dev_optional: bool = False
+
+    def omitted(self, kinds: frozenset[str]) -> bool:
+        """Whether ``--omit`` with these kinds leaves this package out."""
+        return (
+            ("dev" in kinds and self.dev)
+            or ("optional" in kinds and self.optional)
+            or (self.dev_optional and {"dev", "optional"} <= kinds)
+        )
 
 
 @dataclass(frozen=True)
@@ -40,7 +50,6 @@ class Skipped:
 class ReadResult:
     """What one reader found in one input."""
 
-    format: AuditFormat
     # The input as the user sees it: a path, or a description of an environment.
     source: str
     packages: list[Package] = field(default_factory=list)

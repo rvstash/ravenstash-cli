@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+import httpx2 as httpx
 import pytest
 from rvs import config as cfg_mod
 from rvs import output
@@ -72,6 +73,9 @@ Finder = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
 def _package_result(fmt: str, entry: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+    if overrides.get("source") == "not_served":
+        # As Artifacts answers: a version the target does not serve is not checked.
+        overrides = {"check_status": "not_checked", **overrides}
     return {
         "name": entry["name"],
         "version": entry["version"],
@@ -334,6 +338,67 @@ def test_target_option_without_the_format_and_mirror_targets(project, monkeypatc
     assert client.posts[0]["lanes"][0]["account"] == "ac_23456789"
 
 
+def test_a_mirror_target_applies_to_its_own_format_only(project, monkeypatch):
+    mirror = {
+        "ref": "rc_npmnpmnp",
+        "source_type": "official",
+        "official_source_ref": "npmjs",
+        "format": "npm",
+        "account": _ACCOUNT,
+    }
+
+    class ByFormat(_FakeClient):
+        def get(self, path: str, params: dict[str, Any] | None = None) -> _Response:
+            self.get_calls.append((path, params))
+            remotes = [mirror] if (params or {}).get("format") == "npm" else []
+            return _Response({"items": remotes, "next_cursor": None})
+
+    client = _use(monkeypatch, ByFormat())
+    result = _invoke("art", "audit", "--target", "mirror:npmjs", "--fail-on", "none")
+    assert result.exit_code == 0, result.output
+    lanes = {lane["format"]: lane for lane in client.posts[0]["lanes"]}
+    assert lanes["npm"]["remote_repository"] == "rc_npmnpmnp"
+    # PyPI keeps its own selection.
+    assert lanes["pypi"]["remote_repository"] == "rc_23456789"
+
+    client = _use(monkeypatch, ByFormat())
+    result = _invoke("art", "audit", "--target", "mirror:nothere")
+    assert result.exit_code == 2
+    assert "is not a mirror of this account for npm or pypi" in _flat(result.output)
+    assert client.posts == []
+
+
+@pytest.mark.parametrize("target", ["repo:only-one-part", "mirror:"])
+def test_a_malformed_target_exits_2(project, monkeypatch, target):
+    _use(monkeypatch, _FakeClient())
+    result = _invoke("art", "audit", "--target", target)
+    assert result.exit_code == 2, result.output
+
+
+def test_dev_optional_packages_need_both_omits(project, monkeypatch):
+    (project / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"dependencies": {"lodash": "^4"}},
+                    "node_modules/lodash": {"version": "4.17.20"},
+                    "node_modules/both": {"version": "1.0.0", "devOptional": True},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    sent = []
+    for omit in (["dev"], ["optional"], ["dev,optional"]):
+        client = _use(monkeypatch, _FakeClient())
+        args = [arg for item in omit for arg in ("--omit", item)]
+        result = _invoke("art", "audit", "--format", "npm", *args)
+        assert result.exit_code == 0, result.output
+        sent.append([item["name"] for item in client.posts[0]["lanes"][0]["packages"]])
+    assert sent == [["both", "lodash"], ["both", "lodash"], ["lodash"]]
+
+
 def test_omit_dev_leaves_out_development_dependencies(project, monkeypatch):
     client = _use(monkeypatch, _FakeClient())
     result = _invoke("art", "audit", "--format", "npm", "--omit", "dev")
@@ -544,6 +609,49 @@ def test_sbom_counts_other_types_without_failing(project, monkeypatch, tmp_path)
     assert "Not audited: maven 2" in _flat(result.stdout)
 
 
+def test_sbom_components_of_a_format_left_out_are_counted(project, monkeypatch, tmp_path):
+    bom = tmp_path / "bom.json"
+    bom.write_text(
+        json.dumps(
+            {
+                "bomFormat": "CycloneDX",
+                "components": [
+                    {"purl": "pkg:npm/lodash@4.17.21"},
+                    {"purl": "pkg:pypi/django@5.1.2"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    client = _use(monkeypatch, _FakeClient())
+    result = _invoke("art", "audit", "--sbom", str(bom), "--format", "pypi")
+    assert result.exit_code == 0, result.output
+    assert [lane["format"] for lane in client.posts[0]["lanes"]] == ["pypi"]
+    assert "Not audited: npm 1" in _flat(result.stdout)
+
+
+def test_an_sbom_without_npm_or_pypi_components_exits_2(project, monkeypatch, tmp_path):
+    bom = tmp_path / "bom.json"
+    bom.write_text(
+        json.dumps({"bomFormat": "CycloneDX", "components": [{"purl": "pkg:maven/o/l@1"}]}),
+        encoding="utf-8",
+    )
+    client = _use(monkeypatch, _FakeClient())
+    result = _invoke("art", "audit", "--sbom", str(bom))
+    assert result.exit_code == 2
+    assert "has no npm or pypi components (it has: maven 1)" in _flat(result.output)
+    assert client.posts == []
+
+
+def test_an_unknown_file_exits_2_without_echoing_it(project, monkeypatch):
+    (project / ".npmrc").write_text("//r.example/:_authToken=secret-value\n", encoding="utf-8")
+    _use(monkeypatch, _FakeClient())
+    result = _invoke("art", "audit", "--lockfile", ".npmrc")
+    assert result.exit_code == 2
+    assert "Cannot tell what" in _flat(result.output)
+    assert "secret-value" not in result.output
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -632,6 +740,136 @@ def test_unreadable_responses_are_errors():
 
     outcomes = service.run_audits(Short(), [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
     assert "unreadable audit response" in outcomes["npm"].errors[0]
+
+
+def test_busy_lanes_are_sent_again(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr(service.time, "sleep", sleeps.append)
+    busy = {"status": "error", "format": "npm", "error": {"code": "RateLimited", "message": "busy"}}
+
+    class Busy(_FakeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.answers = [
+                {
+                    "results": [
+                        {"status": "ok", "result": {"format": "pypi", "packages": [{}]}},
+                        busy,
+                    ]
+                },
+                {"results": [busy]},
+                {"results": [{"status": "ok", "result": {"format": "npm", "packages": [{}]}}]},
+            ]
+
+        def post(self, path, json=None, **kwargs):
+            self.posts.append(json)
+            return _Response(self.answers.pop(0))
+
+    client = Busy()
+    outcomes = service.run_audits(
+        client,
+        [("pypi", _target(), [Package("b", "1.0")]), ("npm", _target(), [Package("a", "1.0.0")])],  # type: ignore[list-item]
+    )
+    assert sleeps == [1.0, 3.0]
+    assert [len(body["lanes"]) for body in client.posts] == [2, 1, 1]
+    assert outcomes["npm"].errors == [] and outcomes["pypi"].errors == []
+    assert outcomes["npm"].result is not None
+
+
+def test_a_lane_still_busy_after_the_retries_is_an_error(monkeypatch):
+    monkeypatch.setattr(service.time, "sleep", lambda _seconds: None)
+    busy = {"status": "error", "format": "npm", "error": {"code": "RateLimited", "message": "busy"}}
+
+    class Busy(_FakeClient):
+        def post(self, path, json=None, **kwargs):
+            self.posts.append(json)
+            return _Response({"results": [busy]})
+
+    client = Busy()
+    outcomes = service.run_audits(client, [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
+    assert len(client.posts) == 3
+    assert outcomes["npm"].errors == ["busy (RateLimited)"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ApiError(503, "unavailable", retry_after=2.0),
+        ApiError(429, "slow down"),
+        httpx.ConnectError("refused"),
+    ],
+)
+def test_temporary_request_failures_are_sent_again(monkeypatch, error):
+    sleeps: list[float] = []
+    monkeypatch.setattr(service.time, "sleep", sleeps.append)
+
+    class Flaky(_FakeClient):
+        def post(self, path, json=None, **kwargs):
+            if not self.posts:
+                self.posts.append(json)
+                raise error
+            return super().post(path, json, **kwargs)
+
+    client = Flaky()
+    outcomes = service.run_audits(client, [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
+    assert outcomes["npm"].errors == [] and outcomes["npm"].result is not None
+    assert len(client.posts) == 2
+    assert sleeps == [2.0 if isinstance(error, ApiError) and error.retry_after else 1.0]
+
+
+def test_a_refused_request_is_not_sent_again(monkeypatch):
+    monkeypatch.setattr(service.time, "sleep", lambda _seconds: pytest.fail("waited"))
+    client = _FakeClient(post_error=ApiError(403, "no access"))
+    outcomes = service.run_audits(client, [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
+    assert len(client.posts) == 1 and outcomes["npm"].errors
+
+
+def test_merge_keeps_the_lowest_advisory_revision():
+    outcome = service.LaneOutcome()
+    service._merge(outcome, {"advisory_revision": 9, "packages": []})
+    service._merge(outcome, {"advisory_revision": 8, "packages": []})
+    service._merge(outcome, {"advisory_revision": 10, "packages": []})
+    assert outcome.result is not None and outcome.result["advisory_revision"] == 8
+
+
+def test_flags_follow_the_name_as_sent_when_the_server_lowercases_it():
+    from rvs.artifacts.audit.report import FormatReport
+
+    report = FormatReport(
+        format="npm",
+        packages=[Package("JSONStream", "1.3.5", dev=True)],
+        result={
+            "packages": [
+                {"name": "JSONStream", "normalized_name": "jsonstream", "version": "1.3.5"}
+            ]
+        },
+    )
+    assert report.package_results()[0]["dev"] is True
+
+
+def test_not_served_packages_are_not_also_counted_as_not_checked():
+    from rvs.artifacts.audit.report import FormatReport, summarize
+
+    entry = {"name": "a", "version": "1.0.0", "direct": True}
+    report = FormatReport(
+        format="npm",
+        packages=[Package("a", "1.0.0")],
+        result={"packages": [_package_result("npm", entry, source="not_served")]},
+    )
+    summary = summarize(report)
+    assert summary["not_served"] == 1 and summary["not_checked"] == 0
+
+
+def test_a_decision_without_listed_findings_names_the_policy(project, monkeypatch):
+    def blocked(fmt, entry):
+        if entry["name"] == "lodash":
+            return _package_result(fmt, entry, decision="blocked")
+        return _package_result(fmt, entry, decision="none")
+
+    _use(monkeypatch, _FakeClient(blocked))
+    result = _invoke("art", "audit", "--format", "npm", "--fail-on", "blocked")
+    assert result.exit_code == 1, result.output
+    assert "blocked by the repository's security policy" in _flat(result.stdout)
 
 
 def test_content_findings_name_the_package_files() -> None:
