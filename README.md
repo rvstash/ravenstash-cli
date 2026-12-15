@@ -169,6 +169,19 @@ Add `--format pypi`, `npm`, or `maven` only when the repository has more than on
 
 Renaming or deleting a repository, changing its package sources, changing a private mirror's package-age policy, deleting a private mirror, and deleting a whole package are done in the Ravenstash web app.
 
+## Audit dependencies
+
+`rvs art audit` checks the exact npm and PyPI versions a project uses against the repository or mirror selected for each format, and `rvs npm audit` runs npm's own audit through the npm wrapper's target:
+
+```bash
+rvs art select platform/packages
+rvs art audit
+rvs art audit --fail-on high
+rvs npm audit
+```
+
+`rvs art audit` reads lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `poetry.lock`, `pylock.toml`, pinned `requirements.txt`), an installed environment, or a CycloneDX SBOM (`--sbom`), and sends only package names and versions. It exits 1 for findings and 2 when a format could not be audited. See the [command reference](docs/command-reference.md#dependency-audit).
+
 ## Repositories and formats
 
 Options that take several formats accept comma-separated values, repeated flags, or both:
