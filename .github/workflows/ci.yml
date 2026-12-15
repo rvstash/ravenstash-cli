@@ -27,6 +27,7 @@ jobs:
       package: ${{ steps.select.outputs.package }}
       policy: ${{ steps.select.outputs.policy }}
       nix: ${{ steps.select.outputs.nix }}
+      installer: ${{ steps.select.outputs.installer }}
     steps:
       - name: Check out exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -49,6 +50,7 @@ jobs:
           package=false
           policy=false
           nix=false
+          installer=false
 
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
             changed_files="__all__"
@@ -67,6 +69,7 @@ jobs:
                 package=true
                 policy=true
                 nix=true
+                installer=true
                 ;;
               rvs/*|tests/*)
                 platform=true
@@ -81,11 +84,18 @@ jobs:
                 package=true
                 policy=true
                 ;;
-              packaging/repository/*|packaging/install.sh|packaging/install.ps1|packaging/installer-worker/*)
+              packaging/install.sh)
+                # The installer's macOS signature tests run with each platform's OpenSSL.
+                platform=true
+                policy=true
+                installer=true
+                ;;
+              packaging/repository/*|packaging/install.ps1|packaging/installer-worker/*)
                 policy=true
                 ;;
               .github/*)
                 policy=true
+                installer=true
                 ;;
               flake.nix|flake.lock)
                 nix=true
@@ -102,6 +112,7 @@ jobs:
             echo "package=$package"
             echo "policy=$policy"
             echo "nix=$nix"
+            echo "installer=$installer"
           } | tee -a "$GITHUB_OUTPUT"
 
   quality:
@@ -201,6 +212,51 @@ jobs:
               test -e "/usr/lib/${RAVENSTASH_CLI_PACKAGE}/_internal/libpython3.14.so.1.0"
             '
 
+  installer-macos:
+    name: Installer · ${{ matrix.name }} without GnuPG
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            runner: macos-15
+          - name: macOS Intel
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Load release identity
+        run: grep -E '^[A-Z_]+=' packaging/identity.env >> "$GITHUB_ENV"
+      - name: Make every GnuPG on the runner fail
+        # A clean Mac has no GnuPG; the runner image does. The installer puts the
+        # system directories first in its PATH, so a failing gpg in
+        # /usr/local/sbin shadows every runner copy, and a call leaves a marker.
+        run: |
+          marker="$RUNNER_TEMP/gpg-was-called"
+          printf '#!/bin/sh\ntouch %s\nexit 1\n' "$marker" > "$RUNNER_TEMP/gpg"
+          sudo install -d -m 0755 /usr/local/sbin
+          for name in gpg gpg2 gpgv; do
+            sudo install -m 0755 "$RUNNER_TEMP/gpg" "/usr/local/sbin/$name"
+          done
+          echo "GPG_MARKER=$marker" >> "$GITHUB_ENV"
+      - name: Install the latest release with the system bash and OpenSSL
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(gh release view --repo "$RAVENSTASH_CLI_REPOSITORY" --json tagName --jq .tagName)"
+          home="$RUNNER_TEMP/clean-home"
+          mkdir -p "$home"
+          env -i HOME="$home" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            RVS_INSTALL_METHOD=portable RVS_INSTALL_VERSION="${latest#v}" RVS_INSTALL_NO_BANNER=1 \
+            /bin/bash packaging/install.sh
+          test ! -e "$GPG_MARKER"
+          "$home/.local/bin/rvs" --version
+
   release-policy:
     name: Workflow and release policy
     needs: changes
@@ -289,7 +345,7 @@ jobs:
   gate:
     name: CI gate
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    needs: [changes, quality, platform-tests, package-smoke, release-policy, nix, secret-scan]
+    needs: [changes, quality, platform-tests, package-smoke, installer-macos, release-policy, nix, secret-scan]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every selected check
@@ -298,6 +354,7 @@ jobs:
           QUALITY_RESULT: ${{ needs.quality.result }}
           PLATFORM_RESULT: ${{ needs.platform-tests.result }}
           PACKAGE_RESULT: ${{ needs.package-smoke.result }}
+          INSTALLER_RESULT: ${{ needs.installer-macos.result }}
           POLICY_RESULT: ${{ needs.release-policy.result }}
           NIX_RESULT: ${{ needs.nix.result }}
           SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
@@ -308,6 +365,7 @@ jobs:
           for result in \
             "$PLATFORM_RESULT" \
             "$PACKAGE_RESULT" \
+            "$INSTALLER_RESULT" \
             "$POLICY_RESULT" \
             "$NIX_RESULT"; do
             [[ "$result" == success || "$result" == skipped ]]

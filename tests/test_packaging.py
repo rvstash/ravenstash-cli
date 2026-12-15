@@ -391,6 +391,7 @@ def test_protected_branch_has_stable_aggregate_ci_gates() -> None:
         "quality",
         "platform-tests",
         "package-smoke",
+        "installer-macos",
         "release-policy",
         "nix",
         "secret-scan",
@@ -398,6 +399,7 @@ def test_protected_branch_has_stable_aggregate_ci_gates() -> None:
     assert jobs["quality"]["needs"] == "changes"
     assert jobs["platform-tests"]["needs"] == "changes"
     assert jobs["package-smoke"]["needs"] == "changes"
+    assert jobs["installer-macos"]["needs"] == "changes"
     assert jobs["release-policy"]["needs"] == "changes"
     assert jobs["nix"]["needs"] == "changes"
 

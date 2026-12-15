@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Fixed
+
+- `install.sh` installs `rvs` on a Mac without GnuPG or Homebrew. It used to stop with "GnuPG is required to authenticate rvs releases" on a clean macOS installation. On macOS it now checks the same OpenPGP signature of the release checksum inventory with the system OpenSSL and a copy of the release key embedded in the installer, and it accepts only the signature format that releases use. Linux is unchanged. ([#96](https://github.com/rvstash/ravenstash-cli/issues/96))
+
 ## [0.22.0] - 2026-12-13
 
 ### Added

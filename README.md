@@ -243,7 +243,8 @@ What each installation path checks before it installs anything:
 | Path | Verification |
 | --- | --- |
 | `install.sh` on Debian and Ubuntu | Pins the release key by fingerprint and installs from the signed APT repository. |
-| `install.sh` elsewhere on Linux, and on macOS | Verifies the OpenPGP signature of the checksum inventory, then the archive's SHA-256 digest. |
+| `install.sh` elsewhere on Linux | Verifies the OpenPGP signature of the checksum inventory with GnuPG, then the archive's SHA-256 digest. |
+| `install.sh` on macOS | Verifies the same OpenPGP signature with the system OpenSSL against a copy of the release key embedded in the installer, so GnuPG is not needed, then the archive's SHA-256 digest. |
 | `install.ps1` on Windows | Verifies the archive's SHA-256 digest against the release's checksum inventory, downloaded over HTTPS. It does not verify a signature. |
 | `rvs update` | Verifies the signed release-channel manifest. A portable update also verifies the OpenPGP signature of the checksum inventory and the archive's digest; an APT update installs from the signed APT repository. |
 

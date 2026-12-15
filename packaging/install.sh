@@ -15,6 +15,24 @@ readonly compatibility_channel="v0"
 readonly keyring_name="ravenstash-cli.gpg"
 readonly signing_key_url="${repository_url}/${keyring_name}"
 readonly signing_key_fingerprint="3B7C20FC370D1A7C813DF3A2E9679F951AD8BAA0"
+# macOS ships no GnuPG, so there the installer checks the same release
+# signatures with the system OpenSSL and this RSA form of the pinned key, which
+# the test suite keeps equal to the key with the fingerprint above.
+readonly signing_key_rsa_bytes="512"
+readonly signing_key_pem="-----BEGIN PUBLIC KEY-----
+MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA2j+qF7rmW0/c7NP0GzAh
+4ri7UcoVs/10+C+lpc1JNwTM8TLWu4XWbQGIcN8XrEd7uy+QAdjOJ76v+VR5YOdc
+WausQ+99rpp19872PdDjIqSduJAOK6PMSoCqrkWOzdZz7wSri+l04xwFI02ajDcC
+oSu+mVNoXpf7rkXfsnABuEbFjxH5Xv2QsD/w/cgH1Yc9FE2MeyaoLqzwzRqBKtrx
+KVOQ5nqZo5iw8hcbGJBz27p1j2dfoNQzKxGyM/5ECEsmrrIid6kmJYAQ4WJ44a0f
+SQhdaQ04fq18XTndIRzMdrNrIOOhH/s/IvXTFxETLOiQ8svMm37v2bcssJFNpq9V
+HKYemqXsci3zhdxF4xWw6YUR5cCEuI8EJH0hEhXItD2n3U0YKJyS4Oxj8iSD0ARO
+EwY67BpvXgVIvSnRsE3S9y67bkejMWOsdeJWeXVdEHYpDv+A3MPAZ7w01VqhzJcy
+C/w1h72TNteChLL1qFHr6kmQH58ad2waukCFtqzFKdHVgMUc/6bG+bNbh9VQ9nH0
+sQF1TsLAKTGJkKnxQpOaTpr3Ub7QYULfbpjxorhWOUNTlbGncAvEYuKDcBX1N7qd
+SdWDmESzzRPs1pu1q9j16QH8uD7HIqt9PP7rOQk0KfhaAFQAtBQcxbDnFUx86Uh7
++sASxY4sstk/FJLtyAfYKWUCAwEAAQ==
+-----END PUBLIC KEY-----"
 readonly keyring_path="/etc/apt/keyrings/${keyring_name}"
 readonly source_path="/etc/apt/sources.list.d/ravenstash-cli.list"
 readonly receipt_name="ravenstash-cli-install.json"
@@ -116,6 +134,103 @@ verify_signing_key() {
   if [[ "$actual_fingerprint" != "$signing_key_fingerprint" ]]; then
     fail "the downloaded signing key has an unexpected fingerprint"
   fi
+}
+
+# Verifies a detached OpenPGP signature with OpenSSL alone, for systems without
+# GnuPG. It accepts only what the release workflow writes: one v4 signature
+# packet over a binary document, made by an RSA key with SHA-512. That signature
+# signs the document followed by the packet's hashed fields and the v4 trailer
+# (RFC 9580, section 5.2.4), and its value is the PKCS #1 v1.5 signature that
+# `openssl dgst -verify` checks once it is left-padded to the key's size. As
+# with gpgv, the pinned key is the trust decision and key expiry is not checked.
+verify_signature_with_openssl() {
+  local openssl="$1"
+  local public_key="$2"
+  local key_bytes="$3"
+  local document="$4"
+  local armored="$5"
+  local work="$6"
+  local -a octets
+  local count ctb tag header length offset hashed_length unhashed_offset
+  local mpi_offset bits signature_length trailer shift
+
+  mkdir -p "$work" || return 1
+  # Keep the base64 body: drop the armor headers, the checksum, and the end line.
+  tr -d '\r' <"$armored" | awk '
+    state == 0 && $0 == "-----BEGIN PGP SIGNATURE-----" { state = 1; next }
+    state == 1 && $0 ~ /^[ \t]*$/ { state = 2; next }
+    state == 1 { next }
+    state == 2 && $0 == "-----END PGP SIGNATURE-----" { state = 3; exit }
+    state == 2 && /^=/ { next }
+    state == 2 { print }
+    END { if (state != 3) exit 1 }
+  ' >"${work}/signature.b64" || return 1
+  "$openssl" base64 -d -in "${work}/signature.b64" -out "${work}/signature.pgp" 2>/dev/null \
+    || return 1
+  read -r -a octets <<<"$(od -A n -v -t u1 "${work}/signature.pgp" | tr -s ' \n' '  ')" \
+    || true
+  count="${#octets[@]}"
+  (( count >= 12 )) || return 1
+
+  ctb="${octets[0]}"
+  (( ctb & 0x80 )) || return 1
+  if (( ctb & 0x40 )); then
+    tag=$(( ctb & 0x3f ))
+    length="${octets[1]}"
+    if (( length < 192 )); then
+      header=2
+    elif (( length < 224 )); then
+      header=3
+      length=$(( (length - 192) * 256 + octets[2] + 192 ))
+    elif (( length == 255 )); then
+      header=6
+      length=$(( octets[2] << 24 | octets[3] << 16 | octets[4] << 8 | octets[5] ))
+    else
+      return 1
+    fi
+  else
+    tag=$(( ctb >> 2 & 0x0f ))
+    case $(( ctb & 3 )) in
+      0) header=2; length="${octets[1]}" ;;
+      1) header=3; length=$(( octets[1] << 8 | octets[2] )) ;;
+      2) header=5; length=$(( octets[1] << 24 | octets[2] << 16 | octets[3] << 8 | octets[4] )) ;;
+      *) return 1 ;;
+    esac
+  fi
+  # Exactly one packet: a signature, version 4, binary document, RSA, SHA-512.
+  (( tag == 2 && length >= 10 && header + length == count )) || return 1
+  offset="$header"
+  (( octets[offset] == 4 && octets[offset + 1] == 0 )) || return 1
+  (( octets[offset + 2] == 1 && octets[offset + 3] == 10 )) || return 1
+  hashed_length=$(( 6 + (octets[offset + 4] << 8 | octets[offset + 5]) ))
+  unhashed_offset=$(( offset + hashed_length ))
+  (( unhashed_offset + 2 <= count )) || return 1
+  # Skip the unhashed fields and the two-octet digest prefix.
+  mpi_offset=$(( unhashed_offset + 2 + (octets[unhashed_offset] << 8 | octets[unhashed_offset + 1]) + 2 ))
+  (( mpi_offset + 2 <= count )) || return 1
+  bits=$(( octets[mpi_offset] << 8 | octets[mpi_offset + 1] ))
+  signature_length=$(( (bits + 7) / 8 ))
+  (( signature_length > 0 && signature_length <= key_bytes )) || return 1
+  (( mpi_offset + 2 + signature_length == count )) || return 1
+
+  dd if="${work}/signature.pgp" of="${work}/signed-fields" bs=1 \
+    skip="$offset" count="$hashed_length" 2>/dev/null || return 1
+  trailer='\0004\0377'
+  for shift in 24 16 8 0; do
+    trailer="${trailer}\\0$(printf '%03o' $(( hashed_length >> shift & 255 )))"
+  done
+  printf '%b' "$trailer" >"${work}/trailer" || return 1
+  : >"${work}/signature.raw"
+  if (( signature_length < key_bytes )); then
+    dd if=/dev/zero of="${work}/signature.raw" bs=1 \
+      count=$(( key_bytes - signature_length )) 2>/dev/null || return 1
+  fi
+  dd if="${work}/signature.pgp" bs=1 skip=$(( mpi_offset + 2 )) \
+    count="$signature_length" 2>/dev/null >>"${work}/signature.raw" || return 1
+
+  cat "$document" "${work}/signed-fields" "${work}/trailer" \
+    | "$openssl" dgst -sha512 -verify "$public_key" -signature "${work}/signature.raw" \
+      >/dev/null 2>&1
 }
 
 # curl's --retry covers timeouts and transient HTTP statuses but not a reset or
@@ -229,9 +344,7 @@ require_portable_tools() {
     return
   fi
   say "installing portable archive verification tools"
-  if [[ "$(uname -s)" == "Darwin" ]]; then
-    fail "GnuPG is required to authenticate rvs releases; install it with: brew install gnupg"
-  elif command -v apk >/dev/null 2>&1; then
+  if command -v apk >/dev/null 2>&1; then
     as_root apk add --no-cache ca-certificates coreutils gnupg tar
   elif command -v dnf >/dev/null 2>&1; then
     local rpm_packages=(ca-certificates gzip tar)
@@ -323,8 +436,15 @@ install_portable_archive() {
     Darwin) system_name="macos" ;;
     *) fail "this installer supports Linux and macOS; use install.ps1 on Windows" ;;
   esac
-  require_portable_tools
-  for command in awk curl gpg install mktemp tar; do
+  local required_commands
+  if [[ "$system_name" == "macos" ]]; then
+    # Only tools that every macOS installation includes.
+    required_commands=(awk curl dd install mktemp od shasum tar /usr/bin/openssl)
+  else
+    require_portable_tools
+    required_commands=(awk curl gpg install mktemp tar)
+  fi
+  for command in "${required_commands[@]}"; do
     command -v "$command" >/dev/null 2>&1 || fail "required command not found: ${command}"
   done
 
@@ -339,16 +459,26 @@ install_portable_archive() {
   download_release_asset "$release_url" "$archive_name" "${temporary_directory}/${archive_name}"
   download_release_asset "$release_url" "$checksums_name" "${temporary_directory}/${checksums_name}"
   download_release_asset "$release_url" "$signature_name" "${temporary_directory}/${signature_name}"
-  download "$signing_key_url" -o "$temporary_key"
-  verify_signing_key "$temporary_key"
-  local temporary_gnupg="${temporary_directory}/gnupg"
-  install -d -m 0700 "$temporary_gnupg"
-  gpg --homedir "$temporary_gnupg" --batch --import "$temporary_key" >/dev/null 2>&1 \
-    || fail "the Ravenstash signing key could not be imported"
-  gpg --homedir "$temporary_gnupg" --batch --verify \
-    "${temporary_directory}/${signature_name}" \
-    "${temporary_directory}/${checksums_name}" >/dev/null 2>&1 \
-    || fail "the portable release checksum signature is invalid"
+  if [[ "$system_name" == "macos" ]]; then
+    printf '%s\n' "$signing_key_pem" >"${temporary_directory}/signing-key.pem"
+    verify_signature_with_openssl /usr/bin/openssl \
+      "${temporary_directory}/signing-key.pem" "$signing_key_rsa_bytes" \
+      "${temporary_directory}/${checksums_name}" \
+      "${temporary_directory}/${signature_name}" \
+      "${temporary_directory}/openssl-verification" \
+      || fail "the portable release checksum signature is invalid"
+  else
+    download "$signing_key_url" -o "$temporary_key"
+    verify_signing_key "$temporary_key"
+    local temporary_gnupg="${temporary_directory}/gnupg"
+    install -d -m 0700 "$temporary_gnupg"
+    gpg --homedir "$temporary_gnupg" --batch --import "$temporary_key" >/dev/null 2>&1 \
+      || fail "the Ravenstash signing key could not be imported"
+    gpg --homedir "$temporary_gnupg" --batch --verify \
+      "${temporary_directory}/${signature_name}" \
+      "${temporary_directory}/${checksums_name}" >/dev/null 2>&1 \
+      || fail "the portable release checksum signature is invalid"
+  fi
 
   local expected_checksum
   expected_checksum="$(
