@@ -364,7 +364,9 @@ def test_most_packages_not_served_warns_about_the_target(project, monkeypatch):
         ([_finding("low")], "flagged", "low", 1),
         ([_finding("critical")], "flagged", "critical", 1),
         ([_finding("critical", allowed=True)], "flagged", None, 0),
-        ([_finding("critical")], "allowed", None, 0),
+        ([_finding("medium")], "allowed", None, 1),
+        ([_finding("low")], "allowed", "moderate", 0),
+        ([_finding("low", allowed=True)], "allowed", None, 0),
         ([_finding("critical")], "flagged", "blocked", 0),
         ([_finding("low")], "blocked", "blocked", 1),
         ([_finding("critical")], "blocked", "none", 0),
@@ -383,6 +385,25 @@ def test_exit_codes_follow_fail_on(project, monkeypatch, findings, decision, fai
         args += ["--fail-on", fail_on]
     result = _invoke(*args)
     assert result.exit_code == expected, result.output
+
+
+def test_an_allowed_decision_does_not_mark_its_findings_allowed(project, monkeypatch):
+    def finder(fmt, entry):
+        if entry["name"] == "lodash":
+            return _package_result(
+                fmt,
+                entry,
+                decision="allowed",
+                findings=[_finding("medium"), _finding("low", id="GHSA-2", allowed=True)],
+            )
+        return _package_result(fmt, entry)
+
+    _use(monkeypatch, _FakeClient(finder))
+    result = _invoke("--json", "art", "audit", "--format", "npm")
+    assert result.exit_code == 1
+    summary = json.loads(result.stdout)["values"]["results"][0]["summary"]
+    assert summary["findings_by_severity"] == {"moderate": 1}
+    assert summary["allowed_findings"] == 1
 
 
 def test_allowed_findings_are_marked(project, monkeypatch):

@@ -71,7 +71,12 @@ def _severity_rank(value: object) -> int:
 
 
 def _is_allowed(finding: dict[str, Any], package: dict[str, Any]) -> bool:
-    return finding.get("allowed") is True or package.get("decision") == "allowed"
+    """Whether an allow rule or release accepted this finding.
+
+    A package decision of ``allowed`` only says policy lets the version install;
+    its findings still count, as they do for ``npm audit``.
+    """
+    return finding.get("allowed") is True
 
 
 def _findings(package: dict[str, Any]) -> list[dict[str, Any]]:
