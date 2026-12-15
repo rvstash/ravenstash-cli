@@ -230,6 +230,8 @@ def _finding_advisory(finding: dict[str, Any]) -> str:
     kind = finding.get("kind")
     if kind == "malware":
         text += " malware"
+    elif kind == "content":
+        text += " in the package's own files"
     component = finding.get("component")
     if kind == "bundled_component" and isinstance(component, dict):
         text += f" in bundled {component.get('name')}@{component.get('version')}"

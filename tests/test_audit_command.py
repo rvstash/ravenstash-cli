@@ -632,3 +632,10 @@ def test_unreadable_responses_are_errors():
 
     outcomes = service.run_audits(Short(), [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
     assert "unreadable audit response" in outcomes["npm"].errors[0]
+
+
+def test_content_findings_name_the_package_files() -> None:
+    from rvs.artifacts.audit.report import _finding_advisory
+
+    finding = {"kind": "content", "id": "malware_signature", "aliases": []}
+    assert _finding_advisory(finding) == "malware_signature in the package's own files"
