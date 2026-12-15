@@ -1,10 +1,15 @@
 version: 2
 
+# Version updates wait seven days after an upstream release, so a hijacked
+# release is usually caught and pulled before it is proposed here. Security
+# updates are not delayed.
 updates:
   - package-ecosystem: uv
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       python:
         patterns: ["*"]
@@ -20,6 +25,8 @@ updates:
     directory: /packaging/installer-worker
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       installer-worker:
         patterns: ["*"]
@@ -28,6 +35,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -36,6 +45,8 @@ updates:
     directory: /packaging
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     ignore:
       # Ubuntu 20.04 is the oldest supported runtime: only its digest may move.
       - dependency-name: ubuntu

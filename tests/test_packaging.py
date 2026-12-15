@@ -423,6 +423,8 @@ def test_dependency_updates_keep_the_build_baseline() -> None:
     updates = {entry["package-ecosystem"]: entry for entry in config["updates"]}
 
     assert set(updates) == {"uv", "npm", "github-actions", "docker"}
+    # A new upstream release waits a week before it is proposed.
+    assert all(entry["cooldown"] == {"default-days": 7} for entry in config["updates"])
     # One grouped pull request per ecosystem instead of one per dependency.
     for ecosystem in ("uv", "npm", "github-actions"):
         assert [group["patterns"] for group in updates[ecosystem]["groups"].values()] == [["*"]]
