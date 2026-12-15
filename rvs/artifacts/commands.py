@@ -36,6 +36,7 @@ from ..status import (
     target_json,
     with_source,
 )
+from .audit.command import audit
 from .auth_commands import app as native_auth_app
 from .evidence_commands import app as evidence_app
 from .formats import FORMATS, PACKAGE_FORMATS, flatten_formats
@@ -86,6 +87,7 @@ app.add_typer(oci_app, name="oci")
 app.add_typer(native_auth_app, name="token")
 app.add_typer(native_app, name="native")
 app.command("endpoint")(endpoint)
+app.command("audit")(audit)
 app.command("reference")(reference)
 
 _REPOSITORY_NAME_HELP = "Name-based target (namespace/repository) or ID-based target (in/ar_...)."

@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Added
+
+- `rvs art audit [PATH ...]` audits a project's npm and PyPI dependencies against the repository or mirror selected for each format. It reads `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `poetry.lock`, `pylock.toml`, pinned `requirements.txt` files, installed `node_modules` and Python environments, or a CycloneDX SBOM (`--sbom`), and sends only package names and versions. Options: `--target`, `--format`, `--lockfile`, `--env`, `--python`, `--recursive`, `--omit dev`, and `--fail-on critical|high|moderate|low|blocked|none`. It exits 1 for findings and 2 when a format could not be audited; root `--json` returns one result per format.
+
 ### Fixed
 
 - `install.sh` installs `rvs` on a Mac without GnuPG or Homebrew. It used to stop with "GnuPG is required to authenticate rvs releases" on a clean macOS installation. On macOS it now checks the same OpenPGP signature of the release checksum inventory with the system OpenSSL and a copy of the release key embedded in the installer, and it accepts only the signature format that releases use. Linux is unchanged. ([#96](https://github.com/rvstash/ravenstash-cli/issues/96))
