@@ -118,7 +118,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: rvstash/setup-ravenstash@FULL_COMMIT_SHA # v0.3.0
         with:
-          version: "0.23.0"
+          version: "0.23.1"
           auth: oidc
           workload: wk_7d2mq4xp
       - run: rvs uv sync --rvs-target platform/packages
@@ -134,7 +134,7 @@ build:
   variables:
     RVS_WORKLOAD: wk_7d2mq4xp
   script:
-    - curl -fsSL https://ravenstash.com/install.sh | RVS_INSTALL_METHOD=portable RVS_INSTALL_VERSION=0.23.0 bash
+    - curl -fsSL https://ravenstash.com/install.sh | RVS_INSTALL_METHOD=portable RVS_INSTALL_VERSION=0.23.1 bash
     - export PATH="$HOME/.local/bin:$PATH"
     - rvs auth ci check
     - rvs uv sync --rvs-target platform/packages
