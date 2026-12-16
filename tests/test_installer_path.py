@@ -41,6 +41,7 @@ def _add(
             "package_name=ravenstash-cli",
             f"uname() {{ printf '%s\\n' {system}; }}",
             _function("shell_startup_file"),
+            _function("path_directory_expression"),
             _function("add_bin_directory_to_path"),
             'add_bin_directory_to_path "$1"',
         ]
@@ -139,4 +140,38 @@ def test_only_a_user_installation_changes_startup_files() -> None:
     assert 'if [[ ":${caller_path}:" != *":${bin_directory}:"* ]]; then' in portable
     assert '"${RVS_INSTALL_SCOPE:-user}" == "user"' in portable
     assert '"${RVS_INSTALL_NO_MODIFY_PATH:-0}" != "1"' in portable
-    assert 'say "add ${bin_directory} to PATH"' in portable
+
+
+def test_path_instructions_come_last_and_only_when_needed() -> None:
+    source = INSTALLER.read_text(encoding="utf-8")
+    ending = source[source.rindex("print_success_banner\n") :]
+
+    # Nothing about PATH when the caller's PATH already has the bin directory.
+    assert ending.index('if [[ -n "$path_export" ]]; then') < ending.index(
+        'say "next: rvs auth login"'
+    )
+    assert 'say "to use rvs in this terminal, first run:"' in ending
+    assert 'say "then: rvs auth login"' in ending
+    assert "say" not in _function("add_bin_directory_to_path")
+
+
+def test_export_line_keeps_home_symbolic_and_quotes_the_rest(tmp_path: Path) -> None:
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            _function("path_directory_expression"),
+            'path_directory_expression "$1"',
+        ]
+    )
+    for directory, expected in (
+        (f"{tmp_path}/.local/bin", "$HOME/.local/bin"),
+        ('/opt/odd "dir" $x', '/opt/odd \\"dir\\" \\$x'),
+    ):
+        result = subprocess.run(
+            ["bash", "-c", script, "bash", directory],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]},
+        )
+        assert result.stdout == f"{expected}\n"

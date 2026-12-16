@@ -251,6 +251,19 @@ shell_startup_file() {
   esac
 }
 
+# The bin directory for a double-quoted shell word, with $HOME kept symbolic so
+# that the entry follows the account.
+path_directory_expression() {
+  local directory="$1"
+  local home_prefix=""
+  if [[ -n "${HOME:-}" && "$directory" == "${HOME}/"* ]]; then
+    home_prefix="\$HOME/"
+    directory="${directory#"${HOME}/"}"
+  fi
+  directory="$(printf '%s' "$directory" | LC_ALL=C sed 's/[\\"$`]/\\&/g')"
+  printf '%s%s\n' "$home_prefix" "$directory"
+}
+
 # Adds the bin directory to PATH in the login shell's startup file, once, in a
 # marked block. Prints "added FILE", or "present FILE" when the block exists. The Windows installer likewise adds its
 # directory to the user PATH. Fails without changing anything when the file
@@ -266,15 +279,7 @@ add_bin_directory_to_path() {
     return 0
   fi
 
-  # Keep $HOME symbolic so the entry follows the account, and quote the rest.
-  directory="$bin_directory"
-  local home_prefix=""
-  if [[ -n "${HOME:-}" && "$directory" == "${HOME}/"* ]]; then
-    home_prefix="\$HOME/"
-    directory="${directory#"${HOME}/"}"
-  fi
-  directory="$(printf '%s' "$directory" | LC_ALL=C sed 's/[\\"$`]/\\&/g')"
-  directory="${home_prefix}${directory}"
+  directory="$(path_directory_expression "$bin_directory")"
 
   local block
   if [[ "$startup_file" == *.fish ]]; then
@@ -636,19 +641,18 @@ install_portable_archive() {
   fi
   "${bin_directory}/rvs" --version >/dev/null
   say "installed rvs ${selected_release_version} in ${install_directory}"
+  # The final instructions report whether this terminal can run rvs yet.
   if [[ ":${caller_path}:" != *":${bin_directory}:"* ]]; then
-    local path_change
-    if [[ "${RVS_INSTALL_SCOPE:-user}" == "user" && "${RVS_INSTALL_NO_MODIFY_PATH:-0}" != "1" ]] \
-      && path_change="$(add_bin_directory_to_path "$bin_directory")"; then
-      if [[ "$path_change" == added\ * ]]; then
-        say "added ${bin_directory} to PATH in ${path_change#added }"
-      else
-        say "${path_change#present } already adds ${bin_directory} to PATH"
-      fi
-      say "open a new terminal, or run this in the current one: export PATH=\"${bin_directory}:\$PATH\""
-    else
-      say "add ${bin_directory} to PATH"
+    path_export="export PATH=\"$(path_directory_expression "$bin_directory"):\$PATH\""
+    local path_change=""
+    if [[ "${RVS_INSTALL_SCOPE:-user}" == "user" && "${RVS_INSTALL_NO_MODIFY_PATH:-0}" != "1" ]]; then
+      path_change="$(add_bin_directory_to_path "$bin_directory")" || path_change=""
     fi
+    case "$path_change" in
+      added\ *) path_note="added ${bin_directory} to PATH in ${path_change#added }" ;;
+      present\ *) path_note="" ;;
+      *) path_note="add ${bin_directory} to PATH in your shell's startup file" ;;
+    esac
   fi
 }
 
@@ -666,6 +670,9 @@ fi
 
 temporary_directory="$(mktemp -d)"
 trap 'rm -rf -- "$temporary_directory"' EXIT
+# Set by a portable installation whose bin directory is not on the caller's PATH.
+path_export=""
+path_note=""
 
 if [[ "$install_method" == "auto" ]] \
   && [[ "$(uname -s)" == "Linux" ]] \
@@ -678,6 +685,16 @@ else
 fi
 
 print_success_banner
-if [[ "${RVS_INSTALL_NO_HINTS:-0}" != "1" ]]; then
+if [[ -n "$path_export" ]]; then
+  # A process cannot change its parent shell's PATH: say how to start using rvs
+  # in this terminal, after the banner so that it is the last thing shown.
+  printf '\n'
+  [[ -z "$path_note" ]] || say "$path_note"
+  say "to use rvs in this terminal, first run:"
+  printf '\n  %s\n\n' "$path_export"
+  if [[ "${RVS_INSTALL_NO_HINTS:-0}" != "1" ]]; then
+    say "then: rvs auth login"
+  fi
+elif [[ "${RVS_INSTALL_NO_HINTS:-0}" != "1" ]]; then
   say "next: rvs auth login"
 fi
