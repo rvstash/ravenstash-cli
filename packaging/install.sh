@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The caller's PATH decides whether the installed commands need a PATH entry.
+readonly caller_path="${PATH:-}"
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 # This script runs standalone, so it embeds the release identity that
@@ -231,6 +233,65 @@ verify_signature_with_openssl() {
   cat "$document" "${work}/signed-fields" "${work}/trailer" \
     | "$openssl" dgst -sha512 -verify "$public_key" -signature "${work}/signature.raw" \
       >/dev/null 2>&1
+}
+
+# The startup file of the user's login shell, after Homebrew's split: macOS
+# terminals start login shells, which read ~/.zprofile or ~/.bash_profile, and
+# Linux terminals start interactive shells, which read ~/.zshrc or ~/.bashrc.
+shell_startup_file() {
+  local shell_name="${SHELL:-}"
+  shell_name="${shell_name##*/}"
+  case "$(uname -s):${shell_name}" in
+    Darwin:zsh) printf '%s\n' "${ZDOTDIR:-${HOME}}/.zprofile" ;;
+    Darwin:bash) printf '%s\n' "${HOME}/.bash_profile" ;;
+    *:zsh) printf '%s\n' "${ZDOTDIR:-${HOME}}/.zshrc" ;;
+    *:bash) printf '%s\n' "${HOME}/.bashrc" ;;
+    *:fish) printf '%s\n' "${XDG_CONFIG_HOME:-${HOME}/.config}/fish/conf.d/${package_name}.fish" ;;
+    *) printf '%s\n' "${HOME}/.profile" ;;
+  esac
+}
+
+# Adds the bin directory to PATH in the login shell's startup file, once, in a
+# marked block. Prints "added FILE", or "present FILE" when the block exists. The Windows installer likewise adds its
+# directory to the user PATH. Fails without changing anything when the file
+# cannot be written, for example a read-only file a dotfile manager links.
+add_bin_directory_to_path() {
+  local bin_directory="$1"
+  local startup_file directory begin_marker end_marker
+  startup_file="$(shell_startup_file)"
+  begin_marker="# >>> Ravenstash CLI installer >>>"
+  end_marker="# <<< Ravenstash CLI installer <<<"
+  if [[ -f "$startup_file" ]] && grep -Fqx "$begin_marker" "$startup_file"; then
+    printf 'present %s\n' "$startup_file"
+    return 0
+  fi
+
+  # Keep $HOME symbolic so the entry follows the account, and quote the rest.
+  directory="$bin_directory"
+  local home_prefix=""
+  if [[ -n "${HOME:-}" && "$directory" == "${HOME}/"* ]]; then
+    home_prefix="\$HOME/"
+    directory="${directory#"${HOME}/"}"
+  fi
+  directory="$(printf '%s' "$directory" | LC_ALL=C sed 's/[\\"$`]/\\&/g')"
+  directory="${home_prefix}${directory}"
+
+  local block
+  if [[ "$startup_file" == *.fish ]]; then
+    block="contains -- \"${directory}\" \$PATH; or set -gx PATH \"${directory}\" \$PATH"
+  else
+    block="case \":\${PATH}:\" in *\":${directory}:\"*) ;; *) export PATH=\"${directory}:\${PATH}\" ;; esac"
+  fi
+  # Separate the block from earlier content by one blank line.
+  local separator=""
+  if [[ -s "$startup_file" ]]; then
+    separator=$'\n'
+    [[ -z "$(tail -c 1 "$startup_file")" ]] || separator=$'\n\n'
+  fi
+  mkdir -p "$(dirname "$startup_file")" 2>/dev/null || return 1
+  printf '%s%s\n%s\n%s\n' "$separator" "$begin_marker" "$block" "$end_marker" \
+    2>/dev/null >>"$startup_file" || return 1
+  printf 'added %s\n' "$startup_file"
 }
 
 # curl's --retry covers timeouts and transient HTTP statuses but not a reset or
@@ -575,8 +636,19 @@ install_portable_archive() {
   fi
   "${bin_directory}/rvs" --version >/dev/null
   say "installed rvs ${selected_release_version} in ${install_directory}"
-  if [[ ":${PATH}:" != *":${bin_directory}:"* ]]; then
-    say "add ${bin_directory} to PATH"
+  if [[ ":${caller_path}:" != *":${bin_directory}:"* ]]; then
+    local path_change
+    if [[ "${RVS_INSTALL_SCOPE:-user}" == "user" && "${RVS_INSTALL_NO_MODIFY_PATH:-0}" != "1" ]] \
+      && path_change="$(add_bin_directory_to_path "$bin_directory")"; then
+      if [[ "$path_change" == added\ * ]]; then
+        say "added ${bin_directory} to PATH in ${path_change#added }"
+      else
+        say "${path_change#present } already adds ${bin_directory} to PATH"
+      fi
+      say "open a new terminal, or run this in the current one: export PATH=\"${bin_directory}:\$PATH\""
+    else
+      say "add ${bin_directory} to PATH"
+    fi
   fi
 }
 

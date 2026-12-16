@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Fixed
+
+- After `install.sh` installs `rvs` in `~/.local/bin`, a new terminal finds it. On a new Mac that directory is not on `PATH`, so `rvs` was "command not found" after a successful installation, and the installer only printed "add ~/.local/bin to PATH". It now adds the directory to the startup file of your login shell, once, in a marked block: `~/.zprofile` for zsh and `~/.bash_profile` for bash on macOS, `~/.zshrc` or `~/.bashrc` on Linux, a `conf.d` file for fish, and `~/.profile` otherwise. It also prints the `export` command for the current terminal. Set `RVS_INSTALL_NO_MODIFY_PATH=1` to keep the previous behavior. System installations and the APT package are unchanged.
+
 ## [0.23.0] - 2026-12-16
 
 Detailed release notes: [Ravenstash CLI 0.23.0](docs/releases/0.23.0.md).

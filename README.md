@@ -13,6 +13,8 @@ curl -fsSL https://ravenstash.com/install.sh | bash
 rvs --version
 ```
 
+Outside Debian and Ubuntu, the installer puts `rvs` in `~/.local/bin`. When that directory is not on your `PATH`, it adds it in your shell's startup file (`~/.zprofile` for zsh on macOS, `~/.zshrc` or `~/.bashrc` on Linux) inside a marked `Ravenstash CLI installer` block. Open a new terminal before running `rvs`, or run the `export` command the installer prints. Set `RVS_INSTALL_NO_MODIFY_PATH=1` to leave startup files unchanged.
+
 On Windows, in PowerShell:
 
 ```powershell

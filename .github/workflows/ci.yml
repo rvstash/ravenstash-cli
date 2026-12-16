@@ -251,11 +251,16 @@ jobs:
           latest="$(gh release view --repo "$RAVENSTASH_CLI_REPOSITORY" --json tagName --jq .tagName)"
           home="$RUNNER_TEMP/clean-home"
           mkdir -p "$home"
-          env -i HOME="$home" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+          env -i HOME="$home" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/zsh \
             RVS_INSTALL_METHOD=portable RVS_INSTALL_VERSION="${latest#v}" RVS_INSTALL_NO_BANNER=1 \
             /bin/bash packaging/install.sh
           test ! -e "$GPG_MARKER"
           "$home/.local/bin/rvs" --version
+          # A new Terminal window starts a zsh login shell, which must find rvs.
+          cat "$home/.zprofile"
+          found="$(env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/zsh \
+            /bin/zsh -l -c 'command -v rvs')"
+          test "$found" = "$home/.local/bin/rvs"
 
   release-policy:
     name: Workflow and release policy
