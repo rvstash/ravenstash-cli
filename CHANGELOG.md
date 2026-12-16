@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-16
+
+Detailed release notes: [Ravenstash CLI 0.23.1](docs/releases/0.23.1.md).
+
 ### Fixed
 
 - After `install.sh` installs `rvs` in `~/.local/bin`, a new terminal finds it. On a new Mac that directory is not on `PATH`, so `rvs` was "command not found" after a successful installation, and the installer only printed "add ~/.local/bin to PATH". It now adds the directory to the startup file of your login shell, once, in a marked block: `~/.zprofile` for zsh and `~/.bash_profile` for bash on macOS, `~/.zshrc` or `~/.bashrc` on Linux, a `conf.d` file for fish, and `~/.profile` otherwise. Its last lines, after the banner, give the one `export` command that makes `rvs` work in the terminal that ran the installer; when the directory is already on `PATH`, it says nothing about `PATH`. Set `RVS_INSTALL_NO_MODIFY_PATH=1` to keep the previous behavior. System installations and the APT package are unchanged.
@@ -222,7 +226,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.23.1
 [0.23.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.23.0
 [0.22.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.22.0
 [0.21.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.21.0
