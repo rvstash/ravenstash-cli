@@ -100,7 +100,10 @@ def test_adds_the_block_once_after_existing_content(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("shell", ["bash", "sh"])
 def test_startup_block_puts_the_directory_on_path_once(tmp_path: Path, shell: str) -> None:
-    if shutil.which(shell) is None:
+    # Resolve the shell here: the subprocess gets a minimal PATH, which a Nix
+    # build sandbox does not serve bash from.
+    executable = shutil.which(shell)
+    if executable is None:
         pytest.skip(f"{shell} is not installed")
     strange = tmp_path / 'odd "dir" $x `y`'
     strange.mkdir()
@@ -109,7 +112,7 @@ def test_startup_block_puts_the_directory_on_path_once(tmp_path: Path, shell: st
 
     profile = tmp_path / ".profile"
     sourced = subprocess.run(
-        [shell, "-c", f'. "{profile}"; . "{profile}"; printf "%s" "$PATH"'],
+        [executable, "-c", f'. "{profile}"; . "{profile}"; printf "%s" "$PATH"'],
         capture_output=True,
         text=True,
         check=True,
