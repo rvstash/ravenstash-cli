@@ -11,6 +11,12 @@ application that created it, so a different application must ask the user for
 access; nobody can answer on a runner, so that request shows up here as a
 command that fails or never finishes. The trusted applications of the item
 are printed before and after the upgrade to show why.
+
+The Keychain identifies an unsigned application by the code directory hash of
+its executable. The frozen ``rvs`` executable is the PyInstaller bootloader,
+and the Python code lives beside it, so a release that changes only Python code
+keeps the same executable: macOS then trusts the upgraded build at once, and
+the certification expects that instead of the request for access.
 """
 
 from __future__ import annotations
@@ -150,6 +156,21 @@ def _keychain_entries(profile: str) -> str:
     return "\n".join(selected) if selected else f"(no Keychain record for {profile})"
 
 
+def _code_directory_hash(executable: Path) -> str | None:
+    """The hash the Keychain trusts an unsigned application by, if ``codesign`` reports one."""
+    if shutil.which("codesign") is None:
+        return None
+    result = subprocess.run(
+        ["codesign", "--display", "--verbose=3", str(executable)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=STEP_TIMEOUT_SECONDS,
+    )
+    match = re.search(r"^CDHash=([0-9a-f]+)$", result.stdout + result.stderr, re.MULTILINE)
+    return match.group(1) if match else None
+
+
 def _upgrade_to_bundle(session: Session, bundle: Path) -> None:
     version_code, version_output = session.run(str(bundle / "rvs"), "--version")
     match = re.search(r"(\d+\.\d+\.\d+\S*)", version_output)
@@ -201,6 +222,7 @@ def certify(
                 _describe(code, output),
             )
             print(f"Keychain before the upgrade:\n{_keychain_entries(session.profile)}", flush=True)
+            previous_hash = _code_directory_hash(session.install_root / installed / "rvs")
 
             if candidate is not None:
                 _upgrade_to_candidate(session, candidate)
@@ -209,6 +231,14 @@ def certify(
                 _upgrade_to_bundle(session, bundle)
             upgraded = _version(session)
             session.check("upgrade", upgraded != installed, f"rvs {installed} -> {upgraded}")
+            upgraded_hash = _code_directory_hash(session.install_root / "current" / "rvs")
+            if expect_approval and previous_hash is not None and previous_hash == upgraded_hash:
+                print(
+                    f"rvs {upgraded} has the same executable as rvs {installed} "
+                    f"(CDHash {upgraded_hash}): the Keychain trusts it without asking.",
+                    flush=True,
+                )
+                expect_approval = False
 
             code, values, output = session.status_values()
             if expect_approval:
