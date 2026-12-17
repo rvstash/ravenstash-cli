@@ -5,9 +5,10 @@ published, installed, and updated. Build and release tooling reads the same
 values from ``packaging/identity.env``; the test suite keeps the two files, the
 standalone installers, and every other embedded copy in agreement.
 
-The commands (``rvs``, ``ravenstash``, ``docker-credential-rvs``), the ``rvs``
-Python package, ``RVS_*`` user environment variables, and ``~/.rvs`` are command
-contracts, not release identity, and do not belong here.
+The commands (``rvs``, ``ravenstash``, ``docker-credential-rvs``,
+``git-credential-rvs``), the ``rvs`` Python package, ``RVS_*`` user environment
+variables, and ``~/.rvs`` are command contracts, not release identity, and do
+not belong here.
 """
 
 PRODUCT_NAME = "Ravenstash CLI"

@@ -57,7 +57,7 @@ try {
 
     Expand-Archive -LiteralPath $archive -DestinationPath $temporary
     $source = Join-Path $temporary $archiveRoot
-    foreach ($launcherName in @("rvs.exe", "ravenstash.exe", "docker-credential-rvs.exe")) {
+    foreach ($launcherName in @("rvs.exe", "ravenstash.exe", "docker-credential-rvs.exe", "git-credential-rvs.exe")) {
         $launcher = Join-Path $source $launcherName
         if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
             throw "Archive is missing $launcherName"

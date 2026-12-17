@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs ssh-key --json fields",
+  "type": "object",
+  "properties": {
+    "createdAt": {
+      "type": "string"
+    },
+    "fingerprint": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "keyBits": {
+      "type": "integer"
+    },
+    "keyType": {
+      "type": "string"
+    },
+    "lastUsedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "usage": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "createdAt",
+    "fingerprint",
+    "id",
+    "keyBits",
+    "keyType",
+    "lastUsedAt",
+    "title",
+    "usage"
+  ],
+  "additionalProperties": false
+}

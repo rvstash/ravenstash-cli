@@ -43,7 +43,7 @@ _VERSION = re.compile(
     r"^(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)(?:rc(?P<rc>[1-9][0-9]*))?$"
 )
 # Every portable archive ships these launchers; an update replaces all of them or none.
-COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs")
+COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs", "git-credential-rvs")
 
 
 class UpdateError(RuntimeError):

@@ -105,7 +105,7 @@ def main() -> None:
         raise SystemExit("Windows bundle unexpectedly contains cryptography")
     if system != "windows" and not bundled_cryptography:
         raise SystemExit("POSIX bundle is missing encrypted-vault cryptography support")
-    for alias in ("ravenstash", "docker-credential-rvs"):
+    for alias in ("ravenstash", "docker-credential-rvs", "git-credential-rvs"):
         _copy_alias(executable, bundle / f"{alias}{suffix}")
     subprocess.run([str(executable), "--version"], check=True)
     subprocess.run([str(executable), "--help"], check=True, stdout=subprocess.DEVNULL)

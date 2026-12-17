@@ -84,7 +84,7 @@ STORAGE_SECRETS = frozenset(
 DELIVERY_SECRETS = frozenset({"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"})
 PUBLISHING_VARIABLE = "RAVENSTASH_CLI_PUBLISHING"
 
-COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs")
+COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs", "git-credential-rvs")
 RELEASE_TARGETS = (
     "linux-amd64",
     "linux-arm64",
@@ -492,7 +492,7 @@ def test_debian_package_carries_the_identity(tmp_path: Path) -> None:
     (frozen / "_internal" / "base_library.zip").write_bytes(b"library")
     (frozen / "rvs").write_text("#!/bin/sh\n", encoding="utf-8")
     (frozen / "rvs").chmod(0o755)
-    for alias in ("ravenstash", "docker-credential-rvs"):
+    for alias in ("ravenstash", "docker-credential-rvs", "git-credential-rvs"):
         (frozen / alias).symlink_to("rvs")
 
     built = subprocess.run(
@@ -533,6 +533,9 @@ def test_debian_package_carries_the_identity(tmp_path: Path) -> None:
     assert os.readlink(extracted / "usr/bin/ravenstash") == f"../lib/{identity.PACKAGE_NAME}/rvs"
     assert os.readlink(extracted / "usr/bin/docker-credential-rvs") == (
         f"../lib/{identity.PACKAGE_NAME}/docker-credential-rvs"
+    )
+    assert os.readlink(extracted / "usr/bin/git-credential-rvs") == (
+        f"../lib/{identity.PACKAGE_NAME}/git-credential-rvs"
     )
     documents = extracted / "usr/share/doc" / identity.PACKAGE_NAME
     assert [path.name for path in (extracted / "usr/share/doc").iterdir()] == [
@@ -1058,6 +1061,7 @@ ALLOWED = {
     r"(?<![\w-])rvs (?:--version|update|auth|art)\b": "the `rvs` executable is the command users run",
     r"(?<![\w.-])ravenstash --version\b": "`ravenstash` is the full-name alias of the same entry point",
     r"\bdocker-credential-rvs\b": "Docker resolves its credential helper by this executable name",
+    r"\bgit-credential-rvs\b": "git's credential helpers are named git-credential-<name>",
     r"\bfrom rvs\b|\brvs/[a-z_]+(?:\.py\b|/)|\brvs\.resources\b": (
         "`rvs` is the importable Python package and its source tree"
     ),
@@ -1248,6 +1252,7 @@ def test_naming_policy_allows_the_command_contracts() -> None:
             "rvs --version && ravenstash --version",
             "rvs update --to 0.15 --apply",
             "/usr/bin/rvs /usr/bin/ravenstash /usr/bin/docker-credential-rvs",
+            "/usr/bin/git-credential-rvs",
             "/usr/lib/ravenstash-cli/rvs",
             "ravenstash-cli-v0.15.0-linux-amd64/rvs",
             "from rvs import identity",

@@ -67,6 +67,7 @@ def main() -> None:
   binary "{ASSET_STEM}-v#{{version}}-macos-#{{arch}}/rvs"
   binary "{ASSET_STEM}-v#{{version}}-macos-#{{arch}}/ravenstash"
   binary "{ASSET_STEM}-v#{{version}}-macos-#{{arch}}/docker-credential-rvs"
+  binary "{ASSET_STEM}-v#{{version}}-macos-#{{arch}}/git-credential-rvs"
 end
 ''',
         encoding="utf-8",
@@ -104,7 +105,7 @@ ManifestVersion: 1.10.0
         root = artifact.name.removesuffix(".zip")
         nested = "\n".join(
             f"      - RelativeFilePath: {root}\\{name}.exe\n        PortableCommandAlias: {name}"
-            for name in ("rvs", "ravenstash", "docker-credential-rvs")
+            for name in ("rvs", "ravenstash", "docker-credential-rvs", "git-credential-rvs")
         )
         installers.append(
             f"""  - Architecture: {architecture}

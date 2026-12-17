@@ -1,4 +1,4 @@
-"""Lightweight process entry point for the CLI and credential helper."""
+"""Lightweight process entry point for the CLI and its credential helpers."""
 
 import sys
 from pathlib import Path
@@ -19,6 +19,12 @@ def main() -> None:
         from .oci.credential_helper import main as credential_helper_main
 
         credential_helper_main()
+        return
+
+    if Path(sys.argv[0]).stem == "git-credential-rvs":
+        from .code.credential_helper import main as git_credential_helper_main
+
+        git_credential_helper_main()
         return
 
     if _version_requested(sys.argv[1:]):

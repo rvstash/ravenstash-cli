@@ -11,6 +11,8 @@ from .auth.commands import app as auth_app
 from .auth.commands import profile_app
 from .code import CODE_COMMANDS_HIDDEN
 from .code.commands import app as code_app
+from .code.gpg_keys import app as gpg_key_app
+from .code.ssh_keys import app as ssh_key_app
 from .identity import PACKAGE_NAME, PRODUCT_NAME
 from .installations import Installation, write_receipt
 from .integrations.commands import app as integration_app
@@ -76,6 +78,18 @@ app.add_typer(auth_app, name="auth", rich_help_panel=ACCOUNT_CONFIGURATION_PANEL
 app.add_typer(profile_app, name="profile", rich_help_panel=ACCOUNT_CONFIGURATION_PANEL)
 app.add_typer(account_app, name="account", rich_help_panel=ACCOUNT_CONFIGURATION_PANEL)
 app.command("status", rich_help_panel=ACCOUNT_CONFIGURATION_PANEL)(status)
+app.add_typer(
+    ssh_key_app,
+    name="ssh-key",
+    rich_help_panel=ACCOUNT_CONFIGURATION_PANEL,
+    hidden=CODE_COMMANDS_HIDDEN,
+)
+app.add_typer(
+    gpg_key_app,
+    name="gpg-key",
+    rich_help_panel=ACCOUNT_CONFIGURATION_PANEL,
+    hidden=CODE_COMMANDS_HIDDEN,
+)
 app.add_typer(runtime_app, name="runtime", rich_help_panel=SETUP_MAINTENANCE_PANEL)
 app.add_typer(artifacts_app, name="art", rich_help_panel=ARTIFACT_MANAGEMENT_PANEL)
 app.add_typer(code_app, name="code", rich_help_panel=GIT_HOSTING_PANEL, hidden=CODE_COMMANDS_HIDDEN)

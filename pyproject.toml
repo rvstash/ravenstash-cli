@@ -43,6 +43,7 @@ Changelog = "https://github.com/rvstash/ravenstash-cli/blob/main/CHANGELOG.md"
 rvs = "rvs.entrypoint:main"
 ravenstash = "rvs.entrypoint:main"
 docker-credential-rvs = "rvs.oci.credential_helper:main"
+git-credential-rvs = "rvs.code.credential_helper:main"
 
 [dependency-groups]
 dev = [

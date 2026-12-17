@@ -1,9 +1,10 @@
 """Keep ``rvs`` and ``ravenstash`` one command, shipped together everywhere.
 
 ``ravenstash`` is the full-name alias of ``rvs``: both run the same entry point,
-and every installation carries them with ``docker-credential-rvs``. These tests
-fail when the two names behave differently or when a packaging target, an
-installer, or the portable updater stops treating the three commands as one set.
+and every installation carries them with ``docker-credential-rvs`` and
+``git-credential-rvs``. These tests fail when the two names behave differently
+or when a packaging target, an installer, or the portable updater stops
+treating the four commands as one set.
 """
 
 import ast
@@ -22,6 +23,7 @@ import rvs
 import yaml
 from click import unstyle
 from rvs import entrypoint, identity, portable_update
+from rvs.code import credential_helper as git_credential_helper
 from rvs.installations import platform_target
 from rvs.oci import credential_helper
 
@@ -30,11 +32,12 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "packaging" / "scripts"
 
 # The one expectation every target below is held to, in the order they are listed.
-COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs")
+COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs", "git-credential-rvs")
 ENTRY_POINTS = {
     "rvs": "rvs.entrypoint:main",
     "ravenstash": "rvs.entrypoint:main",
     "docker-credential-rvs": "rvs.oci.credential_helper:main",
+    "git-credential-rvs": "rvs.code.credential_helper:main",
 }
 USAGE = "Usage: {program} [OPTIONS] COMMAND [ARGS]..."
 
@@ -58,6 +61,7 @@ def test_both_names_resolve_to_one_entry_point() -> None:
     assert loaded["rvs"] is entrypoint.main
     assert loaded["ravenstash"] is loaded["rvs"]
     assert loaded["docker-credential-rvs"] is credential_helper.main
+    assert loaded["git-credential-rvs"] is git_credential_helper.main
 
 
 def test_installed_distribution_registers_the_same_entry_points() -> None:
@@ -223,6 +227,7 @@ def test_frozen_bundle_links_both_aliases_to_the_launcher() -> None:
     assert "dist/pyinstaller/rvs/rvs --version\n" in build
     assert "dist/pyinstaller/rvs/ravenstash --version\n" in build
     assert "test -x dist/pyinstaller/rvs/docker-credential-rvs\n" in build
+    assert "test -x dist/pyinstaller/rvs/git-credential-rvs\n" in build
 
 
 def test_debian_build_script_links_every_command() -> None:
@@ -232,11 +237,12 @@ def test_debian_build_script_links_every_command() -> None:
         r'^ln -s "\.\./lib/\$PACKAGE/([\w-]+)" "\$STAGING/usr/bin/([\w-]+)"$', build, re.MULTILINE
     )
     assert tuple(command for _target, command in links) == COMMANDS
-    # `ravenstash` is the launcher itself; the credential helper keeps its own name.
+    # `ravenstash` is the launcher itself; the credential helpers keep their own names.
     assert dict((command, target) for target, command in links) == {
         "rvs": "rvs",
         "ravenstash": "rvs",
         "docker-credential-rvs": "docker-credential-rvs",
+        "git-credential-rvs": "git-credential-rvs",
     }
     assert build.count('"$STAGING/usr/bin/') == len(COMMANDS)
     assert 'cp -a dist/pyinstaller/rvs/. "$STAGING/usr/lib/$PACKAGE/"' in build

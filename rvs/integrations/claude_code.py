@@ -7,19 +7,23 @@ reports the local session state. No output means no decision.
 
 The adapter never grants permission: it never prints
 ``permissionDecision: "allow"``. It makes no network call and reads no
-credential; the session probe reads only metadata and store state.
+credential; the session probe reads only metadata and store state, and the
+`rvs auth setup-git` advice only the local git configuration.
 """
 
 import json
 import os
 import sys
 from typing import IO, TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from . import detect, guard
 
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
+
+    from .shell import Command
 
 
 MODE_VARIABLE = "CLAUDE_PLUGIN_OPTION_ARTIFACTS_INSTALL_ROUTING"
@@ -123,7 +127,7 @@ def pre_tool_use(
     analysis = detect.analyze(command.strip(), cwd if isinstance(cwd, str) else None)
     redirects = [found for found in analysis.invocations if found.action == "redirect"]
 
-    violations = guard.check(analysis.commands)
+    violations = guard.check(analysis.commands, command)
     if violations:
         reasons = sorted({violation.what for violation in violations})
         lines = [_GUARD.format(what="; ".join(reasons))]
@@ -131,10 +135,12 @@ def pre_tool_use(
             lines += _redirect_lines(redirects)
         return _deny("\n".join(lines))
 
+    # Not about installs, so every routing mode gives it.
+    git_lines = setup_git_lines(analysis.commands, command, cwd if isinstance(cwd, str) else None)
     if routing == "off":
-        return None
+        return _context(git_lines) if git_lines else None
     if routing == "advise":
-        lines = _advice_lines(analysis, redirects_as_advice=True)
+        lines = _advice_lines(analysis, redirects_as_advice=True) + git_lines
         return _context(lines) if lines else None
 
     if routing == "rewrite" and len(redirects) == 1 and len(analysis.invocations) == 1:
@@ -156,9 +162,53 @@ def pre_tool_use(
         lines = _redirect_lines(redirects)
         lines += _advice_lines(analysis, redirects_as_advice=False)
         lines.append(_AFTER)
-        return _deny("\n".join(lines))
-    lines = _advice_lines(analysis, redirects_as_advice=False)
+        return _deny("\n".join([*lines, *git_lines]))
+    lines = _advice_lines(analysis, redirects_as_advice=False) + git_lines
     return _context(lines) if lines else None
+
+
+# ── Git hosts ─────────────────────────────────────────────────────────────────
+
+_SETUP_GIT = (
+    "Ravenstash: git is not set up to sign in to {hosts}, so it will fail to authenticate "
+    "over HTTPS. Ask the user to run `rvs auth setup-git` once (it needs no sign-in), then "
+    "rerun the git command. Never put a token in a remote URL."
+)
+
+
+def setup_git_lines(commands: Sequence[Command], text: str, cwd: str | None) -> list[str]:
+    """Advise `rvs auth setup-git` when a git command names a Git host git cannot sign in to.
+
+    Reads only the local git configuration, from *cwd* when it is a directory.
+    """
+    if "://" not in text or not any(guard.git_subcommand(command) for command in commands):
+        return []
+    from ..code import credential_config
+    from ..code.hostconfig import known_git_host_origins
+
+    named = [
+        origin
+        for origin in guard.named_git_hosts(text, known_git_host_origins())
+        if origin.lower() in text.lower()
+    ]
+    if not named:
+        return []
+    entries = credential_config.helper_entries(
+        cwd if cwd is not None and os.path.isdir(cwd) else None
+    )
+    if entries is None:
+        return []
+    missing = [
+        origin
+        for origin in named
+        if not credential_config.rvs_helper_active(
+            credential_config.effective_helpers(entries, origin)
+        )
+    ]
+    if not missing:
+        return []
+    hosts = " and ".join(urlsplit(origin).netloc for origin in missing)
+    return [_SETUP_GIT.format(hosts=hosts)]
 
 
 # ── session start ─────────────────────────────────────────────────────────────

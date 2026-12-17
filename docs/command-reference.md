@@ -13,6 +13,7 @@ Run `rvs COMMAND --help` for every option accepted by an installed version.
 | `rvs auth status --check` | With CI federation, also exchanges the job's OIDC token once and shows the account, trust, and access ceiling. |
 | `rvs auth whoami` | Shows the signed-in Ravenstash user, automation token, or CI workload. |
 | `rvs auth ci check` | Exchanges a CI job's OIDC token once and shows the account, workload, trust, provider, access ceiling, and authorization expiry. |
+| `rvs auth setup-git` | Configures git to get Git tokens from `rvs` for Ravenstash Git hosts; see [Git over HTTPS](#rvs-auth-setup-git). |
 | `rvs auth storage doctor` | Shows where the profile's session is kept, what this machine offers, and each store's trade-off. |
 | `rvs auth storage set STORE` | Moves the profile's session to `keyring`, `file`, or `vault` without signing in again. |
 | `rvs auth storage set STORE --default` | Sets the store for future logins of new profiles (`auto`, `keyring`, `file`, or `vault`). |
@@ -108,6 +109,84 @@ When CI federation cannot sign in, the command stops with a message on stderr. W
 | `WorkloadExchangeUnreachable`, `WorkloadExchangeInvalidResponse` | The API could not be reached, or answered unexpectedly. | 75 |
 
 Any other error from the Ravenstash API keeps its code: a `5xx` answer, such as `503 CentralUnavailable`, exits with 75, and any other with 1. Status 78 means the job's configuration or the workload's trust must change, and 75 that a retry may succeed. Status 69 stays reserved for credential-store states.
+
+## Git over HTTPS, SSH keys, and GPG keys
+
+Ravenstash Code Git repositories are cloned, fetched, and pushed with plain `git`. Over HTTPS, git gets a short-lived Git token from `rvs` for each Git repository; over SSH, it uses an SSH key added with `rvs ssh-key add`. Signed commits and tags verify with an SSH key added for signing or a GPG key added with `rvs gpg-key add`.
+
+### `rvs auth setup-git`
+
+| Command | What it does |
+| --- | --- |
+| `rvs auth setup-git` | Configures git to ask `rvs` for Git tokens for every Git host of the profile. |
+| `rvs auth setup-git --host HOST` | Configures only that Git host; repeat the option for more. `--hostname` is the same option. |
+| `rvs auth setup-git --unset` | Removes the entries `rvs auth setup-git` wrote, and nothing else. |
+| `rvs auth setup-git --profile NAME` | Uses the Git hosts of profile `NAME` and names the profile in the helper entry. |
+| `rvs auth setup-git --json` | Prints `hosts`, `helper`, `config_file`, `profile`, `unset`, and `warnings` as JSON. |
+
+The Git hosts are those the profile's Ravenstash API lists: `git.rvsta.sh` and `git.ravenstash.com` by default. For each one, `rvs auth setup-git` writes exactly three entries in the global git configuration (`~/.gitconfig`):
+
+```ini
+[credential "https://git.rvsta.sh"]
+	helper =
+	helper = !'/home/ann/.local/bin/git-credential-rvs'
+	useHttpPath = true
+```
+
+- The empty `helper` clears the credential helpers configured before it, such as Git Credential Manager in Git for Windows, `osxkeychain` in Apple Git, or a Linux distribution's `libsecret`, `store`, or `cache`, so they never see a Git token.
+- The second `helper` runs the `git-credential-rvs` launcher installed next to the running `rvs`, without resolving symlinks, so package upgrades keep the path valid. For a profile other than the default one, it ends with `--profile NAME`. On Windows the path uses forward slashes, for example `!'C:/Users/ann/AppData/Local/Ravenstash/ravenstash-cli/bin/git-credential-rvs.exe'`.
+- `useHttpPath = true` makes git name the Git repository it asks for.
+
+Running the command again replaces exactly these entries; `--unset` removes exactly them. It needs no sign-in. It refuses:
+
+- a `--host` that is not a Git host of the profile, with the list of its Git hosts (exit 2);
+- an `rvs` that runs from a temporary environment, such as `uvx`, `pipx run`, or a temporary directory, because git would lose the helper when that environment goes away (exit 1, `TemporaryInstallation`). Install `rvs` and run the installed one.
+
+It warns when `git --version` is older than the oldest version the Ravenstash API supports, and when a credential helper configured after its entries, such as a `credential.helper` in a repository's `.git/config`, would also run for a Git host and could store its tokens, or clears the `rvs` helper there.
+
+### The `git-credential-rvs` helper
+
+git runs `git-credential-rvs [--profile NAME] get|store|erase` itself; there is no reason to run it by hand.
+
+- For `get` on a Git host of the profile, it asks the Ravenstash API for a Git token for the Git repository path git names, signed in as other `rvs` commands are: `RVS_TOKEN`, CI federation, or the profile's session, refreshed when needed. It answers `username`, `password`, and `password_expiry_utc`. The selected account plays no part: a Git URL names the same Git repository for everyone.
+- For other hosts and protocols, and for `store` and `erase`, it reads git's request and prints nothing.
+- The token goes only to git. It is never written to a file, a cache, a keyring, or the `rvs` credential store.
+- When it cannot answer, it prints one line starting with `Ravenstash:` on standard error, such as ``Ravenstash: sign in with `rvs auth login` ``, `Ravenstash: Git repository not found or no access`, or, for a path that matches several Git repositories you can read, the server's message with the stable URL of each one. It then answers `quit=1`, so git neither prompts for a password nor asks another helper.
+
+### `rvs ssh-key`
+
+| Command | What it does |
+| --- | --- |
+| `rvs ssh-key add KEY-FILE` | Adds an SSH public key (a `.pub` file) to your account. `-` or no file reads standard input. |
+| `rvs ssh-key add KEY-FILE --title TITLE` | Sets the title (`-t`). By default it is the key's comment, else this computer's host name. |
+| `rvs ssh-key add KEY-FILE --type TYPE` | `authentication` (the default) for Git over SSH, `signing` for signed commits and tags, or `both`. |
+| `rvs ssh-key list` | Lists your SSH keys (`ls` is the same command). `--json FIELDS` prints `createdAt`, `fingerprint`, `id`, `keyBits`, `keyType`, `lastUsedAt`, `title`, or `usage`. |
+| `rvs ssh-key delete KEY` | Deletes a key, named by its ID (`uk_...`) or SHA-256 fingerprint. It asks for confirmation in a terminal; `--yes` (`-y`) skips it and is required without one. |
+| `rvs ssh-key delete KEY --compromised` | Deletes a key that leaked: commits and tags it signed, earlier ones too, stop being verified. |
+
+`rvs ssh-key add` refuses a private key (an OpenSSH, PEM, or PuTTY private key) before sending anything: "This is a private key; it was not sent." It prints the SHA-256 fingerprint it computed and the one Ravenstash reports, as `ssh-keygen -l` prints them.
+
+Adding a key needs an `rvs auth login` sign-in approved in the browser within the last hour. An older one gets `RecentAuthenticationRequired`, printed as the server words it, with exit status 1; `rvs` does not start a sign-in itself. Run `rvs auth login` again, or add the key in the web app. Keys are personal: an access token in `RVS_TOKEN` or a CI job gets `CliSessionRequired`.
+
+In PowerShell:
+
+```powershell
+rvs ssh-key add "$HOME\.ssh\id_ed25519.pub" --title "Work laptop"
+Get-Content "$HOME\.ssh\id_ed25519.pub" | rvs ssh-key add -
+```
+
+### `rvs gpg-key`
+
+| Command | What it does |
+| --- | --- |
+| `rvs gpg-key add KEY-FILE` | Adds an armored GPG public key to your account. `-` or no file reads standard input, for example `gpg --armor --export ann@example.com \| rvs gpg-key add -`. |
+| `rvs gpg-key list` | Lists your GPG keys (`ls` is the same command). `--json FIELDS` prints `createdAt`, `emails`, `expiresAt`, `id`, `keyAlgorithm`, `keyCreatedAt`, `keyId`, `primaryFingerprint`, `revoked`, or `subkeyFingerprints`. |
+| `rvs gpg-key delete KEY` | Deletes a key, named by its key ID, primary fingerprint, or ID (`gk_...`). It asks for confirmation in a terminal; `--yes` (`-y`) skips it and is required without one. |
+| `rvs gpg-key delete KEY --compromised` | Deletes a key that leaked: commits and tags it signed, earlier ones too, stop being verified. |
+
+`rvs gpg-key add` refuses a secret key block, and anything that is not an armored public key block, before sending anything. A signature verifies only when it names one of your verified emails; `add` lists the key's emails and marks those that are not verified. Unlike `gh gpg-key add`, there is no `--title`: Ravenstash names a GPG key by its key ID and emails. Adding a key needs a recent sign-in, as for SSH keys.
+
+The `gpg` pipeline above works in PowerShell too. A key file that Windows PowerShell 5.1 wrote with `>` is UTF-16; `rvs gpg-key add` and `rvs ssh-key add` read it.
 
 ## Accounts and the current repository
 
@@ -493,7 +572,12 @@ Events are comma-separated or repeated: `push`, `create`, `delete`, `pull_reques
   - reads of the credential files in `~/.rvs` (or `RVS_HOME`), and commands that copy or search the whole directory;
   - reads of the value of `RVS_TOKEN`, `RVS_OIDC_TOKEN`, or `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, such as `echo $RVS_TOKEN` (checking whether it is set is allowed);
   - wrapper runs that print their environment or netrc file;
-  - reads of the session from pass, the Secret Service, or the macOS Keychain.
+  - reads of the session from pass, the Secret Service, or the macOS Keychain;
+  - `git credential fill` or `git credential approve` whose input names a Git host;
+  - running `git-credential-rvs`, `git credential-rvs`, or `docker-credential-rvs` directly;
+  - commands and remote URLs that contain a Ravenstash token (`rvs_` followed by a token kind and its secret), including here-documents;
+  - `GIT_TRACE_REDACT` set to a false value together with `GIT_TRACE`, another `GIT_TRACE*` variable, or `GIT_CURL_VERBOSE`.
+- **Git sign-in advice, in every mode:** when a `git` command names an HTTPS address on a Git host and git would not run `git-credential-rvs` for it there, the hook adds context asking the agent to have the user run `rvs auth setup-git`. It reads only the local git configuration, from the agent's working directory. Plain `git` commands are otherwise left alone.
 - **`SessionStart`:** reports the selected profile's local session state (`ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, `token_env`, `ci_federation`, or `unknown`) as context, with the action to take. It reads only profile metadata and store state, never a secret, and never starts an unlock.
 
 ## Local runtimes and CLI updates

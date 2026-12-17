@@ -590,7 +590,7 @@ install_portable_archive() {
   tar -xzf "${temporary_directory}/${archive_name}" -C "$extracted"
   local archive_root="${extracted}/${archive_prefix}"
   local launcher
-  for launcher in rvs ravenstash docker-credential-rvs; do
+  for launcher in rvs ravenstash docker-credential-rvs git-credential-rvs; do
     [[ -f "${archive_root}/${launcher}" && ! -L "${archive_root}/${launcher}" && -x "${archive_root}/${launcher}" ]] \
       || fail "the portable archive is missing its ${launcher} launcher"
   done
@@ -605,7 +605,7 @@ install_portable_archive() {
     --bin-directory "$bin_directory"
 
   local command_name command_path
-  for command_name in rvs ravenstash docker-credential-rvs; do
+  for command_name in rvs ravenstash docker-credential-rvs git-credential-rvs; do
     command_path="${bin_directory}/${command_name}"
     if [[ -e "$command_path" && ! -L "$command_path" ]]; then
       fail "${command_path} exists and is not an installer-owned symlink"
@@ -625,6 +625,7 @@ install_portable_archive() {
     as_root ln -sfn "${install_root}/current/rvs" "${bin_directory}/rvs"
     as_root ln -sfn "${install_root}/current/ravenstash" "${bin_directory}/ravenstash"
     as_root ln -sfn "${install_root}/current/docker-credential-rvs" "${bin_directory}/docker-credential-rvs"
+    as_root ln -sfn "${install_root}/current/git-credential-rvs" "${bin_directory}/git-credential-rvs"
   else
     install -d -m 0755 "$install_root" "$bin_directory"
     if [[ -e "${install_root}/current" && ! -L "${install_root}/current" ]]; then
@@ -638,6 +639,7 @@ install_portable_archive() {
     ln -sfn "${install_root}/current/rvs" "${bin_directory}/rvs"
     ln -sfn "${install_root}/current/ravenstash" "${bin_directory}/ravenstash"
     ln -sfn "${install_root}/current/docker-credential-rvs" "${bin_directory}/docker-credential-rvs"
+    ln -sfn "${install_root}/current/git-credential-rvs" "${bin_directory}/git-credential-rvs"
   fi
   "${bin_directory}/rvs" --version >/dev/null
   say "installed rvs ${selected_release_version} in ${install_directory}"

@@ -1,0 +1,739 @@
+"""`rvs auth setup-git` and the reading of git's credential helper configuration."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from typing import TYPE_CHECKING
+
+import pytest
+from code_support import CODE_META, GLOBAL_HOST, INTERNAL_HOST, CodeEnv
+from rvs import config as cfg_mod
+from rvs import output
+from rvs.cli import app
+from rvs.code import credential_config, gitlocal, setup_git
+from typer.testing import CliRunner
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+runner = CliRunner()
+DEV_META = {
+    **CODE_META,
+    "git_hosts": {"internal": "http://localhost:6021", "global": "http://localhost:6022"},
+}
+
+
+@pytest.fixture
+def install(code_env: CodeEnv, monkeypatch) -> Path:
+    """An installed rvs with its launchers, outside any temporary directory."""
+    bin_dir = code_env.tmp_path / "install" / "bin"
+    bin_dir.mkdir(parents=True)
+    for name in ("rvs", "git-credential-rvs"):
+        launcher = bin_dir / name
+        launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+        launcher.chmod(0o755)
+    monkeypatch.setattr(setup_git, "running_program", lambda: str(bin_dir / "rvs"))
+    monkeypatch.setattr(setup_git, "_temporary_directories", lambda: [])
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    return bin_dir / "git-credential-rvs"
+
+
+def invoke(*args: str, root_json: bool = False):
+    argv = ["--json"] if root_json else []
+    result = runner.invoke(app, [*argv, "auth", "setup-git", *args])
+    output.set_json(False)
+    return result
+
+
+def git_config(*args: str, cwd: Path | None = None) -> str:
+    completed = subprocess.run(
+        ["git", "config", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=cwd,
+        env=dict(os.environ),
+    )
+    return completed.stdout
+
+
+def credential_entries() -> list[str]:
+    """Every ``credential.*`` entry of the global file, in order."""
+    listing = git_config("--global", "--get-regexp", r"^credential\.")
+    return listing.splitlines()
+
+
+def own_entries(base_url: str, launcher: Path, profile: str | None = None) -> list[str]:
+    helper = f"!'{launcher}'" + (f" --profile {profile}" if profile else "")
+    return [
+        f"credential.{base_url}.helper ",
+        f"credential.{base_url}.helper {helper}",
+        f"credential.{base_url}.usehttppath true",
+    ]
+
+
+def add_profile(name: str, code_meta: dict | None = DEV_META, *, default: str | None = None):
+    cfg = cfg_mod.load()
+    cfg.profiles[name] = cfg_mod.ProfileConfig(
+        api_url="https://api.other.test",
+        code=cfg_mod.parse_code_endpoints(code_meta, profile_name=name) if code_meta else None,
+    )
+    if default is not None:
+        cfg.default_profile = default
+    cfg_mod.save(cfg)
+
+
+# ── Writing the entries ──────────────────────────────────────────────────────
+
+
+def test_setup_git_writes_three_entries_per_git_host(code_env: CodeEnv, install: Path) -> None:
+    before = code_env.git_config.read_text(encoding="utf-8")
+
+    result = invoke()
+
+    assert result.exit_code == 0, result.output
+    assert "Configured git for git.rvsta.sh and git.ravenstash.com." in result.stdout
+    assert credential_entries() == [
+        *own_entries(INTERNAL_HOST, install),
+        *own_entries(GLOBAL_HOST, install),
+    ]
+    text = code_env.git_config.read_text(encoding="utf-8")
+    assert text.startswith(before)
+    assert 'ravenstash.com"' not in text.replace("git.ravenstash.com", "")
+
+
+def test_setup_git_rerun_replaces_exactly_its_entries(code_env: CodeEnv, install: Path) -> None:
+    git_config("--global", "--add", f"credential.{INTERNAL_HOST}.helper", "osxkeychain")
+    git_config("--global", "credential.helper", "store")
+    assert invoke().exit_code == 0
+    first = credential_entries()
+
+    result = invoke()
+
+    assert result.exit_code == 0, result.output
+    assert credential_entries() == first
+    assert f"credential.{INTERNAL_HOST}.helper osxkeychain" in first
+    assert "credential.helper store" in first
+    assert first.count(f"credential.{INTERNAL_HOST}.usehttppath true") == 1
+
+
+def test_setup_git_rerun_replaces_an_older_launcher_path(code_env: CodeEnv, install: Path) -> None:
+    git_config("--global", "--add", f"credential.{INTERNAL_HOST}.helper", "")
+    git_config(
+        "--global", "--add", f"credential.{INTERNAL_HOST}.helper", "!'/old/git-credential-rvs'"
+    )
+
+    assert invoke("--host", "git.rvsta.sh").exit_code == 0
+
+    assert credential_entries() == own_entries(INTERNAL_HOST, install)
+
+
+def test_unset_removes_exactly_the_entries(code_env: CodeEnv, install: Path) -> None:
+    git_config("--global", "--add", f"credential.{INTERNAL_HOST}.helper", "osxkeychain")
+    git_config("--global", f"credential.{GLOBAL_HOST}.username", "ann")
+    assert invoke().exit_code == 0
+
+    result = invoke("--unset")
+
+    assert result.exit_code == 0, result.output
+    assert "Removed the rvs credential helper for git.rvsta.sh and git.ravenstash.com." in (
+        result.stdout
+    )
+    assert credential_entries() == [
+        f"credential.{INTERNAL_HOST}.helper osxkeychain",
+        f"credential.{GLOBAL_HOST}.username ann",
+    ]
+    assert "[user]" in code_env.git_config.read_text(encoding="utf-8")
+    # Nothing left to remove is not an error.
+    assert invoke("--unset").exit_code == 0
+
+
+def test_unset_keeps_a_use_http_path_set_to_another_value(code_env: CodeEnv, install: Path) -> None:
+    git_config("--global", f"credential.{INTERNAL_HOST}.useHttpPath", "false")
+
+    assert invoke("--unset").exit_code == 0
+
+    assert credential_entries() == [f"credential.{INTERNAL_HOST}.usehttppath false"]
+
+
+def test_unset_needs_no_installed_launcher(code_env: CodeEnv, monkeypatch) -> None:
+    monkeypatch.setattr(setup_git, "running_program", lambda: None)
+    monkeypatch.setattr(setup_git, "launcher_candidates", lambda program, windows=None: [])
+
+    assert invoke("--unset").exit_code == 0
+
+
+# ── Hosts ────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "host", ["git.ravenstash.com", "https://git.ravenstash.com/", "GIT.RAVENSTASH.COM"]
+)
+def test_host_limits_the_git_hosts(code_env: CodeEnv, install: Path, host: str) -> None:
+    result = invoke("--host", host)
+
+    assert result.exit_code == 0, result.output
+    assert "Configured git for git.ravenstash.com." in result.stdout
+    assert credential_entries() == own_entries(GLOBAL_HOST, install)
+
+
+def test_hostname_is_an_alias_and_repeats(code_env: CodeEnv, install: Path) -> None:
+    result = invoke("--hostname", "git.rvsta.sh", "--host", "git.rvsta.sh")
+
+    assert result.exit_code == 0, result.output
+    assert credential_entries() == own_entries(INTERNAL_HOST, install)
+
+
+@pytest.mark.parametrize(
+    "host", ["ravenstash.com", "app.ravenstash.com", "http://git.rvsta.sh", "github.com"]
+)
+def test_other_hosts_are_refused(code_env: CodeEnv, install: Path, host: str) -> None:
+    result = invoke("--host", host)
+
+    assert result.exit_code == 2
+    assert f"{host} is not a Git host of profile 'default'." in result.stderr
+    assert "Its Git hosts are git.rvsta.sh and git.ravenstash.com." in result.stderr
+    assert credential_entries() == []
+
+
+def test_refused_host_in_json(code_env: CodeEnv, install: Path) -> None:
+    result = invoke("--host", "ravenstash.com", "--json")
+
+    assert result.exit_code == 2
+    envelope = json.loads(result.stderr)
+    assert envelope["code"] == "UnknownGitHost"
+    assert envelope["details"] == {
+        "host": "ravenstash.com",
+        "git_hosts": [INTERNAL_HOST, GLOBAL_HOST],
+    }
+
+
+def test_discovered_http_hosts_with_ports(code_env: CodeEnv, install: Path) -> None:
+    code_env.write_profile(code_meta=DEV_META)
+
+    result = invoke("--host", "localhost:6022")
+
+    assert result.exit_code == 0, result.output
+    assert "Configured git for localhost:6022." in result.stdout
+    assert credential_entries() == own_entries("http://localhost:6022", install)
+    assert setup_git.select_hosts(["localhost"], ["http://localhost:6021"], "p") == [
+        "http://localhost:6021"
+    ]
+    with pytest.raises(setup_git.UsageError):
+        setup_git.select_hosts(
+            ["localhost"], ["http://localhost:6021", "http://localhost:6022"], "p"
+        )
+
+
+def test_profile_without_global_git_host(code_env: CodeEnv, install: Path) -> None:
+    code_env.write_profile(
+        code_meta={**CODE_META, "git_hosts": {"internal": INTERNAL_HOST, "global": None}}
+    )
+
+    result = invoke()
+
+    assert result.exit_code == 0, result.output
+    assert "Configured git for git.rvsta.sh." in result.stdout
+    assert credential_entries() == own_entries(INTERNAL_HOST, install)
+
+
+# ── Profiles ─────────────────────────────────────────────────────────────────
+
+
+def test_non_default_profile_is_named_in_the_helper(code_env: CodeEnv, install: Path) -> None:
+    add_profile("staging")
+
+    result = invoke("--profile", "staging")
+
+    assert result.exit_code == 0, result.output
+    assert "Configured git for localhost:6021 and localhost:6022." in result.stdout
+    assert credential_entries() == [
+        *own_entries("http://localhost:6021", install, "staging"),
+        *own_entries("http://localhost:6022", install, "staging"),
+    ]
+
+
+def test_selected_profile_from_the_environment(
+    code_env: CodeEnv, install: Path, monkeypatch
+) -> None:
+    add_profile("staging")
+    monkeypatch.setenv("RVS_PROFILE", "staging")
+
+    assert invoke("-p", "staging", "--host", "localhost:6021").exit_code == 0
+    assert invoke("--host", "localhost:6022").exit_code == 0
+
+    assert credential_entries() == [
+        *own_entries("http://localhost:6021", install, "staging"),
+        *own_entries("http://localhost:6022", install, "staging"),
+    ]
+
+
+def test_the_default_profile_needs_no_flag(code_env: CodeEnv, install: Path) -> None:
+    add_profile("work", default="work")
+
+    assert invoke("--profile", "work", "--host", "localhost:6021").exit_code == 0
+
+    assert credential_entries() == own_entries("http://localhost:6021", install)
+
+
+def test_profile_names_are_quoted_for_the_shell(code_env: CodeEnv, install: Path) -> None:
+    add_profile("ann's work")
+
+    assert invoke("-p", "ann's work", "--host", "localhost:6021").exit_code == 0
+
+    helper = git_config("--global", "--get-all", "credential.http://localhost:6021.helper")
+    assert helper.splitlines()[-1] == f"!'{install}' --profile 'ann'\\''s work'"
+
+
+def test_needs_no_sign_in_or_saved_profile(code_env: CodeEnv, install: Path) -> None:
+    cfg_mod.CONFIG_FILE.unlink()
+
+    result = invoke()
+
+    assert result.exit_code == 0, result.output
+    assert credential_entries() == [
+        *own_entries(INTERNAL_HOST, install),
+        *own_entries(GLOBAL_HOST, install),
+    ]
+    assert code_env.requests() == []
+
+
+def test_unsaved_named_profile_uses_the_production_git_hosts(
+    code_env: CodeEnv, install: Path
+) -> None:
+    result = invoke("-p", "later", "--host", "git.rvsta.sh")
+
+    assert result.exit_code == 0, result.output
+    assert credential_entries() == own_entries(INTERNAL_HOST, install, "later")
+
+
+# ── Helper command and quoting ───────────────────────────────────────────────
+
+
+def test_helper_command_quotes_posix_paths() -> None:
+    assert setup_git.helper_command("/usr/local/bin/git-credential-rvs", None, windows=False) == (
+        "!'/usr/local/bin/git-credential-rvs'"
+    )
+    assert setup_git.helper_command("/home/o'neil/bin/git-credential-rvs", "ci", windows=False) == (
+        "!'/home/o'\\''neil/bin/git-credential-rvs' --profile ci"
+    )
+
+
+def test_helper_command_uses_forward_slashes_on_windows() -> None:
+    launcher = r"C:\Users\Ann O'Neil\AppData\Local\Programs\Ravenstash\git-credential-rvs.exe"
+
+    assert setup_git.helper_command(launcher, None, windows=True) == (
+        "!'C:/Users/Ann O'\\''Neil/AppData/Local/Programs/Ravenstash/git-credential-rvs.exe'"
+    )
+    assert setup_git.helper_command(r"D:\rvs\git-credential-rvs.exe", "work", windows=True) == (
+        "!'D:/rvs/git-credential-rvs.exe' --profile work"
+    )
+
+
+def test_helper_command_runs_in_the_shell_git_uses(tmp_path: Path) -> None:
+    launcher = tmp_path / "it's here" / "git-credential-rvs"
+    launcher.parent.mkdir()
+    launcher.write_text('#!/bin/sh\nprintf "%s|" "$@"\n', encoding="utf-8")
+    launcher.chmod(0o755)
+    command = setup_git.helper_command(str(launcher), "a b", windows=False)
+
+    completed = subprocess.run(
+        ["sh", "-c", f"{command[1:]} get"], capture_output=True, text=True, check=True
+    )
+
+    assert completed.stdout == "--profile|a b|get|"
+
+
+def test_windows_launcher_name(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    program = str(tmp_path / "rvs.exe")
+
+    assert setup_git.launcher_candidates(program, windows=True) == [
+        str(tmp_path / "git-credential-rvs.exe")
+    ]
+    assert setup_git.launcher_candidates(program, windows=False) == [
+        str(tmp_path / "git-credential-rvs")
+    ]
+
+
+# ── Locating the launcher ────────────────────────────────────────────────────
+
+
+def test_running_program_keeps_symlinks(tmp_path: Path, monkeypatch) -> None:
+    real = tmp_path / "lib" / "rvs"
+    real.parent.mkdir()
+    real.write_text("", encoding="utf-8")
+    link = tmp_path / "bin" / "rvs"
+    link.parent.mkdir()
+    link.symlink_to(real)
+    monkeypatch.setattr(sys, "argv", [str(link)])
+
+    assert setup_git.running_program() == str(link)
+
+
+def test_running_program_from_a_relative_path(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "rvs").write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", [os.path.join("bin", "rvs")])
+
+    assert setup_git.running_program() == str(tmp_path / "bin" / "rvs")
+
+
+def test_running_program_found_on_path(tmp_path: Path, monkeypatch) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    program = bin_dir / "rvs"
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setattr(sys, "argv", ["rvs"])
+
+    assert setup_git.running_program() == str(program)
+
+
+def test_running_program_falls_back_to_the_frozen_executable(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["rvs"])
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "rvs"))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+    assert setup_git.running_program() == str(tmp_path / "rvs")
+
+    monkeypatch.setattr(sys, "frozen", False)
+    assert setup_git.running_program() is None
+    monkeypatch.setattr(sys, "argv", [])
+    assert setup_git.running_program() is None
+
+
+def test_python_module_run_uses_the_environment_scripts(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "venv" / "bin" / "python"))
+
+    assert setup_git.launcher_candidates(str(tmp_path / "src" / "rvs" / "__main__.py")) == [
+        str(tmp_path / "src" / "rvs" / "git-credential-rvs"),
+        str(tmp_path / "venv" / "bin" / "git-credential-rvs"),
+    ]
+
+
+def test_missing_launcher_is_reported(code_env: CodeEnv, install: Path) -> None:
+    install.unlink()
+
+    result = invoke("--json")
+
+    assert result.exit_code == 1
+    envelope = json.loads(result.stderr)
+    assert envelope["code"] == "CredentialHelperNotFound"
+    assert str(install.parent) in envelope["message"]
+    assert "rvs update --apply" in envelope["hint"]
+    assert credential_entries() == []
+
+
+# ── Temporary installations ──────────────────────────────────────────────────
+
+
+def test_temporary_directory_launcher_is_refused(code_env: CodeEnv, install: Path, monkeypatch):
+    monkeypatch.setattr(setup_git, "_temporary_directories", lambda: [str(code_env.tmp_path)])
+
+    result = invoke()
+
+    assert result.exit_code == 1
+    assert "rvs runs from a temporary directory" in result.stderr
+    assert "Install rvs (https://docs.ravenstash.com/cli/overview/)" in result.stderr
+    assert credential_entries() == []
+
+
+@pytest.mark.parametrize(
+    ("path", "where"),
+    [
+        ("/home/ann/.cache/uv/archive-v0/Xa1b/bin/git-credential-rvs", "uvx"),
+        ("/home/ann/.cache/uv/builds-v0/.tmpQ/bin/git-credential-rvs", "uvx"),
+        ("/Users/ann/Library/Caches/uv/archive-v0/x/bin/git-credential-rvs", "uvx"),
+        ("/home/ann/.local/pipx/.cache/0123abcd/bin/git-credential-rvs", "pipx run"),
+        ("/home/ann/.cache/pipx/0123abcd/bin/git-credential-rvs", "pipx run"),
+        ("/home/ann/.local/bin/git-credential-rvs", None),
+        ("/usr/bin/git-credential-rvs", None),
+        ("/home/ann/.local/share/pipx/venvs/ravenstash-cli/bin/git-credential-rvs", None),
+        ("/home/ann/.local/share/uv/tools/ravenstash-cli/bin/git-credential-rvs", None),
+    ],
+)
+def test_temporary_location(path: str, where: str | None, monkeypatch) -> None:
+    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+    monkeypatch.setattr(setup_git, "_temporary_directories", lambda: ["/nonexistent-tmp"])
+
+    assert setup_git.temporary_location(path) == where
+
+
+def test_temporary_location_in_a_custom_uv_cache(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uvcache"))
+    monkeypatch.setattr(setup_git, "_temporary_directories", lambda: [])
+
+    assert setup_git.temporary_location(str(tmp_path / "uvcache" / "x" / "rvs")) == "uvx"
+    assert setup_git.temporary_location(str(tmp_path / "other" / "rvs")) is None
+
+
+def test_temporary_location_in_the_system_temporary_directory(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+    monkeypatch.setattr(setup_git, "_temporary_directories", lambda: [str(tmp_path)])
+
+    assert setup_git.temporary_location(str(tmp_path / "x" / "rvs")) == "a temporary directory"
+
+
+def test_default_temporary_directories() -> None:
+    assert setup_git._temporary_directories() == [tempfile.gettempdir()]
+
+
+# ── Warnings ─────────────────────────────────────────────────────────────────
+
+
+def test_old_git_is_warned_about(code_env: CodeEnv, install: Path, monkeypatch) -> None:
+    monkeypatch.setattr(gitlocal, "git_version", lambda: (2, 25, 1))
+
+    result = invoke()
+
+    assert result.exit_code == 0
+    assert "git 2.25.1 is older than 2.30.0" in result.stderr
+
+    result = invoke("--json")
+    assert json.loads(result.stdout)["warnings"] == [
+        "git 2.25.1 is older than 2.30.0, the oldest Git version Ravenstash supports; update Git."
+    ]
+
+
+def test_no_version_warning_without_a_minimum(code_env: CodeEnv, install: Path, monkeypatch):
+    code_env.write_profile(code_meta={**CODE_META, "minimum_git_version": None})
+    monkeypatch.setattr(gitlocal, "git_version", lambda: (2, 1, 0))
+
+    result = invoke()
+
+    assert result.exit_code == 0
+    assert result.stderr == ""
+
+
+def test_later_repository_helper_is_warned_about(code_env: CodeEnv, install: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(code_env.work)], check=True, env=dict(os.environ))
+    git_config("credential.helper", "cache", cwd=code_env.work)
+    git_config("--add", f"credential.{GLOBAL_HOST}.helper", "", cwd=code_env.work)
+
+    result = invoke("--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["warnings"] == [
+        "git also runs the credential helper `cache` (from .git/config) for git.rvsta.sh "
+        "after git-credential-rvs, and it could store the Git tokens rvs mints; remove that "
+        "entry or limit it to other hosts.",
+        "An empty credential helper entry in .git/config comes after the one rvs wrote, so "
+        "git does not run git-credential-rvs for git.ravenstash.com in this directory.",
+    ]
+    human = invoke()
+    assert "git also runs the credential helper `cache`" in human.stderr
+    assert "Configured git for git.rvsta.sh and git.ravenstash.com." in human.stdout
+
+
+def test_earlier_helpers_are_cleared_without_warning(code_env: CodeEnv, install: Path) -> None:
+    git_config("--global", "credential.helper", "store")
+
+    result = invoke()
+
+    assert result.exit_code == 0
+    assert result.stderr == ""
+
+
+# ── JSON and failures ────────────────────────────────────────────────────────
+
+
+def test_json_output(code_env: CodeEnv, install: Path) -> None:
+    result = invoke("--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "hosts": [INTERNAL_HOST, GLOBAL_HOST],
+        "helper": f"!'{install}'",
+        "config_file": str(code_env.git_config),
+        "profile": "default",
+        "unset": False,
+        "warnings": [],
+    }
+
+
+def test_root_json_and_unset(code_env: CodeEnv, install: Path) -> None:
+    result = invoke("--unset", "--host", "git.rvsta.sh", root_json=True)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "hosts": [INTERNAL_HOST],
+        "helper": None,
+        "config_file": str(code_env.git_config),
+        "profile": "default",
+        "unset": True,
+        "warnings": [],
+    }
+
+
+def test_git_missing(code_env: CodeEnv, install: Path, monkeypatch) -> None:
+    monkeypatch.setattr(gitlocal, "find_program", lambda name: None)
+
+    result = invoke()
+
+    assert result.exit_code == 1
+    assert "git is not installed or not on PATH." in result.stderr
+
+
+def test_git_config_failure(code_env: CodeEnv, install: Path, monkeypatch) -> None:
+    broken = code_env.tmp_path / "gitconfig-directory"
+    broken.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(broken))
+
+    result = invoke("--json")
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["code"] == "GitFailed"
+
+
+def test_global_config_file_fallbacks(tmp_path: Path, monkeypatch) -> None:
+    empty = tmp_path / "empty-gitconfig"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    assert setup_git.global_config_file() == str(empty)
+
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    assert setup_git.global_config_file() == str(tmp_path / ".gitconfig")
+
+    (tmp_path / "xdg" / "git").mkdir(parents=True)
+    (tmp_path / "xdg" / "git" / "config").write_text("", encoding="utf-8")
+    assert setup_git.global_config_file() == str(tmp_path / "xdg" / "git" / "config")
+
+
+def test_help_lists_setup_git_under_auth() -> None:
+    result = runner.invoke(app, ["auth", "--help"])
+
+    assert "setup-git" in result.stdout
+
+
+# ── git's credential helper configuration ────────────────────────────────────
+
+
+def entry(key: str, value: str, origin: str = "file:/home/ann/.gitconfig"):
+    return credential_config.HelperEntry("global", origin, key, value)
+
+
+def test_parse_entries() -> None:
+    listing = (
+        "global\0file:/h/.gitconfig\0credential.https://git.rvsta.sh.helper\n\0"
+        "local\0file:.git/config\0credential.helper\ncache --timeout=60\0"
+        "command\0command line:\0credential.https://x.helper\nstore\0"
+    )
+
+    entries = credential_config.parse_entries(listing)
+
+    assert entries == [
+        credential_config.HelperEntry(
+            "global", "file:/h/.gitconfig", "credential.https://git.rvsta.sh.helper", ""
+        ),
+        credential_config.HelperEntry(
+            "local", "file:.git/config", "credential.helper", "cache --timeout=60"
+        ),
+        credential_config.HelperEntry(
+            "command", "command line:", "credential.https://x.helper", "store"
+        ),
+    ]
+    assert entries[0].url == "https://git.rvsta.sh"
+    assert entries[1].url is None
+    assert entries[1].location == ".git/config"
+    assert entries[2].location == "command line:"
+    assert credential_config.parse_entries("") == []
+    assert credential_config.parse_entries("global\0f\0credential.username\nann\0") == []
+
+
+@pytest.mark.parametrize(
+    ("url", "applies"),
+    [
+        (None, True),
+        ("https://git.rvsta.sh", True),
+        ("https://git.rvsta.sh/", True),
+        ("https://git.rvsta.sh:443", True),
+        ("https://GIT.rvsta.sh/in/", True),
+        ("https://*.rvsta.sh", True),
+        ("https://ann@git.rvsta.sh", True),
+        ("https://*.sh", False),
+        ("http://git.rvsta.sh", False),
+        ("https://git.rvsta.sh:8443", False),
+        ("https://rvsta.sh", False),
+        ("https://git.rvsta.sh:bad", False),
+        ("git.rvsta.sh", False),
+    ],
+)
+def test_url_applies(url: str | None, applies: bool) -> None:
+    assert credential_config.url_applies(url, "https://git.rvsta.sh") is applies
+
+
+def test_url_applies_with_ports() -> None:
+    assert credential_config.url_applies("http://localhost:6021", "http://localhost:6021")
+    assert not credential_config.url_applies("http://localhost", "http://localhost:6021")
+    assert credential_config.url_applies("http://localhost:80", "http://localhost")
+
+
+def test_effective_helpers_follow_git_order() -> None:
+    rvs = entry("credential.https://git.rvsta.sh.helper", "!'/bin/git-credential-rvs'")
+    entries = [
+        entry("credential.helper", "manager"),
+        entry("credential.https://git.rvsta.sh.helper", ""),
+        rvs,
+        entry("credential.https://other.test.helper", "store"),
+        entry("credential.helper", "cache", "file:.git/config"),
+    ]
+
+    helpers = credential_config.effective_helpers(entries, "https://git.rvsta.sh")
+
+    assert [item.value for item in helpers] == ["!'/bin/git-credential-rvs'", "cache"]
+    assert credential_config.rvs_helper_active(helpers)
+    assert [item.value for item in credential_config.helpers_after_rvs(helpers)] == ["cache"]
+    assert credential_config.helpers_after_rvs([entry("credential.helper", "store")]) == []
+    assert not credential_config.rvs_helper_active(
+        credential_config.effective_helpers(
+            [*entries, entry("credential.helper", "")], "https://git.rvsta.sh"
+        )
+    )
+
+
+def test_helper_entries_without_git(monkeypatch) -> None:
+    monkeypatch.setattr(credential_config, "find_program", lambda name: None)
+
+    assert credential_config.helper_entries() is None
+
+
+def test_helper_entries_when_git_fails(tmp_path: Path, monkeypatch) -> None:
+    fake = tmp_path / "git"
+    fake.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setattr(credential_config, "find_program", lambda name: str(fake))
+    assert credential_config.helper_entries() is None
+
+    def broken(*args, **kwargs):
+        raise OSError("no")
+
+    monkeypatch.setattr(credential_config.subprocess, "run", broken)
+    assert credential_config.helper_entries() is None
+
+
+def test_helper_entries_reads_git(code_env: CodeEnv) -> None:
+    assert credential_config.helper_entries() == []
+    git_config("--global", "credential.helper", "store")
+
+    assert credential_config.helper_entries() == [
+        credential_config.HelperEntry(
+            "global", f"file:{code_env.git_config}", "credential.helper", "store"
+        )
+    ]
+
+
+def test_no_helper_warnings_when_git_config_cannot_be_read(monkeypatch) -> None:
+    monkeypatch.setattr(credential_config, "helper_entries", lambda cwd=None: None)
+
+    assert setup_git.helper_warnings([INTERNAL_HOST]) == []

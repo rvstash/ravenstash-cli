@@ -209,6 +209,7 @@ jobs:
               rvs --help >/dev/null
               ravenstash --version
               test -x /usr/bin/docker-credential-rvs
+              test -x /usr/bin/git-credential-rvs
               test -e "/usr/lib/${RAVENSTASH_CLI_PACKAGE}/_internal/libpython3.14.so.1.0"
             '
 
@@ -325,6 +326,7 @@ jobs:
           ./result/bin/rvs --help >/dev/null
           test "$(./result/bin/ravenstash --version)" = "$(./result/bin/rvs --version)"
           test -x ./result/bin/docker-credential-rvs
+          test -x ./result/bin/git-credential-rvs
 
   secret-scan:
     name: Secret scan

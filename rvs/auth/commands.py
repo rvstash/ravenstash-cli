@@ -15,6 +15,8 @@ from .. import output
 from ..account.commands import identity_display, identity_federation, payload_display_name
 from ..api import platform_path
 from ..client import ApiClient, ApiError, ApiRouteRetiredError
+from ..code import CODE_COMMANDS_HIDDEN
+from ..code.errors import code_command
 from ..interactive import select_index
 from . import control, os_keyring, stores
 from .device import perform_device_login
@@ -884,6 +886,43 @@ def whoami(
 
 def _text(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+@app.command("setup-git", hidden=CODE_COMMANDS_HIDDEN)
+@code_command
+def setup_git(
+    hosts: list[str] | None = typer.Option(
+        None,
+        "--host",
+        "--hostname",
+        metavar="HOST",
+        help="Configure only this Git host of the profile (repeatable). Default: all of them.",
+    ),
+    unset: bool = typer.Option(
+        False, "--unset", help="Remove the entries `rvs auth setup-git` wrote, and nothing else."
+    ),
+    profile: str | None = typer.Option(
+        None, "--profile", "-p", help="Local profile whose Git hosts to use (default: selected)."
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Print the hosts, helper, and git config file as JSON."
+    ),
+) -> None:
+    """Configure git to get Git tokens for Ravenstash Code from rvs.
+
+    For each Git host, writes three entries in the global git configuration:
+    an empty credential helper, which stops helpers configured earlier from
+    seeing Ravenstash Git tokens; the git-credential-rvs launcher installed
+    next to this rvs; and useHttpPath=true. Running it again replaces exactly
+    these entries, and --unset removes them. git then clones, fetches, and
+    pushes over HTTPS with a short-lived token for each Git repository, which
+    is never written to disk. Needs no sign-in.
+    """
+    if json_output:
+        output.set_json(True)
+    from ..code import setup_git as setup_git_mod
+
+    setup_git_mod.report(setup_git_mod.setup_git(hosts or [], unset=unset, profile=profile))
 
 
 @ci_app.command("check")

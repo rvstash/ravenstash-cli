@@ -33,7 +33,7 @@ from rvs.portable_update import (
 from rvs.update_trust import VerificationError, _release_key, verify_detached
 
 
-COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs")
+COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs", "git-credential-rvs")
 
 
 @pytest.fixture(autouse=True)
@@ -206,6 +206,7 @@ def test_posix_activation_rolls_back_before_replacing_an_unowned_command(
     (installation.bin / "rvs").write_text("not installer owned\n", encoding="utf-8")
     (installation.bin / "ravenstash").symlink_to(old / "ravenstash")
     (installation.bin / "docker-credential-rvs").symlink_to(old / "docker-credential-rvs")
+    (installation.bin / "git-credential-rvs").symlink_to(old / "git-credential-rvs")
 
     extracted = tmp_path / "new"
     extracted.mkdir()
@@ -216,7 +217,7 @@ def test_posix_activation_rolls_back_before_replacing_an_unowned_command(
         activate_posix(extracted, installation, "0.15.4")
 
     assert (installation.bin / "rvs").read_text(encoding="utf-8") == "not installer owned\n"
-    for alias in ("ravenstash", "docker-credential-rvs"):
+    for alias in ("ravenstash", "docker-credential-rvs", "git-credential-rvs"):
         assert (installation.bin / alias).readlink() == old / alias
     assert not (installation.root / "current").exists()
     assert not (installation.root / "0.15.4").exists()
@@ -900,7 +901,7 @@ def test_extract_release_accepts_every_published_archive_layout(
     assert (extracted / "_internal" / "rvs" / "resources" / SIGNING_KEY_NAME).is_file()
 
 
-@pytest.mark.parametrize("alias", ["ravenstash", "docker-credential-rvs"])
+@pytest.mark.parametrize("alias", ["ravenstash", "docker-credential-rvs", "git-credential-rvs"])
 def test_extract_release_rejects_a_bundle_whose_alias_is_a_link(tmp_path: Path, alias: str) -> None:
     # Installed clients refuse link members, so a release must never ship one.
     version, target = "0.15.4", "linux-amd64"

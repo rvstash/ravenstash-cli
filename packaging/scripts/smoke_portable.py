@@ -13,7 +13,7 @@ from release_identity import ASSET_STEM
 
 
 ROOT = Path(__file__).resolve().parents[2]
-COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs")
+COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs", "git-credential-rvs")
 
 
 def _reported_version(executable: Path, environment: dict[str, str]) -> str:
@@ -96,6 +96,17 @@ def main() -> None:
     )
     if status.returncode != 1:
         raise SystemExit(f"unexpected unauthenticated status exit code: {status.returncode}")
+    # The Git credential helper answers nothing for a host that is not a Ravenstash Git host.
+    helper = subprocess.run(
+        [str(bundle / f"git-credential-rvs{suffix}"), "get"],
+        input="protocol=https\nhost=example.com\n\n",
+        check=False,
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    if (helper.returncode, helper.stdout) != (0, ""):
+        raise SystemExit(f"unexpected Git credential helper answer: {helper.returncode}")
     archive_suffix = ".zip" if identity.group("target").startswith("windows-") else ".tar.gz"
     archive = (
         Path(sys.argv[2]).resolve()

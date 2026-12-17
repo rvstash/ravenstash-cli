@@ -4,7 +4,7 @@ This directory contains the cross-platform packaging path for the Ravenstash CLI
 
 ## Release identity
 
-The CLI is published as the `ravenstash-cli` package and installs the `rvs`, `ravenstash`, and `docker-credential-rvs` commands. Every name under which it is built, published, and updated has one source:
+The CLI is published as the `ravenstash-cli` package and installs the `rvs`, `ravenstash`, `docker-credential-rvs`, and `git-credential-rvs` commands. Every name under which it is built, published, and updated has one source:
 
 - [`identity.env`](identity.env) for packaging scripts, repository tooling, and workflows, which load it into each job environment; and
 - [`rvs/identity.py`](../rvs/identity.py) for the running CLI.
@@ -59,6 +59,7 @@ A release also carries `ravenstash-cli-install.ps1`, `ravenstash-cli-source-iden
 ravenstash-cli-v<version>-<target>/rvs
 ravenstash-cli-v<version>-<target>/ravenstash
 ravenstash-cli-v<version>-<target>/docker-credential-rvs
+ravenstash-cli-v<version>-<target>/git-credential-rvs
 ```
 
 The frozen bundle and Debian package expose both `rvs` and the long-form `ravenstash` alias. Portable archives ship each command alias as a regular file, because `rvs update` refuses archives that contain links; the Debian package links its aliases instead. During Debian installation, the post-install script reports an informational notice when an AMD ROCm Validation Suite `rvs` executable is present under `/opt/rocm*`.

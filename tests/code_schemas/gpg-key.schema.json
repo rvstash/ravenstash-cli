@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs gpg-key --json fields",
+  "type": "object",
+  "properties": {
+    "createdAt": {
+      "type": "string"
+    },
+    "emails": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "email",
+          "verified"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "expiresAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "keyAlgorithm": {
+      "type": "string"
+    },
+    "keyCreatedAt": {
+      "type": "string"
+    },
+    "keyId": {
+      "type": "string"
+    },
+    "primaryFingerprint": {
+      "type": "string"
+    },
+    "revoked": {
+      "type": "boolean"
+    },
+    "subkeyFingerprints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "createdAt",
+    "emails",
+    "expiresAt",
+    "id",
+    "keyAlgorithm",
+    "keyCreatedAt",
+    "keyId",
+    "primaryFingerprint",
+    "revoked",
+    "subkeyFingerprints"
+  ],
+  "additionalProperties": false
+}

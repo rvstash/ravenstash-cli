@@ -174,3 +174,27 @@ def test_docker_credential_alias_runs_the_credential_helper(
     entrypoint.main()
 
     assert capsys.readouterr() == ('{"registry.example.test": "robot"}\n', "")
+
+
+@pytest.mark.parametrize("program", ["/usr/local/bin/git-credential-rvs", "git-credential-rvs.exe"])
+def test_git_credential_alias_runs_the_git_credential_helper(
+    monkeypatch, capsys, program: str
+) -> None:
+    monkeypatch.setattr(cli, "app", _refuse_full_cli)
+    monkeypatch.setattr(sys, "argv", [program, "store"])
+    monkeypatch.setattr(sys, "stdin", _BytesStdin(b"protocol=https\nhost=example.com\n\n"))
+
+    entrypoint.main()
+
+    # `store` takes the fast path: nothing is printed and nothing is kept.
+    assert capsys.readouterr() == ("", "")
+
+
+class _BytesStdin:
+    def __init__(self, data: bytes) -> None:
+        import io
+
+        self.buffer = io.BytesIO(data)
+
+    def isatty(self) -> bool:
+        return False

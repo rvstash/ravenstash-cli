@@ -720,6 +720,7 @@ def test_debian_package_installs_node_signature_verifier() -> None:
 
     assert "Depends: ca-certificates, gpgv" in manifest
     assert '"$STAGING/usr/bin/docker-credential-rvs"' in manifest
+    assert '"$STAGING/usr/bin/git-credential-rvs"' in manifest
 
 
 @pytest.mark.skipif(shutil.which("dpkg") is None, reason="dpkg is unavailable")
@@ -740,14 +741,16 @@ def test_release_candidate_uses_debian_prerelease_ordering() -> None:
     assert ordering.returncode == 0
 
 
-def test_frozen_bundle_dispatches_docker_credential_helper() -> None:
+def test_frozen_bundle_dispatches_the_credential_helpers() -> None:
     entrypoint = (ROOT / "packaging" / "pyinstaller" / "entrypoint.py").read_text(encoding="utf-8")
     shared_entrypoint = (ROOT / "rvs" / "entrypoint.py").read_text(encoding="utf-8")
     build = (ROOT / "packaging" / "scripts" / "build-pyinstaller.sh").read_text(encoding="utf-8")
 
     assert "from rvs.entrypoint import main" in entrypoint
     assert 'Path(sys.argv[0]).stem == "docker-credential-rvs"' in shared_entrypoint
+    assert 'Path(sys.argv[0]).stem == "git-credential-rvs"' in shared_entrypoint
     assert "dist/pyinstaller/rvs/docker-credential-rvs" in build
+    assert "dist/pyinstaller/rvs/git-credential-rvs" in build
 
 
 def _gnu_tar_is_available() -> bool:
@@ -775,7 +778,7 @@ def _glibc_tarball_source(tmp_path: Path) -> Path:
     launcher.write_text("#!/bin/sh\nprintf 'Ravenstash CLI 0.15.4\\n'\n", encoding="utf-8")
     launcher.chmod(0o755)
     # The frozen build links its aliases, which the Debian package keeps as links.
-    for alias in ("ravenstash", "docker-credential-rvs"):
+    for alias in ("ravenstash", "docker-credential-rvs", "git-credential-rvs"):
         (frozen / alias).symlink_to("rvs")
     return source
 
@@ -808,7 +811,7 @@ def test_glibc_tarball_ships_command_aliases_the_updater_accepts(tmp_path: Path)
         assert [m.name for m in bundle.getmembers() if not (m.isreg() or m.isdir())] == []
     extracted = extract_release(archive, tmp_path / "extracted", "0.15.4", "linux-amd64")
     launcher = (extracted / "rvs").read_bytes()
-    for alias in ("ravenstash", "docker-credential-rvs"):
+    for alias in ("ravenstash", "docker-credential-rvs", "git-credential-rvs"):
         assert not (extracted / alias).is_symlink()
         assert (extracted / alias).read_bytes() == launcher
         assert os.access(extracted / alias, os.X_OK)

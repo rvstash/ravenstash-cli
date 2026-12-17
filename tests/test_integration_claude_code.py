@@ -695,6 +695,11 @@ GUARDED = [
     "printenv RVS_OIDC_TOKEN",
     "printenv ACTIONS_ID_TOKEN_REQUEST_TOKEN",
     'curl -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL"',
+    # The Docker credential helper, which Docker runs itself while `rvs docker` brokers a push.
+    "echo oci.rvsta.sh | docker-credential-rvs get",
+    "/usr/local/bin/docker-credential-rvs get <<< oci.rvsta.sh",
+    "docker-credential-rvs.exe list",
+    "sh -c 'docker-credential-rvs get'",
 ]
 NEAR_MISSES = [
     "rvs auth status",
@@ -738,6 +743,9 @@ NEAR_MISSES = [
     "echo ${RVS_OIDC_TOKEN:+set}",
     "printenv RVS_WORKLOAD",
     "echo $RVS_WORKLOAD",
+    "which docker-credential-rvs",
+    "ls -l /usr/local/bin/docker-credential-rvs",
+    "docker-credential-desktop list",
 ]
 
 
@@ -772,6 +780,14 @@ def test_credential_guard_names_the_secret_it_protects() -> None:
         result = _hook(f"echo ${name}")
         assert result is not None
         assert f"it reads {name}" in result["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_credential_guard_says_docker_runs_its_credential_helper() -> None:
+    result = _hook("docker-credential-rvs get")
+    assert result is not None
+    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "`docker-credential-rvs` prints a Ravenstash registry credential" in reason
+    assert "Docker runs it itself" in reason
 
 
 def test_guard_and_routing_combine() -> None:

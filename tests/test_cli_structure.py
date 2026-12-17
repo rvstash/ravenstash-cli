@@ -67,7 +67,10 @@ def test_root_help_groups_commands_by_ecosystem() -> None:
         ("Helm tools", ("helm",)),
         ("Artifact management", ("art",)),
         ("Git hosting", ("code",)),
-        ("Account and configuration", ("account", "auth", "profile", "status")),
+        (
+            "Account and configuration",
+            ("account", "auth", "gpg-key", "profile", "ssh-key", "status"),
+        ),
         ("Setup and maintenance", ("runtime", "update")),
     )
 

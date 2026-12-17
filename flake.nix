@@ -71,7 +71,7 @@
           }).overrideAttrs (old: {
             nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.makeWrapper ];
             postFixup = (old.postFixup or "") + ''
-              for command in rvs ravenstash docker-credential-rvs; do
+              for command in rvs ravenstash docker-credential-rvs git-credential-rvs; do
                 wrapProgram "$out/bin/$command" \
                   --set-default SSL_CERT_FILE "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
               done

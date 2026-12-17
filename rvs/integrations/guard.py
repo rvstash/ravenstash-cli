@@ -1,14 +1,18 @@
 """Deny commands that would expose a Ravenstash credential or weaken its storage.
 
 This is defense in depth for agent shells, not a boundary: an agent with a
-shell can find other ways. It reads only the command text.
+shell can find other ways. It reads the command text and, for `git
+credential`, which Git hosts the rvs configuration names.
 """
 
 import fnmatch
 import os
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
+from ..code.hostconfig import known_git_host_origins
 from .detect import (
     _NPM_VALUE_OPTIONS,
     _PNPM_VALUE_OPTIONS,
@@ -20,6 +24,10 @@ from .detect import (
     tool_index,
 )
 from .shell import Command, ShellSyntaxError, Word, assignment_name, is_assignment, split
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
 
 
 # Secrets: an access token, a CI provider's OIDC token, and GitHub's request
@@ -43,6 +51,15 @@ KEYRING_SERVICE = "rvs"
 PASS_PREFIX = "ravenstash"
 
 _RVS = frozenset({"rvs", "ravenstash"})
+# The rvs launchers git and Docker run themselves; called directly, each prints a credential.
+GIT_CREDENTIAL_HELPER = "git-credential-rvs"
+DOCKER_CREDENTIAL_HELPER = "docker-credential-rvs"
+_CREDENTIAL_HELPERS = {
+    GIT_CREDENTIAL_HELPER: f"`{GIT_CREDENTIAL_HELPER}` prints a Ravenstash Git token; "
+    "git runs it itself",
+    DOCKER_CREDENTIAL_HELPER: f"`{DOCKER_CREDENTIAL_HELPER}` prints a Ravenstash registry "
+    "credential; Docker runs it itself",
+}
 _RVS_WRAPPERS = frozenset(
     {"pip", "uv", "twine", "python", "npm", "pnpm", "mvn", "docker", "helm", "oras"}
 )
@@ -87,6 +104,20 @@ _PASS_LISTING = frozenset({"ls", "list", "find", "search"})
 _MACOS_SECRET_READS = frozenset(
     {"find-generic-password", "find-internet-password", "dump-keychain"}
 )
+# A Ravenstash token: an account or session token, or a Git token.
+_TOKEN_TEXT = re.compile(r"rvs_(?:ust|uot|oat|wis|slt|cgt_)[A-Za-z0-9_-]{20,}")
+# git's own options before its subcommand that take a separate value.
+_GIT_VALUE_OPTIONS = frozenset(
+    {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"}
+    | {"--attr-source", "--list-cmds", "--exec-path"}
+)
+# `git credential fill` prints the credential; `approve` gives it to every helper.
+_CREDENTIAL_ACTIONS = {
+    "fill": "`git credential fill` prints the Git token for {host}",
+    "approve": "`git credential approve` hands a Git token for {host} to other credential helpers",
+}
+_TRACE_REDACT = "GIT_TRACE_REDACT"
+_CURL_VERBOSE = "GIT_CURL_VERBOSE"
 
 
 @dataclass(frozen=True)
@@ -95,15 +126,118 @@ class Violation:
     what: str
 
 
-def check(commands: list[Command] | tuple[Command, ...]) -> list[Violation]:
-    """Return the guarded actions in *commands*."""
+def check(commands: list[Command] | tuple[Command, ...], text: str = "") -> list[Violation]:
+    """Return the guarded actions in *commands*, split from *text*.
+
+    *text*, the whole command as written, also covers here-documents, which
+    are not part of any command's words.
+    """
     in_rvs_home = any(_changes_into_rvs_home(command) for command in commands)
+    whole = text or "\n".join(command.source() for command in commands)
     found: list[Violation] = []
     for command in commands:
-        what = _check_command(command, in_rvs_home=in_rvs_home)
+        what = _check_command(command, in_rvs_home=in_rvs_home) or _check_git(command, whole)
         if what is not None:
             found.append(Violation(command.source(), what))
+    if _TOKEN_TEXT.search(whole):
+        found.append(
+            Violation(whole, "it contains a Ravenstash token, which must never be in a command")
+        )
+    if (redacting := _unredacted_trace(commands)) is not None:
+        found.append(Violation(redacting.source(), "it turns off the redaction of git traces"))
     return found
+
+
+# ── git ──────────────────────────────────────────────────────────────────────
+
+
+def git_subcommand(command: Command) -> tuple[str, list[str]] | None:
+    """Return the git subcommand of *command* and its arguments, when it runs git."""
+    position = tool_index(command)
+    if position is None or position >= len(command.words):
+        return None
+    if basename(command.words[position].text) != "git":
+        return None
+    args = command.words[position + 1 :]
+    index = subcommand_index(args, _GIT_VALUE_OPTIONS)
+    if index is None:
+        return None
+    return args[index].text, [word.text for word in args[index + 1 :]]
+
+
+def _host_pattern(origin: str) -> re.Pattern[str]:
+    """Match a Git host as git's credential input or a URL names it: host, with a port if any."""
+    parsed = urlsplit(origin)
+    name = parsed.netloc if parsed.port is not None else (parsed.hostname or parsed.netloc)
+    return re.compile(
+        rf"(?<![A-Za-z0-9.-]){re.escape(name)}(?![A-Za-z0-9-]|\.[A-Za-z0-9])", re.IGNORECASE
+    )
+
+
+def named_git_hosts(text: str, origins: Iterable[str]) -> list[str]:
+    """The Git host origins that *text* names."""
+    return [origin for origin in origins if _host_pattern(origin).search(text)]
+
+
+def _check_git(command: Command, text: str) -> str | None:
+    found = git_subcommand(command)
+    if found is None:
+        return None
+    subcommand, args = found
+    if subcommand == "credential-rvs":
+        return f"`git credential-rvs` runs {GIT_CREDENTIAL_HELPER}, which prints a Git token"
+    action = next((arg for arg in args if not arg.startswith("-")), None)
+    if subcommand != "credential" or action not in _CREDENTIAL_ACTIONS:
+        return None
+    hosts = named_git_hosts(text, known_git_host_origins())
+    if not hosts:
+        return None
+    return _CREDENTIAL_ACTIONS[action].format(host=urlsplit(hosts[0]).netloc)
+
+
+def _assignments(commands: Sequence[Command]) -> list[tuple[Command, str, str]]:
+    """Every ``NAME=value`` the commands set: as prefixes, with `env`, or exported."""
+    found: list[tuple[Command, str, str]] = []
+    for command in commands:
+        found += [(command, name, value) for name, value in prefix_assignments(command)]
+        position = tool_index(command)
+        if position is None or position >= len(command.words):
+            continue
+        if basename(command.words[position].text) in _EXPORTERS:
+            found += [
+                (command, assignment_name(word), word.text.split("=", 1)[1])
+                for word in command.words[position + 1 :]
+                if is_assignment(word)
+            ]
+    return found
+
+
+def _git_false(value: str) -> bool:
+    """git's reading of a boolean variable: false for 0, false, no, off, and empty."""
+    text = value.strip().lower()
+    if text in {"", "false", "no", "off"}:
+        return True
+    return text.lstrip("+-").isdigit() and int(text) == 0
+
+
+def _unredacted_trace(commands: Sequence[Command]) -> Command | None:
+    """The command that sets ``GIT_TRACE_REDACT`` off while git traces are on, if any."""
+    assignments = _assignments(commands)
+    tracing = any(
+        (name == _CURL_VERBOSE or (name.startswith("GIT_TRACE") and name != _TRACE_REDACT))
+        and not _git_false(value)
+        for _command, name, value in assignments
+    )
+    if not tracing:
+        return None
+    return next(
+        (
+            command
+            for command, name, value in assignments
+            if name == _TRACE_REDACT and _git_false(value)
+        ),
+        None,
+    )
 
 
 def _check_command(command: Command, *, in_rvs_home: bool) -> str | None:
@@ -136,6 +270,8 @@ def _check_command(command: Command, *, in_rvs_home: bool) -> str | None:
         return None
     if name in _RVS:
         return _check_rvs(texts)
+    if name in _CREDENTIAL_HELPERS:
+        return _CREDENTIAL_HELPERS[name]
     if name == "pass":
         listing = next((text for text in texts if not text.startswith("-")), None)
         if listing in _PASS_LISTING:

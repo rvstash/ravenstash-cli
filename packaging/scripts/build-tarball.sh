@@ -23,7 +23,7 @@ mkdir -p "$STAGING"
 cp -a dist/pyinstaller/rvs/. "$STAGING/"
 # `rvs update` refuses archives with link members, so every command alias ships
 # as a regular copy of the launcher, like the other portable archives.
-for alias in ravenstash docker-credential-rvs; do
+for alias in ravenstash docker-credential-rvs git-credential-rvs; do
   rm -f -- "$STAGING/$alias"
   install -m 0755 "$STAGING/rvs" "$STAGING/$alias"
 done
