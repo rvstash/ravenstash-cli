@@ -124,19 +124,19 @@ jobs:
       - run: rvs uv sync --rvs-target platform/packages
 ```
 
-GitLab CI, where an `id_tokens:` block named `RVS_OIDC_TOKEN` hands the job its token; its `aud` must be the audience shown on the trust, normally the API origin:
+GitLab CI on GitLab.com, with the [`ravenstash/setup-ravenstash`](https://gitlab.com/ravenstash/setup-ravenstash) CI/CD component. Its `.rvs` job template installs the CLI, declares an `id_tokens:` block named `RVS_OIDC_TOKEN` for the API origin, and runs `rvs auth ci check` before the script:
 
 ```yaml
+include:
+  - component: $CI_SERVER_FQDN/ravenstash/setup-ravenstash/setup@0.1.0
+    inputs:
+      version: "0.23.1"
+      auth: oidc
+      workload: wk_7d2mq4xp
+
 build:
-  id_tokens:
-    RVS_OIDC_TOKEN:
-      aud: https://api.ravenstash.com
-  variables:
-    RVS_WORKLOAD: wk_7d2mq4xp
+  extends: .rvs
   script:
-    - curl -fsSL https://ravenstash.com/install.sh | RVS_INSTALL_METHOD=portable RVS_INSTALL_VERSION=0.23.1 bash
-    - export PATH="$HOME/.local/bin:$PATH"
-    - rvs auth ci check
     - rvs uv sync --rvs-target platform/packages
 ```
 
