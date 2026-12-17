@@ -305,6 +305,9 @@ def test_oci_route_on_a_retired_api_fails_cleanly_on_stderr(
         def __exit__(self, *args: Any) -> None:
             return None
 
+        def close(self) -> None:
+            return None
+
         def request(self, method: str, url: str, **kwargs: Any) -> httpx2.Response:
             return httpx2.Response(410, text="<html>Gone</html>")
 

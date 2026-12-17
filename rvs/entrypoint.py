@@ -59,6 +59,23 @@ def main() -> None:
 
 
 def _run_app() -> None:
+    from .cli import app
+
+    try:
+        app()
+    except Exception as exc:
+        _report(exc)
+        raise
+
+
+def _report(exc: Exception) -> None:
+    """Exit with the message of a failure that no command reported; return for any other.
+
+    The error classes are imported only now: `rvs --help` and shell completion
+    do not load the credential stores, and a command that raised one of them
+    has loaded its module already.
+    """
+    from . import output
     from .auth import (
         STORE_STATE_EXIT_CODE,
         FederationError,
@@ -66,39 +83,26 @@ def _run_app() -> None:
         StoreStateError,
     )
     from .auth.stores import StoreError
-    from .cli import app
     from .client import ApiRouteRetiredError
     from .config import ConfigError
 
-    try:
-        app()
-    except StoreStateError as exc:
-        from . import output
-
+    if isinstance(exc, StoreStateError):
         # A locked, unreachable, or read-only store is never replaced by another.
         output.fatal(
             str(exc),
             exit_code=STORE_STATE_EXIT_CODE,
             fields={"session_state": exc.state, "credential_store": exc.store},
         )
-    except FederationError as exc:
-        from . import output
-
+    if isinstance(exc, FederationError):
         # CI federation's configuration, or the exchange, failed: say why and how to fix it.
         output.fatal(str(exc), exit_code=exc.exit_code, fields=exc.error_fields())
-    except (StoreConflictError, StoreError) as exc:
-        from . import output
-
+    if isinstance(exc, (StoreConflictError, StoreError)):
         output.fatal(str(exc))
-    except ConfigError as exc:
-        from . import output
-
+    if isinstance(exc, ConfigError):
         # The error names its own remedy: a reset, or an update for a newer schema.
         output.fatal(f"{exc}. {exc.hint}")
-    except ApiRouteRetiredError as exc:
+    if isinstance(exc, ApiRouteRetiredError):
         # Raised from paths without their own handler, such as a session refresh.
-        from . import output
-
         output.fatal(str(exc))
 
 

@@ -1,7 +1,7 @@
 """Shared test isolation."""
 
 import pytest
-from rvs import output
+from rvs import client, output
 from rvs.account import commands as account_cmd
 from rvs.auth import credentials, migrations, os_keyring
 
@@ -12,6 +12,14 @@ def _forget_verified_identities():
     account_cmd._identities.clear()
     yield
     account_cmd._identities.clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_http_client():
+    """A command's requests share one HTTP client; each test starts without one."""
+    client.close_http_client()
+    yield
+    client.close_http_client()
 
 
 @pytest.fixture(autouse=True)

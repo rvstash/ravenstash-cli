@@ -101,6 +101,51 @@ def test_retired_api_route_is_reported_without_a_traceback(monkeypatch, capsys) 
     assert "Traceback" not in stderr
 
 
+def test_a_store_conflict_is_reported_and_other_failures_pass_through(monkeypatch, capsys) -> None:
+    from rvs.auth import StoreConflictError
+
+    def conflict() -> None:
+        raise StoreConflictError("RVS_CREDENTIAL_STORE names another store")
+
+    def bug() -> None:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(sys, "argv", ["rvs", "auth", "status"])
+    monkeypatch.setattr(cli, "app", conflict)
+    with pytest.raises(SystemExit) as exc_info:
+        entrypoint.main()
+    assert exc_info.value.code == 1
+    assert capsys.readouterr().err == "Error: RVS_CREDENTIAL_STORE names another store\n"
+
+    monkeypatch.setattr(cli, "app", bug)
+    with pytest.raises(RuntimeError, match="a bug"):
+        entrypoint.main()
+
+
+def test_help_does_not_load_the_credential_stores_or_the_api_client() -> None:
+    code = """
+import sys
+sys.argv = ["rvs", "--help"]
+from rvs.entrypoint import main
+try:
+    main()
+except SystemExit as exc:
+    assert exc.code in (0, None), exc.code
+loaded = sorted({"rvs.auth", "rvs.client", "rvs.config"} & set(sys.modules))
+assert loaded == [], loaded
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=dict(os.environ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Usage: rvs" in result.stdout
+
+
 def _refuse_full_cli() -> None:
     raise AssertionError("the full CLI must not run")
 

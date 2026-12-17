@@ -98,6 +98,9 @@ class _Transport:
     def __exit__(self, *args) -> None:
         return None
 
+    def close(self) -> None:
+        return None
+
     def request(self, method: str, url: str, **kwargs) -> httpx.Response:
         return self.response
 

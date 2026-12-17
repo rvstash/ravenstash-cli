@@ -6,6 +6,11 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Changed
+
+- A command imports only its own command group, so `rvs --help`, shell completion, and every command start faster.
+- The API requests of one command share one connection: `rvs` no longer opens a new TCP and TLS connection, and loads the certificate store again, for each request.
+
 ## [0.24.0] - 2026-12-18
 
 Detailed release notes: [Ravenstash CLI 0.24.0](docs/releases/0.24.0.md).
