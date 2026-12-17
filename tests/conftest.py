@@ -1,6 +1,7 @@
 """Shared test isolation."""
 
 import pytest
+from code_support import CodeEnv
 from rvs import output
 from rvs.account import commands as account_cmd
 from rvs.auth import credentials, migrations, os_keyring
@@ -117,3 +118,9 @@ def keyring_presence(monkeypatch):
         )
 
     return set_presence
+
+
+@pytest.fixture
+def code_env(monkeypatch, tmp_path, httpx2_mock) -> CodeEnv:
+    """A signed-in profile with discovered Git hosts, a fake API, and a git sandbox."""
+    return CodeEnv(monkeypatch, tmp_path, httpx2_mock)

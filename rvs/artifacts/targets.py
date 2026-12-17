@@ -58,11 +58,36 @@ class RegistryContext:
     token: str = field(repr=False)
 
 
+_GIT_REPOSITORY_REF_PREFIX = "cr_"
+
+
+def is_git_repository_reference(value: str) -> bool:
+    """Whether *value* is a Git repository's reference: ``cr_...``, ``in/cr_...``, ``gn/cr_...``."""
+    parts = value.strip().strip("/").removeprefix(cfg_mod.REPOSITORY_TARGET_PREFIX).split("/")
+    if len(parts) == 1:
+        return parts[0].startswith(_GIT_REPOSITORY_REF_PREFIX)
+    return (
+        len(parts) == 2
+        and parts[0] in {"in", "gn"}
+        and parts[1].startswith(_GIT_REPOSITORY_REF_PREFIX)
+    )
+
+
+def refuse_git_repository_target(value: str) -> None:
+    """Stop when a package command is given a Git repository instead of a package repository."""
+    if is_git_repository_reference(value):
+        output.fatal(
+            f"{value.strip()} is a Git repository, not a package repository; "
+            "use `rvs code` for Git repositories."
+        )
+
+
 def parse_target(value: str) -> TargetSpec:
     """Parse ``[repo:]namespace/repository``, ``in/ar_...``, or a mirror target."""
     candidate = value.strip().strip("/")
     if not candidate:
         output.fatal("Artifact target cannot be empty.")
+    refuse_git_repository_target(candidate)
     if candidate.startswith(cfg_mod.REPOSITORY_TARGET_PREFIX):
         # The canonical repository resource name; a bare repository selector is the default.
         candidate = candidate.removeprefix(cfg_mod.REPOSITORY_TARGET_PREFIX).strip().strip("/")
@@ -96,9 +121,9 @@ def parse_target(value: str) -> TargetSpec:
                 "or ID-based (in/ar_...)."
             )
         namespace_part, repository_part = parts
-        typed = namespace_part.startswith(("in_", "gn_", "ar_")) or repository_part.startswith(
-            ("in_", "gn_", "ar_")
-        )
+        typed = namespace_part.startswith(
+            ("in_", "gn_", "ar_", "cr_")
+        ) or repository_part.startswith(("in_", "gn_", "ar_", "cr_"))
         if repository_part.startswith("ar_"):
             if namespace_part != "in":
                 output.fatal("Internal ID-based targets must use `in/ar_...`.")

@@ -1,0 +1,349 @@
+"""The git side of `rvs code pr`: remotes, the push check, commit text, and checkout.
+
+rvs never pushes. `pr create` reads the remote-tracking branches git already
+has, as gh does, and stops with the `git push` command to run when the branch
+is not on a Ravenstash Git remote or the remote lacks some of its commits.
+Remotes are matched to Git repositories by their configured URL (before any
+``url.*.insteadOf`` rewrite) and by the URL git uses.
+"""
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from .. import output
+from . import gitlocal
+from .errors import CodeError, UsageError
+from .selectors import RepoSelector, parse_url, stable_path
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from .meta import GitHosts
+
+
+BRANCH_NOT_PUSHED = "BranchNotPushed"
+
+
+@dataclass(frozen=True)
+class CodeRemote:
+    name: str
+    url: str
+    selector: RepoSelector
+
+
+def configured_remote_urls(cwd: str | Path | None = None) -> dict[str, str]:
+    """Each remote's ``remote.<name>.url`` as configured, in config order."""
+    listing = gitlocal.git_output(["config", "--get-regexp", r"^remote\..*\.url$"], cwd=cwd)
+    urls: dict[str, str] = {}
+    for line in (listing or "").splitlines():
+        setting, _, url = line.partition(" ")
+        name = setting[len("remote.") : -len(".url")]
+        if name and url:
+            urls.setdefault(name, url.strip())
+    return urls
+
+
+def code_remotes(hosts: GitHosts, cwd: str | Path | None = None) -> list[CodeRemote]:
+    """The checkout's remotes on a Ravenstash Git host, ``origin`` first."""
+    candidates: dict[str, list[str]] = {}
+    for name, url in configured_remote_urls(cwd).items():
+        candidates.setdefault(name, []).append(url)
+    for remote in gitlocal.remotes(cwd) or []:
+        candidates.setdefault(remote.name, []).append(remote.fetch_url)
+    found: list[CodeRemote] = []
+    for name, urls in candidates.items():
+        for url in urls:
+            try:
+                selector = parse_url(url, hosts)
+            except UsageError:
+                continue
+            if selector is not None:
+                found.append(CodeRemote(name, url, selector))
+                break
+    found.sort(key=lambda remote: remote.name != "origin")
+    return found
+
+
+def names_repository(selector: RepoSelector, repository: dict[str, Any]) -> bool:
+    """Whether a remote's selector names *repository* (by path or stable reference)."""
+    realm = repository.get("namespace", {}).get("realm")
+    if selector.realm is not None and realm is not None and selector.realm != realm:
+        return False
+    path = selector.path.casefold()
+    full = f"{repository['namespace']['name']}/{repository['name']}".casefold()
+    return path in {full, stable_path(repository).casefold()}
+
+
+def remote_for(
+    repository: dict[str, Any],
+    remotes: list[CodeRemote],
+    *,
+    preferred: str | None = None,
+) -> CodeRemote | None:
+    """The remote of *repository*: *preferred* when it matches, else ``origin``, else the first."""
+    matching = [remote for remote in remotes if names_repository(remote.selector, repository)]
+    for remote in matching:
+        if remote.name == preferred:
+            return remote
+    return matching[0] if matching else None
+
+
+def ref_oid(ref: str, cwd: str | Path | None = None) -> str | None:
+    return gitlocal.resolve_commit(ref, cwd)
+
+
+def is_ancestor(ancestor: str, descendant: str, cwd: str | Path | None = None) -> bool:
+    completed = gitlocal.run_git(
+        ["merge-base", "--is-ancestor", ancestor, descendant], cwd=cwd, check=False
+    )
+    return completed.returncode == 0
+
+
+def branch_exists(branch: str, cwd: str | Path | None = None) -> bool:
+    return ref_oid(f"refs/heads/{branch}", cwd) is not None
+
+
+# ── pr create: the pushed head ───────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class PushedHead:
+    remote: CodeRemote
+    branch: str
+
+
+def _push_first(remote: str, message: str) -> CodeError:
+    command = f"git push -u {remote} HEAD"
+    return CodeError(
+        f"{message}; push first: `{command}`",
+        code=BRANCH_NOT_PUSHED,
+        hint="rvs never pushes. Push the branch, then run this command again.",
+        details={"push_command": command},
+    )
+
+
+def pushed_head(
+    branch: str,
+    remotes: list[CodeRemote],
+    *,
+    preferred: str | None = None,
+    cwd: str | Path | None = None,
+) -> PushedHead:
+    """Find where *branch* is pushed: its upstream, else a Code remote's same-named branch.
+
+    The remote-tracking branch must hold every commit of ``HEAD``; otherwise,
+    or when there is none, raise ``BranchNotPushed`` with the push command.
+    """
+    head = gitlocal.head_commit(cwd)
+    if head is None:
+        raise UsageError("This checkout has no commits yet.")
+    by_name = {remote.name: remote for remote in remotes}
+    upstream = gitlocal.branch_upstream(branch, cwd)
+    if upstream is not None and upstream[0] in by_name:
+        candidates = [(by_name[upstream[0]], upstream[1])]
+    else:
+        ordered = sorted(remotes, key=lambda remote: (remote.name != preferred, remote.name))
+        candidates = [(remote, branch) for remote in ordered]
+    behind: tuple[CodeRemote, str] | None = None
+    for remote, remote_branch in candidates:
+        oid = ref_oid(f"refs/remotes/{remote.name}/{remote_branch}", cwd)
+        if oid is None:
+            continue
+        if oid == head or is_ancestor(head, oid, cwd):
+            return PushedHead(remote, remote_branch)
+        behind = behind or (remote, remote_branch)
+    if behind is not None:
+        remote, remote_branch = behind
+        raise _push_first(
+            remote.name,
+            f"{remote.name}/{remote_branch} lacks commits of the current branch {branch}",
+        )
+    if not remotes:
+        raise _push_first(
+            "origin", f"This checkout has no remote on a Ravenstash Git host for {branch}"
+        )
+    target = candidates[0][0].name
+    raise _push_first(target, f"The current branch {branch} is not pushed to {target}")
+
+
+# ── pr create --fill ─────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Commit:
+    subject: str
+    body: str
+
+
+def base_commit(base: str, remotes: list[CodeRemote], cwd: str | Path | None = None) -> str | None:
+    """The base branch as git knows it: a Code remote's copy, else the local branch."""
+    for remote in remotes:
+        oid = ref_oid(f"refs/remotes/{remote.name}/{base}", cwd)
+        if oid is not None:
+            return oid
+    return ref_oid(f"refs/heads/{base}", cwd)
+
+
+def commits_since(base_oid: str, tip: str = "HEAD", cwd: str | Path | None = None) -> list[Commit]:
+    """The commits of *tip* that *base_oid* lacks, oldest first."""
+    listing = gitlocal.run_git(
+        ["log", "--reverse", "--format=%s%x1f%b%x1e", f"{base_oid}..{tip}", "--"], cwd=cwd
+    ).stdout
+    commits: list[Commit] = []
+    for record in listing.split("\x1e"):
+        record = record.strip("\n")
+        if not record:
+            continue
+        subject, _, body = record.partition("\x1f")
+        commits.append(Commit(subject.strip(), body.strip()))
+    return commits
+
+
+def humanize(branch: str) -> str:
+    """gh's default title for several commits: the branch name with ``-`` and ``_`` as spaces."""
+    return branch.replace("-", " ").replace("_", " ")
+
+
+def fill_text(
+    commits: list[Commit], branch: str, *, first: bool = False, verbose: bool = False
+) -> tuple[str, str]:
+    """gh's ``--fill`` title and body: one commit's subject and body, or a list of subjects."""
+    if not commits:
+        return humanize(branch), ""
+    if first or (len(commits) == 1 and not verbose):
+        return commits[0].subject, commits[0].body
+    title = commits[0].subject if len(commits) == 1 else humanize(branch)
+    if verbose:
+        body = "\n\n".join(f"**{commit.subject}**\n\n{commit.body}".rstrip() for commit in commits)
+    else:
+        body = "\n".join(f"- {commit.subject}" for commit in commits)
+    return title, body
+
+
+# ── pr checkout ──────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class CheckoutPlan:
+    """Where the head comes from and the local branch it goes to."""
+
+    source: str  # a remote name or a URL
+    ref: str  # the ref fetched from it: refs/heads/<head> or refs/pull/<n>/head
+    branch: str
+    remote_branch: str | None  # set when *source* is a remote with a tracking ref
+    merge_ref: str
+
+
+def checkout(
+    plan: CheckoutPlan,
+    *,
+    detach: bool,
+    force: bool,
+    submodules: bool,
+    cwd: str | Path | None = None,
+) -> None:
+    """Fetch the head and switch to it; a failing git ends rvs with git's own status."""
+    run = gitlocal.run_git_or_exit
+    if plan.remote_branch is not None:
+        tracking = f"refs/remotes/{plan.source}/{plan.remote_branch}"
+        run(["fetch", plan.source, f"+{plan.ref}:{tracking}"], cwd=cwd)
+        if detach:
+            run(["checkout", "--detach", tracking], cwd=cwd)
+        elif branch_exists(plan.branch, cwd):
+            run(["checkout", plan.branch], cwd=cwd)
+            run(
+                ["reset", "--hard", tracking] if force else ["merge", "--ff-only", tracking],
+                cwd=cwd,
+            )
+        else:
+            run(["checkout", "-b", plan.branch, "--no-track", tracking], cwd=cwd)
+            gitlocal.run_git(["config", f"branch.{plan.branch}.remote", plan.source], cwd=cwd)
+            gitlocal.run_git(["config", f"branch.{plan.branch}.merge", plan.merge_ref], cwd=cwd)
+    else:
+        current = gitlocal.current_branch(cwd)
+        if detach or current == plan.branch:
+            run(["fetch", plan.source, plan.ref], cwd=cwd)
+            if detach:
+                run(["checkout", "--detach", "FETCH_HEAD"], cwd=cwd)
+            else:
+                run(
+                    ["reset", "--hard", "FETCH_HEAD"]
+                    if force
+                    else ["merge", "--ff-only", "FETCH_HEAD"],
+                    cwd=cwd,
+                )
+        else:
+            prefix = "+" if force else ""
+            run(["fetch", plan.source, f"{prefix}{plan.ref}:refs/heads/{plan.branch}"], cwd=cwd)
+            run(["checkout", plan.branch], cwd=cwd)
+        if not detach:
+            gitlocal.run_git(["config", f"branch.{plan.branch}.remote", plan.source], cwd=cwd)
+            gitlocal.run_git(["config", f"branch.{plan.branch}.merge", plan.merge_ref], cwd=cwd)
+    if submodules:
+        run(["submodule", "sync", "--recursive"], cwd=cwd)
+        run(["submodule", "update", "--init", "--recursive"], cwd=cwd)
+
+
+# ── pr diff ──────────────────────────────────────────────────────────────────
+
+
+def has_commit(oid: str, cwd: str | Path | None = None) -> bool:
+    completed = gitlocal.run_git(["cat-file", "-e", f"{oid}^{{commit}}"], cwd=cwd, check=False)
+    return completed.returncode == 0
+
+
+def local_diff(
+    base_oid: str,
+    head_oid: str,
+    *,
+    name_only: bool,
+    patch: bool,
+    color: str,
+    cwd: str | Path | None = None,
+) -> str:
+    """The pull request's changes from local commits, as git prints them."""
+    if patch:
+        args = ["format-patch", "--stdout", f"--color={color}", f"{base_oid}..{head_oid}"]
+    elif name_only:
+        args = ["diff", "--name-only", base_oid, head_oid]
+    else:
+        args = ["diff", f"--color={color}", base_oid, head_oid]
+    return gitlocal.run_git(args, cwd=cwd).stdout
+
+
+# ── pr merge --delete-branch ─────────────────────────────────────────────────
+
+
+def delete_local_branch(
+    branch: str,
+    head_oid: str,
+    base: str,
+    remote: str | None,
+    cwd: str | Path | None = None,
+) -> str | None:
+    """Delete the merged head branch locally, switching to *base* first if it is checked out.
+
+    A local branch with commits the pull request lacks is kept. Returns the
+    branch switched to, or ``None``.
+    """
+    tip = ref_oid(f"refs/heads/{branch}", cwd)
+    if tip is None:
+        return None
+    if tip != head_oid and not is_ancestor(tip, head_oid, cwd):
+        output.warn(f"Kept local branch {branch}: it has commits the pull request lacks.")
+        return None
+    switched: str | None = None
+    if gitlocal.current_branch(cwd) == branch:
+        if branch_exists(base, cwd):
+            gitlocal.run_git(["checkout", "--quiet", base], cwd=cwd)
+        elif remote is not None and ref_oid(f"refs/remotes/{remote}/{base}", cwd) is not None:
+            gitlocal.run_git(
+                ["checkout", "--quiet", "-b", base, "--track", f"{remote}/{base}"], cwd=cwd
+            )
+        else:
+            output.warn(f"Kept local branch {branch}: there is no local {base} to switch to.")
+            return None
+        switched = base
+    gitlocal.run_git(["branch", "-D", branch], cwd=cwd)
+    return switched

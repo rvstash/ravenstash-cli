@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code release --json fields",
+  "type": "object",
+  "properties": {
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "contentType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "digest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "downloadCount": {
+            "type": "integer"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "contentType",
+          "createdAt",
+          "digest",
+          "downloadCount",
+          "id",
+          "label",
+          "name",
+          "size",
+          "state",
+          "updatedAt",
+          "url"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "author": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "is_bot": {
+          "type": "boolean"
+        },
+        "login": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "is_bot",
+        "login",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "body": {
+      "type": "string"
+    },
+    "createdAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "isDraft": {
+      "type": "boolean"
+    },
+    "isLatest": {
+      "type": "boolean"
+    },
+    "isPrerelease": {
+      "type": "boolean"
+    },
+    "name": {
+      "type": "string"
+    },
+    "publishedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tagName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "targetCommitish": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "assets",
+    "author",
+    "body",
+    "createdAt",
+    "id",
+    "isDraft",
+    "isLatest",
+    "isPrerelease",
+    "name",
+    "publishedAt",
+    "tagName",
+    "targetCommitish",
+    "url"
+  ],
+  "additionalProperties": false
+}

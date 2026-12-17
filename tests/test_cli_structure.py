@@ -49,6 +49,7 @@ def test_root_help_exposes_clean_public_command_surface() -> None:
         "status",
         "runtime",
         "art",
+        "code",
     ):
         assert command in result.output
 
@@ -65,6 +66,7 @@ def test_root_help_groups_commands_by_ecosystem() -> None:
         ("Container tools", ("docker", "oras")),
         ("Helm tools", ("helm",)),
         ("Artifact management", ("art",)),
+        ("Git hosting", ("code",)),
         ("Account and configuration", ("account", "auth", "profile", "status")),
         ("Setup and maintenance", ("runtime", "update")),
     )

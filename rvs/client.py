@@ -44,6 +44,7 @@ ARTIFACT_READ_LIMIT_EXCEEDED = "ArtifactReadLimitExceeded"
 STORAGE_QUOTA_EXCEEDED = "StorageQuotaExceeded"
 REPOSITORY_LIMIT_REACHED = "RepositoryLimitReached"
 FEATURE_NOT_AVAILABLE = "FeatureNotAvailable"
+NOT_SIGNED_IN = "NotSignedIn"
 # Refusals by the account's plan. The server message says which limit applies, when
 # it resets, and where to change the plan, so it is shown in full with its code.
 PLAN_LIMIT_CODES = frozenset(
@@ -354,7 +355,11 @@ class ApiClient:
             refresh_before_request = False
         if not token:
             output.fatal(
-                f"No token for profile '{profile_name}'. Run: rvs auth login --profile {profile_name}"
+                f"No token for profile '{profile_name}'. Run: rvs auth login --profile {profile_name}",
+                fields={
+                    "code": NOT_SIGNED_IN,
+                    "hint": f"Run `rvs auth login --profile {profile_name}`.",
+                },
             )
         return cls(
             api_url=p.api_url,
@@ -497,7 +502,7 @@ class ApiClient:
 
         if not is_mint_token_path(path):
             raise ValueError(
-                "Native issuance requires a repository or remote-cache mint-token path"
+                "Native issuance requires a repository, remote-cache, or Git mint-token path"
             )
         deadline = time.monotonic() + 30
         for attempt in range(3):
@@ -534,5 +539,7 @@ class ApiClient:
     ) -> httpx.Response:
         return self._request("PATCH", path, json=json, params=params)
 
-    def delete(self, path: str, params: dict | None = None) -> httpx.Response:
-        return self._request("DELETE", path, params=params)
+    def delete(self, path: str, params: dict | None = None, json: Any = None) -> httpx.Response:
+        if json is None:
+            return self._request("DELETE", path, params=params)
+        return self._request("DELETE", path, params=params, json=json)

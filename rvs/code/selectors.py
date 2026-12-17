@@ -1,0 +1,527 @@
+"""Which Git repository a `rvs code` command acts on.
+
+Accepted forms (anything else is a usage error, exit 2):
+
+- ``<namespace>/<repo>``, looked up in the explicitly selected account
+  (``--account``, ``RVS_ACCOUNT_REF``, the shell session, `rvs account switch`),
+  else in every account the person belongs to;
+- the stable ``in/cr_...`` (internal) and ``gn/cr_...`` (global) forms;
+- Git URLs on the profile's Git hosts only, with or without ``.git``:
+  ``https://HOST/<path>``, ``HOST/<path>``, ``git@HOST:<path>`` and
+  ``ssh://git@HOST/<path>``. An HTTPS URL resolves in its host's realm and an
+  SSH URL everywhere, as git reaches them, never by the selected account.
+
+Without ``-R`` the Git repository comes from the current checkout's remotes on
+a Git host: ``origin`` first, else the only one; several prompt in a terminal
+and are ``AmbiguousRepository`` (exit 2) otherwise. Nothing is stored.
+"""
+
+import json
+import os
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
+
+from .. import config as cfg_mod
+from .. import output
+from ..api import code_path, collection_all, platform_path
+from ..auth import control
+from ..client import ApiError
+from . import errors, gitlocal
+from .cli import interactive
+from .client import code_client, repository_path
+from .errors import UsageError
+from .meta import FEATURE_REPOSITORIES, GitHosts, Realm, git_hosts, require_feature
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from ..client import ApiClient
+
+
+_REF_ID = r"[23456789abcdefghijkmnpqrstuvwxyz]{8}"
+GIT_REPOSITORY_REF_RE = re.compile(rf"^cr_{_REF_ID}$")
+_ACCOUNT_REF_RE = re.compile(rf"^ac_{_REF_ID}$")
+_STABLE_PREFIXES: dict[str, Realm] = {"in": "internal", "gn": "global"}
+_SEGMENT_RE = re.compile(r"^[^/\s]+$")
+# ``[user@]host:path``: git's SCP-like SSH syntax (no scheme, no slash before the colon).
+_SCP_RE = re.compile(
+    r"^(?:(?P<user>[^@/\s]+)@)?(?P<host>[^@:/\s\[\]]+|\[[^\]/\s]+\]):(?P<path>.+)$"
+)
+
+FORMS_HINT = (
+    "Use NAMESPACE/REPO, a stable in/cr_... or gn/cr_... reference, or the Git "
+    "repository's clone URL."
+)
+
+Via = Literal["path", "stable", "https", "ssh"]
+
+
+@dataclass(frozen=True)
+class RepoSelector:
+    """A parsed Git repository selector: the path sent to ``resolve`` and how it was named."""
+
+    path: str
+    via: Via
+    realm: Realm | None = None
+    # What the person or the remote said, without any credentials.
+    display: str = ""
+
+    @property
+    def stable(self) -> bool:
+        return is_stable_path(self.path)
+
+
+def is_stable_path(path: str) -> bool:
+    prefix, _, ref = path.partition("/")
+    return prefix in _STABLE_PREFIXES and GIT_REPOSITORY_REF_RE.match(ref) is not None
+
+
+def stable_path(repository: dict[str, Any]) -> str:
+    """``in/cr_...`` or ``gn/cr_...`` of an API Git repository object."""
+    prefix = "gn" if repository["namespace"]["realm"] == "global" else "in"
+    return f"{prefix}/{repository['ref']}"
+
+
+def _repository_path(path: str, *, source: str) -> str:
+    """Validate ``<namespace>/<repo>`` or a stable path taken from a selector or URL."""
+    candidate = path.strip().strip("/")
+    if candidate.endswith(".git"):
+        candidate = candidate[: -len(".git")]
+    parts = candidate.split("/")
+    if len(parts) != 2 or not all(_SEGMENT_RE.match(part) for part in parts):
+        raise UsageError(f"{source} does not name a Git repository.", hint=FORMS_HINT)
+    namespace, name = parts
+    if namespace in _STABLE_PREFIXES and name.startswith("cr_"):
+        if GIT_REPOSITORY_REF_RE.match(name) is None:
+            raise UsageError(f"{source} is not a valid Git repository reference.", hint=FORMS_HINT)
+        return candidate
+    if namespace.startswith("cr_") or name.startswith("cr_"):
+        raise UsageError(
+            f"{source} mixes a reference into a name.",
+            hint="Use in/cr_... for an internal or gn/cr_... for a global Git repository.",
+        )
+    return candidate
+
+
+def _without_credentials(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.username is None and parsed.password is None:
+        return url
+    host = parsed.hostname or ""
+    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
+    return parsed._replace(netloc=netloc).geturl()
+
+
+def _not_a_git_host(display: str, hosts: GitHosts) -> UsageError:
+    return UsageError(
+        f"{display} is not on a Ravenstash Git host ({hosts.display()}).",
+        hint=FORMS_HINT,
+    )
+
+
+def parse_url(value: str, hosts: GitHosts) -> RepoSelector | None:
+    """Parse a Git URL on one of *hosts*; ``None`` when *value* is no URL at all.
+
+    A URL on another host raises :class:`UsageError`.
+    """
+    text = value.strip()
+    if "://" in text:
+        display = _without_credentials(text)
+        try:
+            parsed = urlsplit(text)
+            port = parsed.port
+        except ValueError:
+            raise _not_a_git_host(display, hosts) from None
+        scheme = parsed.scheme.lower()
+        hostname = (parsed.hostname or "").lower()
+        if scheme == "ssh":
+            if hostname not in hosts.hostnames():
+                raise _not_a_git_host(display, hosts)
+            path = _repository_path(parsed.path, source=display)
+            return RepoSelector(path, "ssh", None, display)
+        realm = hosts.realm_for(scheme, hostname, port)
+        if realm is None or parsed.query or parsed.fragment:
+            raise _not_a_git_host(display, hosts)
+        path = _repository_path(parsed.path, source=display)
+        return RepoSelector(path, "https", realm, display)
+    scp = _SCP_RE.match(text)
+    if scp is not None and not re.match(r"^[A-Za-z]:[\\/]", text):
+        hostname = scp.group("host").strip("[]").lower()
+        if hostname not in hosts.hostnames():
+            raise _not_a_git_host(text, hosts)
+        path = _repository_path(scp.group("path"), source=text)
+        return RepoSelector(path, "ssh", None, text)
+    return None
+
+
+def parse_selector(value: str, hosts: GitHosts) -> RepoSelector:
+    """Parse a ``-R`` value or argument; anything but the accepted forms exits 2."""
+    text = value.strip()
+    if not text:
+        raise UsageError("The Git repository cannot be empty.", hint=FORMS_HINT)
+    from_url = parse_url(text, hosts)
+    if from_url is not None:
+        return from_url
+    parts = text.strip("/").split("/")
+    if len(parts) == 3:
+        # gh's HOST/OWNER/REPO: an HTTPS address without its scheme.
+        for base in hosts.base_urls():
+            if parts[0].lower() == urlsplit(base).netloc.lower():
+                return parse_url(f"{base}/{parts[1]}/{parts[2]}", hosts) or RepoSelector(
+                    _repository_path("/".join(parts[1:]), source=text), "path"
+                )
+        raise _not_a_git_host(text, hosts)
+    if len(parts) == 1 and parts[0].startswith("cr_"):
+        raise UsageError(
+            f"{text} needs its realm prefix.",
+            hint=f"Use in/{parts[0]} (internal) or gn/{parts[0]} (global).",
+        )
+    path = _repository_path(text, source=text)
+    if is_stable_path(path):
+        return RepoSelector(path, "stable", _STABLE_PREFIXES[path.split("/")[0]], text)
+    return RepoSelector(path, "path", None, text)
+
+
+# ── Acting account ───────────────────────────────────────────────────────────
+
+
+def selected_account_ref(profile_name: str, account: str | None = None) -> str | None:
+    """Return the account a ``NAMESPACE/REPO`` is looked up in, when one is chosen.
+
+    ``--account`` first; an access token or CI workload then lets the server use
+    its own account; otherwise ``RVS_ACCOUNT_REF``, the shell session, or the
+    account chosen with `rvs account switch`. ``None`` means every account.
+    """
+    if account:
+        value = account.strip()
+        if _ACCOUNT_REF_RE.match(value):
+            return value
+        from ..account.commands import resolve_account
+
+        return str(resolve_account(value, profile_name)["ref"])
+    if control.credential_source() in {control.TOKEN, control.OIDC}:
+        return None
+    explicit = os.environ.get("RVS_ACCOUNT_REF", "").strip()
+    if explicit:
+        return explicit
+    session = cfg_mod.load_session()
+    if session.account_ref and session.profile in {None, profile_name}:
+        return session.account_ref
+    profile = cfg_mod.load().profiles.get(profile_name)
+    return profile.active_account_ref if profile is not None else None
+
+
+def _account_label(profile_name: str, account_ref: str) -> str:
+    cached = cfg_mod.load().profiles.get(profile_name)
+    context = cached.accounts.get(account_ref) if cached is not None else None
+    if context is not None and context.account_handle:
+        return f"{context.account_handle} ({account_ref})"
+    return account_ref
+
+
+# ── Resolution ───────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ResolvedRepository:
+    repository: dict[str, Any]
+    selector: RepoSelector
+    canonical_path: str
+    redirected: bool = False
+    # The remote it was inferred from, when no -R was given.
+    remote: str | None = None
+
+    @property
+    def ref(self) -> str:
+        return str(self.repository["ref"])
+
+    @property
+    def full_name(self) -> str:
+        return self.canonical_path
+
+    @property
+    def realm(self) -> str:
+        return str(self.repository["namespace"]["realm"])
+
+
+def _not_found_hint(selector: RepoSelector, account_ref: str | None, profile_name: str) -> str:
+    if selector.via == "path" and account_ref:
+        return (
+            f"It was looked up in account {_account_label(profile_name, account_ref)} only. "
+            "Pass --account, run `rvs account switch`, or use the stable in/cr_... or "
+            "gn/cr_... form or the clone URL."
+        )
+    if selector.via == "path":
+        return (
+            "Check the name and that you can read it; pass --account, or use the stable "
+            "in/cr_... or gn/cr_... form or the clone URL."
+        )
+    return "Check the address and that you can read the Git repository."
+
+
+def resolve_selector(
+    client: ApiClient,
+    selector: RepoSelector,
+    *,
+    account_ref: str | None = None,
+    profile_name: str = "default",
+) -> ResolvedRepository:
+    """Resolve *selector* with ``GET /v0/code/repositories/resolve``.
+
+    ``account_ref`` applies only to ``NAMESPACE/REPO``; an HTTPS URL sends its
+    host's realm; SSH URLs and stable forms send neither.
+    """
+    params: dict[str, str] = {"path": selector.path}
+    if selector.via == "path" and account_ref:
+        params["account_ref"] = account_ref
+    if selector.via == "https" and selector.realm is not None:
+        params["realm"] = selector.realm
+    try:
+        payload = client.get(repository_resolve_path(), params=params).json()
+    except ApiError as exc:
+        raise errors.from_api_error(
+            exc, not_found_hint=_not_found_hint(selector, account_ref, profile_name)
+        ) from exc
+    repository = payload["repository"]
+    return ResolvedRepository(
+        repository=repository,
+        selector=selector,
+        canonical_path=str(payload.get("canonical_path") or _full_name(repository)),
+        redirected=bool(payload.get("redirected")),
+    )
+
+
+def repository_resolve_path() -> str:
+    return code_path("repositories/resolve")
+
+
+def _full_name(repository: dict[str, Any]) -> str:
+    return f"{repository['namespace']['name']}/{repository['name']}"
+
+
+def infer_selector(hosts: GitHosts, *, cwd: str | Path | None = None) -> tuple[str, RepoSelector]:
+    """Pick the Git repository of the checkout's remotes: ``origin``, else the only one."""
+    found = gitlocal.remotes(cwd)
+    if found is None:
+        raise UsageError(
+            "Not in a Git checkout; pass -R NAMESPACE/REPO to name the Git repository."
+        )
+    candidates: list[tuple[str, RepoSelector]] = []
+    for remote in found:
+        try:
+            selector = parse_url(remote.fetch_url, hosts)
+        except UsageError:
+            continue
+        if selector is not None:
+            candidates.append((remote.name, selector))
+    if not candidates:
+        raise UsageError(
+            f"No remote of this checkout is on a Ravenstash Git host ({hosts.display()}).",
+            hint="Pass -R NAMESPACE/REPO, or add the clone URL as a remote.",
+        )
+    for name, selector in candidates:
+        if name == "origin":
+            return name, selector
+    if len(candidates) == 1:
+        return candidates[0]
+    if interactive():
+        from ..interactive import select_index
+
+        index = select_index(
+            item_count=len(candidates),
+            initial_index=0,
+            render=lambda selected: "\n".join(
+                f"{'>' if position == selected else ' '} {name} ({selector.display})"
+                for position, (name, selector) in enumerate(candidates)
+            ),
+            unavailable_message="Several remotes are on Ravenstash Git hosts; pass -R.",
+        )
+        return candidates[index]
+    raise UsageError(
+        "Several remotes of this checkout are on Ravenstash Git hosts and none is origin.",
+        code=errors.AMBIGUOUS_REPOSITORY,
+        hint="Pass -R with one of them.",
+        details={
+            "remotes": [{"name": name, "url": selector.display} for name, selector in candidates]
+        },
+        lines=[f"{name}: {selector.display}" for name, selector in candidates],
+    )
+
+
+def _cross_account_notice(
+    resolved: ResolvedRepository, profile_name: str, acting: str | None
+) -> None:
+    """Say that a stable form named another account's Git repository, on stderr.
+
+    The wording follows `rvs art`'s notice; stdout stays clean for ``--json``.
+    """
+    owner = resolved.repository.get("account") or {}
+    owner_ref = owner.get("ref")
+    if not acting or owner_ref in {None, acting}:
+        return
+    selector = resolved.selector.display or resolved.selector.path
+    label = owner.get("handle") or owner_ref
+    message = (
+        f"Git repository {selector} belongs to another account: {label} ({owner_ref}). "
+        "The selected account is unchanged; the command acts for the owning account."
+    )
+    if output.is_json():
+        output.err_console.print(
+            json.dumps(
+                {
+                    "level": "info",
+                    "event": "cross_account_resource",
+                    "message": message,
+                    "selector": selector,
+                    "selected_account_ref": acting,
+                    "owner_account_ref": owner_ref,
+                    "owner_account": label,
+                }
+            ),
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+    else:
+        output.note(message)
+
+
+@dataclass(frozen=True)
+class RepoContext:
+    """The profile, API client, and resolved Git repository a command works with."""
+
+    profile: str
+    client: ApiClient
+    resolved: ResolvedRepository
+
+    @property
+    def repository(self) -> dict[str, Any]:
+        return self.resolved.repository
+
+    @property
+    def ref(self) -> str:
+        return self.resolved.ref
+
+    @property
+    def full_name(self) -> str:
+        return self.resolved.full_name
+
+    def path(self, *parts: str | int) -> str:
+        """``/v0/code/repositories/<ref>/<parts...>`` of this Git repository."""
+        return repository_path(self.ref, *parts)
+
+
+def select_repository(
+    repo: str | None,
+    *,
+    account: str | None = None,
+    profile: str | None = None,
+    feature: str | None = FEATURE_REPOSITORIES,
+    cwd: str | Path | None = None,
+) -> RepoContext:
+    """Resolve ``-R``/an argument, or the current checkout's remote, to a Git repository.
+
+    *feature* is checked against the server's features first (``FeatureNotEnabled``).
+    Prints a note when the name was redirected after a rename, and the
+    cross-account notice when a stable form names another account's Git repository.
+    """
+    profile_name = profile or cfg_mod.current_profile_name()
+    if feature is not None:
+        require_feature(feature, profile_name)
+    hosts = git_hosts(profile_name)
+    remote: str | None = None
+    if repo:
+        selector = parse_selector(repo, hosts)
+    else:
+        remote, selector = infer_selector(hosts, cwd=cwd)
+    client = code_client(profile_name)
+    acting = (
+        selected_account_ref(profile_name, account) if selector.via in {"path", "stable"} else None
+    )
+    resolved = resolve_selector(
+        client,
+        selector,
+        account_ref=acting if selector.via == "path" else None,
+        profile_name=profile_name,
+    )
+    if remote is not None:
+        resolved = ResolvedRepository(
+            resolved.repository,
+            resolved.selector,
+            resolved.canonical_path,
+            resolved.redirected,
+            remote,
+        )
+    if resolved.redirected:
+        output.note(f"{selector.path} was renamed; it is now {resolved.canonical_path}.")
+    if selector.via == "stable":
+        _cross_account_notice(resolved, profile_name, acting)
+    return RepoContext(profile_name, client, resolved)
+
+
+# ── Namespaces ───────────────────────────────────────────────────────────────
+
+
+def resolve_namespace(
+    client: ApiClient,
+    name: str | None,
+    *,
+    profile_name: str,
+    account: str | None = None,
+) -> dict[str, Any]:
+    """Return the namespace a new Git repository goes to, by name.
+
+    In the selected account when there is one, else among every account's
+    namespaces (one match is used; the same name in several accounts asks for
+    ``--account``). Without *name*, the default internal namespace of the selected
+    account, else of the personal account.
+    """
+    acting = selected_account_ref(profile_name, account)
+    if name is None:
+        account_ref = acting or _personal_account_ref(profile_name)
+        namespaces = collection_all(
+            client, platform_path("namespaces"), {"account_ref": account_ref}
+        )
+        matches = [
+            item
+            for item in namespaces
+            if item.get("is_default") and item.get("realm") == "internal"
+        ]
+    else:
+        query = {"account_ref": acting} if acting else None
+        namespaces = collection_all(client, platform_path("namespaces"), query)
+        matches = [
+            item
+            for item in namespaces
+            if str(item.get("name", "")).casefold() == name.casefold()
+            and (acting is None or item["account"]["ref"] == acting)
+        ]
+    if not matches:
+        where = f" in account {_account_label(profile_name, acting)}" if acting else ""
+        raise errors.CodeError(
+            f"No namespace {name or '(default)'} you can use{where}.",
+            code=errors.NOT_FOUND,
+            hint="Check the name with `rvs code repo list`, or pass --account.",
+        )
+    if len(matches) > 1:
+        accounts = ", ".join(sorted({str(item["account"]["handle"]) for item in matches}))
+        raise errors.CodeError(
+            f"Namespace {name} exists in several of your accounts: {accounts}.",
+            code="NamespaceAmbiguous",
+            hint="Pass --account with one of them, or run `rvs account switch`.",
+            details={
+                "matches": [
+                    {"namespace_ref": item["ref"], "account_handle": item["account"]["handle"]}
+                    for item in matches
+                ]
+            },
+        )
+    return matches[0]
+
+
+def _personal_account_ref(profile_name: str) -> str | None:
+    profile = cfg_mod.load().profiles.get(profile_name)
+    return profile.account_ref if profile is not None else None

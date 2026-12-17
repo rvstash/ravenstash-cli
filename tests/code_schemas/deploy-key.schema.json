@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code repo deploy-key --json fields",
+  "type": "object",
+  "properties": {
+    "createdAt": {
+      "type": "string"
+    },
+    "createdBy": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "is_bot": {
+              "type": "boolean"
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "is_bot",
+            "login",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "fingerprint": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "keyBits": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "keyType": {
+      "type": "string"
+    },
+    "lastUsedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "readOnly": {
+      "type": "boolean"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "createdAt",
+    "createdBy",
+    "fingerprint",
+    "id",
+    "keyBits",
+    "keyType",
+    "lastUsedAt",
+    "readOnly",
+    "title"
+  ],
+  "additionalProperties": false
+}

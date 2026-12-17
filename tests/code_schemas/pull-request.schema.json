@@ -1,0 +1,528 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code pull request --json fields",
+  "type": "object",
+  "properties": {
+    "activeLockReason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "assignees": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_bot": {
+            "type": "boolean"
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "is_bot",
+          "login",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "author": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "is_bot": {
+              "type": "boolean"
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "is_bot",
+            "login",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "autoMergeRequest": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "commitBody": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "commitHeadline": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabledAt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabledBy": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "is_bot": {
+                      "type": "boolean"
+                    },
+                    "login": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "is_bot",
+                    "login",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "mergeMethod": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "commitBody",
+            "commitHeadline",
+            "enabledAt",
+            "enabledBy",
+            "mergeMethod"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "baseRefName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "baseRefOid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "body": {
+      "type": "string"
+    },
+    "closed": {
+      "type": "boolean"
+    },
+    "closedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "createdAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "headRefName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "headRefOid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "headRepository": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "headRepositoryOwner": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "login"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "isCrossRepository": {
+      "type": "boolean"
+    },
+    "isDraft": {
+      "type": "boolean"
+    },
+    "labels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "color",
+          "description",
+          "id",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "locked": {
+      "type": "boolean"
+    },
+    "maintainerCanModify": {
+      "type": "boolean"
+    },
+    "mergeable": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mergeCommit": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "oid": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "oid"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "mergedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mergedBy": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "is_bot": {
+              "type": "boolean"
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "is_bot",
+            "login",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "milestone": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dueOn": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "number": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dueOn",
+            "number",
+            "title"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "number": {
+      "type": "integer"
+    },
+    "reviewDecision": {
+      "type": "string"
+    },
+    "reviewRequests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_bot": {
+            "type": "boolean"
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "is_bot",
+          "login",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "state": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "updatedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "activeLockReason",
+    "assignees",
+    "author",
+    "autoMergeRequest",
+    "baseRefName",
+    "baseRefOid",
+    "body",
+    "closed",
+    "closedAt",
+    "createdAt",
+    "headRefName",
+    "headRefOid",
+    "headRepository",
+    "headRepositoryOwner",
+    "isCrossRepository",
+    "isDraft",
+    "labels",
+    "locked",
+    "maintainerCanModify",
+    "mergeable",
+    "mergeCommit",
+    "mergedAt",
+    "mergedBy",
+    "milestone",
+    "number",
+    "reviewDecision",
+    "reviewRequests",
+    "state",
+    "title",
+    "updatedAt",
+    "url"
+  ],
+  "additionalProperties": false
+}

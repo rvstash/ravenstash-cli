@@ -6,6 +6,25 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Added
+
+- `rvs code`, a Git hosting command group that follows `gh`'s nouns, verbs, options, and `--json` field names, in a new "Git hosting" section of `rvs --help`. Git hosting is in private beta; accounts without access get `CodeBetaAccessRequired` with a link to request it.
+- `rvs code repo create|list|view|clone|edit|rename|archive|unarchive|delete|restore|fork|sync`, `rvs code repo deploy-key list|add|delete`, and `rvs code repo gitignore|license list`. `repo create --import-from URL` imports a Git repository once, reading the source token only from standard input (`--source-token-stdin`); `--wait` follows the import. `repo clone` runs `git clone` and adds a fork's parent as `upstream`. `repo delete`, `rename`, and `archive` ask you to type the name in a terminal and need `--yes` without one.
+- `rvs code browse [PATH[:LINE] | COMMIT-SHA]` prints a Git repository's web address, or that of a file, line, branch, or commit, and opens it in the browser only from a terminal and without `-n`.
+- `rvs code config get|set|list git_protocol` chooses HTTPS or SSH clone URLs for every profile; `--https` and `--ssh` override it for one command.
+- Git repositories are chosen as `NAMESPACE/REPO`, as a stable `in/cr_...` or `gn/cr_...` reference, as a clone URL, or from the current checkout's remote. `--json FIELDS` selects fields; a bare `--json` lists them. Usage errors exit with status 2, and errors carry a `hint`.
+- `rvs auth login` and every session refresh read the server's Git hosts and features and keep them in the profile.
+- `rvs code issue` manages the issues of a Ravenstash Code Git repository like `gh issue`: `create` (from the repository's issue templates in a terminal, or `--web`), `list` with state, label, assignee, author, mention, and milestone filters, `view`, `comment` (`--edit-last`, `--delete-last`), `close` (`--reason`), `reopen`, `edit`, `lock`, `unlock`, and `status`. `--json` uses `gh`'s field names.
+- `rvs code label` lists, creates, edits, and deletes labels, and `label clone` copies the labels of another Git repository, as `gh label` does.
+- `rvs code release` manages releases like `gh release`: `create` (with `--generate-notes`, drafts, prereleases, `--latest`, and files), `list`, `view`, `edit` (`--draft=false` publishes), `delete`, `upload`, `download`, and `delete-asset`. File bytes go straight to and from the storage service through short-lived signed addresses, without the Ravenstash credential, and downloads are checked against their SHA-256.
+- `rvs code webhook` manages webhooks and their deliveries: `list`, `create`, `edit`, `delete`, `ping`, `deliveries`, and `redeliver`. Ravenstash generates the secret and `rvs` prints it once; `--secret-stdin` reads your own secret from standard input, never from an argument.
+- `rvs code pr` works with pull requests of Ravenstash Code Git repositories, with `gh pr`'s verbs, flags, and JSON field names: `create`, `list`, `view`, `status`, `checkout`, `diff`, `review`, `merge`, `checks`, `close`, `reopen`, `ready`, `comment`, `edit`, `update-branch`, `revert`, `lock`, and `unlock`. `create` never pushes: it stops with the `git push` command to run when the branch is not pushed. `merge --admin` needs `--reason`, and `checks` exits 8 while a check is pending, as `gh` does.
+- `rvs code status set SHA --state STATE --context NAME` reports a commit status from CI that runs outside Ravenstash, and `rvs code status list REF` shows the newest status of each context with the combined state.
+
+### Changed
+
+- `rvs art` refuses a Git repository reference (`in/cr_...`, `gn/cr_...`, or `cr_...`) as a target and points to `rvs code`.
+
 ## [0.23.1] - 2026-12-16
 
 Detailed release notes: [Ravenstash CLI 0.23.1](docs/releases/0.23.1.md).

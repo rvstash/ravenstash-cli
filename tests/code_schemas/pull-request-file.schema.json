@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code pull request file --json fields",
+  "type": "object",
+  "properties": {
+    "additions": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "changeType": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "deletions": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "isBinary": {
+      "type": "boolean"
+    },
+    "patch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "previousPath": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "additions",
+    "changeType",
+    "deletions",
+    "isBinary",
+    "patch",
+    "path",
+    "previousPath"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code webhook --json fields",
+  "type": "object",
+  "properties": {
+    "active": {
+      "type": "boolean"
+    },
+    "consecutiveFailures": {
+      "type": "integer"
+    },
+    "createdAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "disabledReason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "id": {
+      "type": "integer"
+    },
+    "lastDeliveryAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastOutcome": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "payloadVersion": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "secretSet": {
+      "type": "boolean"
+    },
+    "updatedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "urlHost": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "active",
+    "consecutiveFailures",
+    "createdAt",
+    "disabledReason",
+    "events",
+    "id",
+    "lastDeliveryAt",
+    "lastOutcome",
+    "payloadVersion",
+    "secretSet",
+    "updatedAt",
+    "url",
+    "urlHost"
+  ],
+  "additionalProperties": false
+}

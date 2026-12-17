@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code webhook delivery --json fields",
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "attempts": {
+      "type": "integer"
+    },
+    "createdAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "deliveredAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "durationMs": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "errorClass": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "event": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nextAttemptAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "redeliveryOf": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "responseStatus": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "action",
+    "attempts",
+    "createdAt",
+    "deliveredAt",
+    "durationMs",
+    "errorClass",
+    "event",
+    "id",
+    "kind",
+    "nextAttemptAt",
+    "redeliveryOf",
+    "responseStatus",
+    "status"
+  ],
+  "additionalProperties": false
+}

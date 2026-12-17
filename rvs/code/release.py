@@ -1,0 +1,640 @@
+"""`rvs code release`: releases of a Git repository and their files, as `gh release`."""
+
+import fnmatch
+from pathlib import Path
+from typing import Any
+
+import typer
+
+from .. import output
+from ..client import ApiError
+from . import discussion, errors, fields, meta, paging, release_files
+from .cli import (
+    CodeCommand,
+    CodeTyper,
+    account_option,
+    confirm,
+    interactive,
+    repo_option,
+    yes_option,
+)
+from .discussion import fuzzy_ago, print_line
+from .errors import CodeError, UsageError, code_command
+from .gitlocal import edit_text
+from .selectors import RepoContext, select_repository
+
+
+app = CodeTyper(name="release", help="Manage releases of a Git repository.")
+
+FEATURE = meta.FEATURE_RELEASES
+ORDERS = ("asc", "desc")
+CHANGED_HINT = "Another change to the release came first; run the command again."
+VERIFYING_HINT = (
+    "Ravenstash is still checking the file; delete it once `rvs code release view` shows it."
+)
+
+
+class GhBooleanCommand(CodeCommand):
+    """Accept gh's ``--flag=true`` and ``--flag=false`` for ``--flag/--no-flag`` options."""
+
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
+        toggles: dict[str, str] = {}
+        for param in self.params:
+            primary = [opt for opt in getattr(param, "opts", ()) if opt.startswith("--")]
+            secondary = list(getattr(param, "secondary_opts", ()) or ())
+            if primary and secondary:
+                toggles[primary[0]] = secondary[0]
+        rewritten: list[str] = []
+        for index, arg in enumerate(args):
+            if arg == "--":
+                rewritten.extend(args[index:])
+                break
+            flag, separator, value = arg.partition("=")
+            if separator and flag in toggles and value.lower() in {"true", "false"}:
+                rewritten.append(flag if value.lower() == "true" else toggles[flag])
+            else:
+                rewritten.append(arg)
+        return super().parse_args(ctx, rewritten)
+
+
+# ── Fields ───────────────────────────────────────────────────────────────────
+
+ASSET_FIELDS = fields.field_set(
+    "release-asset",
+    {
+        "contentType": fields.key("content_type"),
+        "createdAt": fields.key("created_at"),
+        "digest": lambda a: f"sha256:{a['sha256']}" if a.get("sha256") else None,
+        "downloadCount": lambda a: a.get("download_count") or 0,
+        "id": fields.key("id"),
+        "label": lambda a: a.get("label") or "",
+        "name": fields.key("name"),
+        "size": fields.key("size"),
+        "state": lambda a: fields.upper(a.get("state")),
+        "updatedAt": fields.key("updated_at"),
+        "url": fields.key("browser_download_url"),
+    },
+)
+
+RELEASE_FIELDS = fields.field_set(
+    "release",
+    {
+        "assets": lambda r: [ASSET_FIELDS.project(asset) for asset in r.get("assets") or []],
+        "author": lambda r: fields.person(r.get("author")),
+        "body": lambda r: r.get("body") or "",
+        "createdAt": fields.key("created_at"),
+        "id": fields.key("id"),
+        "isDraft": lambda r: bool(r.get("draft")),
+        "isLatest": lambda r: bool(r.get("latest")),
+        "isPrerelease": lambda r: bool(r.get("prerelease")),
+        "name": lambda r: r.get("name") or "",
+        "publishedAt": fields.key("published_at"),
+        "tagName": fields.key("tag_name"),
+        "targetCommitish": fields.key("target_commitish"),
+        "url": fields.key("html_url"),
+    },
+)
+
+
+# ── Shared ───────────────────────────────────────────────────────────────────
+
+
+def tag_path(context: RepoContext, tag: str) -> str:
+    """``.../releases/tags/<tag>``: a tag may hold ``/``, so each part is one segment."""
+    try:
+        return context.path("releases", "tags", *tag.split("/"))
+    except ValueError:
+        raise UsageError(f'"{tag}" is not a valid tag name.') from None
+
+
+def find_release(context: RepoContext, tag: str | None) -> dict[str, Any]:
+    """The release of *tag*, or the latest release without one."""
+    path = tag_path(context, tag) if tag else context.path("releases", "latest")
+    try:
+        return context.client.get(path).json()
+    except ApiError as exc:
+        translated = errors.from_api_error(exc)
+        if exc.status_code == 404:
+            translated.message = (
+                f"Release {tag} was not found in {context.full_name}."
+                if tag
+                else f"{context.full_name} has no published release."
+            )
+            translated.hint = "List the releases with `rvs code release list`."
+        raise translated from exc
+
+
+def _update(context: RepoContext, release: dict[str, Any], patch: dict[str, Any]) -> dict:
+    try:
+        return context.client.patch(context.path("releases", release["id"]), json=patch).json()
+    except ApiError as exc:
+        raise discussion.with_hint(exc, CHANGED_HINT) from exc
+
+
+def _kind(release: dict[str, Any]) -> str:
+    if release.get("draft"):
+        return "Draft"
+    if release.get("latest"):
+        return "Latest"
+    if release.get("prerelease"):
+        return "Pre-release"
+    return ""
+
+
+def _title(release: dict[str, Any]) -> str:
+    return str(release.get("name") or release.get("tag_name") or "")
+
+
+def _make_latest(latest: bool | None) -> str | None:
+    if latest is None:
+        return None
+    return "true" if latest else "false"
+
+
+def _emit(release: dict[str, Any]) -> None:
+    if output.is_json():
+        fields.print_json(RELEASE_FIELDS.project(release))
+    else:
+        output.value(str(release.get("html_url") or release.get("tag_name")), key="url")
+
+
+def _notes(notes: str | None, notes_file: str | None) -> str | None:
+    return discussion.body_text(notes, notes_file, body_flag="--notes", file_flag="--notes-file")
+
+
+def _upload_all(
+    context: RepoContext,
+    release: dict[str, Any],
+    files: list[release_files.LocalFile],
+    *,
+    clobber: bool,
+) -> list[dict[str, Any]]:
+    existing = {str(asset.get("name")): asset for asset in release.get("assets") or []}
+    taken = [item.name for item in files if item.name in existing]
+    if taken and not clobber:
+        raise CodeError(
+            f"Release {release['tag_name']} already has {', '.join(taken)}.",
+            code="AssetExists",
+            hint="Pass --clobber to replace them.",
+        )
+    uploaded = []
+    for item in files:
+        if item.name in existing:
+            _delete_asset(context, release, existing[item.name])
+        uploaded.append(release_files.upload(context, release, item))
+    return uploaded
+
+
+def _delete_asset(context: RepoContext, release: dict[str, Any], asset: dict[str, Any]) -> None:
+    try:
+        context.client.delete(release_files.assets_path(context, release, asset["id"]))
+    except ApiError as exc:
+        raise discussion.with_hint(exc, VERIFYING_HINT) from exc
+
+
+# ── create ───────────────────────────────────────────────────────────────────
+
+
+def _generated(
+    context: RepoContext, tag: str, target: str | None, start_tag: str | None
+) -> dict[str, Any]:
+    payload = {"tag_name": tag, "target_commitish": target, "previous_tag_name": start_tag}
+    return context.client.post(
+        context.path("releases", "generate-notes"),
+        json={key: value for key, value in payload.items() if value is not None},
+    ).json()
+
+
+def _prompt_notes(context: RepoContext, tag: str, target: str | None) -> str:
+    output.err_console.print("Release notes:", markup=False, highlight=False)
+    for index, choice in enumerate(
+        ("Write my own", "Write using generated notes as template", "Leave blank"), start=1
+    ):
+        output.err_console.print(f"  {index}. {choice}", markup=False, highlight=False)
+    choice = typer.prompt("Choice", default=1, type=int, err=True)
+    if choice == 1:
+        return edit_text("")
+    if choice == 2:
+        return edit_text(str(_generated(context, tag, target, None).get("body") or ""))
+    if choice == 3:
+        return ""
+    raise UsageError("Choose 1, 2, or 3.")
+
+
+@app.command("create", cls=GhBooleanCommand)
+@code_command
+def release_create(
+    tag: str | None = typer.Argument(None, metavar="[TAG]", help="The release's tag."),
+    files: list[str] | None = typer.Argument(
+        None, metavar="[FILES]...", help="Files to upload; FILE#LABEL sets a display label."
+    ),
+    title: str | None = typer.Option(None, "--title", "-t", help="Release title."),
+    notes: str | None = typer.Option(None, "--notes", "-n", help="Release notes."),
+    notes_file: str | None = typer.Option(
+        None,
+        "--notes-file",
+        "-F",
+        help='Read release notes from a file ("-" reads standard input).',
+    ),
+    generate_notes: bool = typer.Option(
+        False, "--generate-notes", help="Generate the title and notes from merged pull requests."
+    ),
+    notes_start_tag: str | None = typer.Option(
+        None, "--notes-start-tag", help="Tag to use as the starting point for generated notes."
+    ),
+    draft: bool = typer.Option(
+        False, "--draft", "-d", help="Save the release as a draft instead of publishing it."
+    ),
+    prerelease: bool = typer.Option(
+        False, "--prerelease", "-p", help="Mark the release as a prerelease."
+    ),
+    latest: bool | None = typer.Option(
+        None,
+        "--latest/--no-latest",
+        help='Mark this release as "Latest", or never (default: by date and version).',
+    ),
+    target: str | None = typer.Option(
+        None, "--target", help="Target branch or full commit SHA (default: the default branch)."
+    ),
+    repo: str | None = repo_option(),
+    account: str | None = account_option(),
+) -> None:
+    """Create a new release, and upload files to it.
+
+    With files, the release stays a draft until every file is uploaded. A tag
+    that does not exist yet is created from --target when the release is
+    published.
+    """
+    if notes_start_tag and not generate_notes:
+        raise UsageError("--notes-start-tag goes with --generate-notes.")
+    text = _notes(notes, notes_file)
+    local = release_files.local_files(files or [])
+    context = select_repository(repo, account=account, feature=FEATURE)
+    if tag is None:
+        if not interactive():
+            raise UsageError("Without a terminal, pass the release's tag.")
+        tag = str(typer.prompt("Tag name", err=True)).strip()
+        if not tag:
+            raise UsageError("The release needs a tag.")
+    generated: dict[str, Any] = {}
+    if generate_notes:
+        generated = _generated(context, tag, target, notes_start_tag)
+    elif interactive() and title is None and text is None:
+        title = str(typer.prompt("Title (optional)", default="", err=True)) or None
+        text = _prompt_notes(context, tag, target)
+    body = "\n\n".join(part for part in (text, generated.get("body")) if part)
+    payload: dict[str, Any] = {
+        "tag_name": tag,
+        "name": title or generated.get("name") or None,
+        "body": body or None,
+        "draft": draft or bool(local),
+        "prerelease": prerelease,
+        "make_latest": _make_latest(latest),
+        "target_commitish": target,
+    }
+    release = context.client.post(
+        context.path("releases"),
+        json={key: value for key, value in payload.items() if value is not None},
+    ).json()
+    if local:
+        try:
+            _upload_all(context, release, local, clobber=False)
+        except CodeError:
+            output.warn(
+                f"Release {tag} was saved as a draft. Upload the rest with "
+                f"`rvs code release upload {tag} FILE...`"
+                + (
+                    ""
+                    if draft
+                    else f", then publish it with `rvs code release edit {tag} --draft=false`."
+                )
+            )
+            raise
+        if not draft:
+            release = _update(context, release, {"draft": False})
+        else:
+            release = context.client.get(context.path("releases", release["id"])).json()
+    _emit(release)
+
+
+app.command("new", hidden=True, cls=GhBooleanCommand)(release_create)
+
+
+# ── list ─────────────────────────────────────────────────────────────────────
+
+
+@app.command("list")
+@code_command
+def release_list(
+    limit: int = paging.limit_option(noun="releases"),
+    exclude_drafts: bool = typer.Option(False, "--exclude-drafts", help="Exclude draft releases."),
+    exclude_pre_releases: bool = typer.Option(
+        False, "--exclude-pre-releases", help="Exclude pre-releases."
+    ),
+    order: str = typer.Option(
+        "desc", "--order", "-O", help="Order of releases returned: asc or desc."
+    ),
+    json_fields: str | None = fields.json_option(),
+    repo: str | None = repo_option(),
+    account: str | None = account_option(),
+) -> None:
+    """List releases in a Git repository, newest first."""
+    selection = fields.selection(json_fields, RELEASE_FIELDS)
+    if order not in ORDERS:
+        raise UsageError(f'Invalid order "{order}": use asc or desc.')
+    context = select_repository(repo, account=account, feature=FEATURE)
+    path = context.path("releases")
+    if order == "desc" and not exclude_drafts and not exclude_pre_releases:
+        releases = paging.list_items(context.client, path, limit=limit)
+    else:
+        releases = [
+            release
+            for release in discussion.iter_items(context.client, path)
+            if not (exclude_drafts and release.get("draft"))
+            and not (exclude_pre_releases and release.get("prerelease"))
+        ]
+        if order == "asc":
+            releases.reverse()
+        releases = releases[:limit]
+    if selection.active:
+        selection.emit_list(releases)
+        return
+    if not releases:
+        output.note(f"No releases found in {context.full_name}.")
+        return
+    output.table(
+        ["TITLE", "TYPE", "TAG NAME", "PUBLISHED"],
+        [
+            [
+                _title(release),
+                _kind(release),
+                str(release.get("tag_name") or ""),
+                fuzzy_ago(release.get("published_at") or release.get("created_at")),
+            ]
+            for release in releases
+        ],
+    )
+
+
+app.command("ls", hidden=True)(release_list)
+
+
+# ── view ─────────────────────────────────────────────────────────────────────
+
+
+def _print_release(release: dict[str, Any]) -> None:
+    print_line(_title(release), style="bold")
+    kind = _kind(release)
+    verb = "created" if release.get("draft") else "released"
+    when = release.get("created_at") if release.get("draft") else release.get("published_at")
+    author = discussion.login(release.get("author"))
+    print_line(f"{kind + ' • ' if kind else ''}{author} {verb} this {fuzzy_ago(when)}")
+    print_line()
+    print_line(str(release.get("body") or "No release notes."))
+    assets = release.get("assets") or []
+    if assets:
+        print_line()
+        print_line("Assets", style="bold")
+        rows = []
+        for asset in assets:
+            state = "" if asset.get("state") == "ready" else str(asset.get("state") or "")
+            rows.append(
+                [str(asset.get("name")), output.decimal_bytes(int(asset.get("size") or 0)), state]
+            )
+        output.table(["NAME", "SIZE", "STATE"], rows)
+    if release.get("html_url"):
+        print_line()
+        print_line(f"View on Ravenstash: {release['html_url']}")
+
+
+@app.command("view")
+@code_command
+def release_view(
+    tag: str | None = typer.Argument(None, metavar="[TAG]", help="Default: the latest release."),
+    web: bool = typer.Option(False, "--web", "-w", help="Open the release in the browser."),
+    json_fields: str | None = fields.json_option(),
+    repo: str | None = repo_option(),
+    account: str | None = account_option(),
+) -> None:
+    """View information about a release (the latest one without a tag)."""
+    selection = fields.selection(json_fields, RELEASE_FIELDS)
+    context = select_repository(repo, account=account, feature=FEATURE)
+    release = find_release(context, tag)
+    if web:
+        discussion.open_in_browser(release.get("html_url"), what=f"release {release['tag_name']}")
+        return
+    if selection.active:
+        selection.emit(release)
+        return
+    _print_release(release)
+
+
+# ── edit ─────────────────────────────────────────────────────────────────────
+
+
+@app.command("edit", cls=GhBooleanCommand)
+@code_command
+def release_edit(
+    tag: str = typer.Argument(..., metavar="TAG", help="The release's tag."),
+    title: str | None = typer.Option(None, "--title", "-t", help="Release title."),
+    notes: str | None = typer.Option(None, "--notes", "-n", help="Release notes."),
+    notes_file: str | None = typer.Option(
+        None,
+        "--notes-file",
+        "-F",
+        help='Read release notes from a file ("-" reads standard input).',
+    ),
+    draft: bool | None = typer.Option(
+        None, "--draft/--no-draft", help="Save as a draft, or publish it with --draft=false."
+    ),
+    prerelease: bool | None = typer.Option(
+        None, "--prerelease/--no-prerelease", help="Mark the release as a prerelease, or not."
+    ),
+    latest: bool | None = typer.Option(
+        None, "--latest/--no-latest", help='Mark the release as "Latest", or never.'
+    ),
+    new_tag: str | None = typer.Option(None, "--tag", help="The name of the tag."),
+    target: str | None = typer.Option(None, "--target", help="Target branch or full commit SHA."),
+    repo: str | None = repo_option(),
+    account: str | None = account_option(),
+) -> None:
+    """Edit a release; --draft=false publishes a draft."""
+    text = _notes(notes, notes_file)
+    patch: dict[str, Any] = {
+        "name": title,
+        "body": text,
+        "draft": draft,
+        "prerelease": prerelease,
+        "make_latest": _make_latest(latest),
+        "tag_name": new_tag,
+        "target_commitish": target,
+    }
+    patch = {key: value for key, value in patch.items() if value is not None}
+    if not patch:
+        raise UsageError(
+            "Pass at least one change: --title, --notes, --notes-file, --draft, --prerelease, "
+            "--latest, --tag, or --target."
+        )
+    context = select_repository(repo, account=account, feature=FEATURE)
+    release = find_release(context, tag)
+    _emit(_update(context, release, patch))
+
+
+# ── delete ───────────────────────────────────────────────────────────────────
+
+
+@app.command("delete")
+@code_command
+def release_delete(
+    tag: str = typer.Argument(..., metavar="TAG", help="The release's tag."),
+    yes: bool = yes_option(),
+    repo: str | None = repo_option(),
+    account: str | None = account_option(),
+) -> None:
+    """Delete a release and its files; its tag stays in the Git repository."""
+    context = select_repository(repo, account=account, feature=FEATURE)
+    release = find_release(context, tag)
+    confirm(f"Delete release {tag} in {context.full_name}?", yes=yes, what="Deleting a release")
+    try:
+        context.client.delete(context.path("releases", release["id"]))
+    except ApiError as exc:
+        raise discussion.with_hint(exc, CHANGED_HINT) from exc
+    output.success(f"Deleted release {tag}")
+    output.note(f"The {tag} tag stays in the Git repository.")
+
+
+# ── upload / download / delete-asset ─────────────────────────────────────────
+
+
+@app.command("upload")
+@code_command
+def release_upload(
+    tag: str = typer.Argument(..., metavar="TAG", help="The release's tag."),
+    files: list[str] = typer.Argument(
+        ..., metavar="FILES...", help="Files to upload; FILE#LABEL sets a display label."
+    ),
+    clobber: bool = typer.Option(
+        False, "--clobber", help="Overwrite existing files of the same name."
+    ),
+    repo: str | None = repo_option(),
+    account: str | None = account_option(),
+) -> None:
+    """Upload files to a release."""
+    local = release_files.local_files(files)
+    context = select_repository(repo, account=account, feature=FEATURE)
+    release = find_release(context, tag)
+    uploaded = _upload_all(context, release, local, clobber=clobber)
+    if output.is_json():
+        fields.print_json([ASSET_FIELDS.project(asset) for asset in uploaded])
+        return
+    output.success(
+        f"Uploaded {len(uploaded)} file{'' if len(uploaded) == 1 else 's'} to release {tag}"
+    )
+
+
+@app.command("download")
+@code_command
+def release_download(
+    tag: str | None = typer.Argument(None, metavar="[TAG]", help="Default: the latest release."),
+    patterns: list[str] | None = typer.Option(
+        None, "--pattern", "-p", help="Download only files that match a glob pattern."
+    ),
+    directory: str | None = typer.Option(
+        None, "--dir", "-D", help='The directory to download files into (default ".").'
+    ),
+    output_file: str | None = typer.Option(
+        None, "--output", "-O", help='The file to write a single file to ("-" for standard output).'
+    ),
+    clobber: bool = typer.Option(
+        False, "--clobber", help="Overwrite existing files of the same name."
+    ),
+    skip_existing: bool = typer.Option(
+        False, "--skip-existing", help="Skip downloading when files of the same name exist."
+    ),
+    repo: str | None = repo_option(),
+    account: str | None = account_option(),
+) -> None:
+    """Download the files of a release (the latest one without a tag)."""
+    if tag is None and not patterns:
+        raise UsageError("Pass --pattern to download from the latest release, or name its tag.")
+    if clobber and skip_existing:
+        raise UsageError("Pass either --clobber or --skip-existing, not both.")
+    if directory is not None and output_file is not None:
+        raise UsageError("Pass either --dir or --output, not both.")
+    context = select_repository(repo, account=account, feature=FEATURE)
+    release = find_release(context, tag)
+    assets = [
+        asset
+        for asset in release.get("assets") or []
+        if asset.get("state") == "ready"
+        and (not patterns or any(fnmatch.fnmatch(str(asset.get("name")), p) for p in patterns))
+    ]
+    if not assets:
+        raise CodeError(
+            "No files match the file pattern."
+            if patterns
+            else f"Release {release['tag_name']} has no files.",
+            code=errors.NOT_FOUND,
+        )
+    if output_file is not None and len(assets) > 1:
+        raise UsageError(
+            f"{len(assets)} files match; --output takes one.",
+            hint="Pass a narrower --pattern, or --dir.",
+        )
+    folder = Path(directory or ".")
+    folder.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for asset in assets:
+        name = release_files.safe_name(str(asset.get("name")))
+        if output_file == "-":
+            release_files.download(context, release, asset, None)
+            continue
+        destination = Path(output_file) if output_file else folder / name
+        if destination.exists():
+            if skip_existing:
+                continue
+            if not clobber:
+                raise CodeError(
+                    f"{destination} already exists.",
+                    code="FileExists",
+                    hint="Pass --clobber to overwrite it, or --skip-existing.",
+                )
+        release_files.download(context, release, asset, destination)
+        saved.append(str(destination))
+    if output_file == "-":
+        return
+    if output.is_json():
+        fields.print_json({"files": saved})
+        return
+    if saved:
+        output.success(f"Downloaded {', '.join(saved)}")
+
+
+@app.command("delete-asset")
+@code_command
+def release_delete_asset(
+    tag: str = typer.Argument(..., metavar="TAG", help="The release's tag."),
+    asset_name: str = typer.Argument(..., metavar="ASSET-NAME", help="The file's name."),
+    yes: bool = yes_option(),
+    repo: str | None = repo_option(),
+    account: str | None = account_option(),
+) -> None:
+    """Delete a file of a release."""
+    context = select_repository(repo, account=account, feature=FEATURE)
+    release = find_release(context, tag)
+    asset = next(
+        (item for item in release.get("assets") or [] if item.get("name") == asset_name), None
+    )
+    if asset is None:
+        raise CodeError(
+            f"Release {tag} has no file named {asset_name}.",
+            code=errors.NOT_FOUND,
+            hint=f"List its files with `rvs code release view {tag}`.",
+        )
+    confirm(
+        f"Delete {asset_name} in release {tag} in {context.full_name}?",
+        yes=yes,
+        what="Deleting a release file",
+    )
+    _delete_asset(context, release, asset)
+    output.success(f"Deleted {asset_name} from release {tag}")

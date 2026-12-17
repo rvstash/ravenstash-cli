@@ -1,0 +1,173 @@
+"""`rvs code browse`: the web address of a Git repository, a path, or a commit.
+
+The address is the server's ``html_url``; rvs appends only ``/tree/<branch>/<path>``,
+``/blob/<branch>/<path>#L<line>``, or ``/commit/<sha>``. It is printed, and opened
+in the browser only when stdin is a terminal and ``-n`` is absent.
+"""
+
+import re
+import webbrowser
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import typer
+
+from .. import output
+from ..client import ApiError
+from . import cli, gitlocal
+from .cli import account_option, implicit_value, profile_option, repo_option
+from .errors import CodeError, UsageError, code_command
+from .selectors import RepoContext, select_repository
+
+
+_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
+_SHORT_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
+_LINE_RE = re.compile(r"^(?P<path>.*):(?P<line>[1-9][0-9]*)$")
+# ``--commit`` alone means the last commit of the checkout, as gh's does.
+LAST_COMMIT = "last"
+
+
+def _open_url(url: str) -> bool:
+    return webbrowser.open(url)
+
+
+def web_address(repository: dict[str, Any]) -> str:
+    url = repository.get("html_url")
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+        raise CodeError(
+            "The server did not send this Git repository's web address.",
+            code="InvalidResponse",
+            hint="Run `rvs update`, or open it from the web app.",
+        )
+    return url.rstrip("/")
+
+
+def show_web(url: str, *, no_browser: bool = False) -> None:
+    """Print *url*; open it in the browser when stdin is a terminal and not *no_browser*."""
+    output.value(url, key="url")
+    if no_browser or output.is_json() or not cli.stdin_is_terminal():
+        return
+    if not _open_url(url):
+        output.warn("Could not open a browser; open the address above.")
+
+
+def _segments(value: str) -> str:
+    return quote(value, safe="/-._~")
+
+
+def _checkout_relative(path: str) -> str:
+    """*path* from the root of the checkout, as gh reads paths given inside a subfolder."""
+    root = gitlocal.checkout_root()
+    if root is None or path.startswith("/"):
+        return path.strip("/")
+    absolute = (Path.cwd() / path).resolve()
+    try:
+        relative = absolute.relative_to(root.resolve())
+    except ValueError:
+        return path.strip("/")
+    text = relative.as_posix()
+    return "" if text == "." else text
+
+
+def _path_kind(ctx: RepoContext, path: str, revision: str) -> str:
+    """``blob`` for a file, ``tree`` for a folder: locally when present, else from the server."""
+    root = gitlocal.checkout_root()
+    if root is not None and ctx.resolved.remote is not None:
+        local = root / path
+        if local.is_dir():
+            return "tree"
+        if local.exists():
+            return "blob"
+    try:
+        contents = ctx.client.get(
+            ctx.path("contents"), params={"path": path, "ref": revision}
+        ).json()
+    except ApiError as exc:
+        if exc.status_code == 404:
+            raise CodeError(
+                f"No file or folder {path} at {revision} in {ctx.full_name}.",
+                code="NotFound",
+            ) from exc
+        raise
+    return "tree" if contents.get("type") == "dir" else "blob"
+
+
+def _commit(value: str) -> str:
+    if value == LAST_COMMIT:
+        head = gitlocal.head_commit()
+        if head is None:
+            raise UsageError("--commit without a SHA needs a checkout with at least one commit.")
+        return head
+    resolved = gitlocal.resolve_commit(value) if gitlocal.checkout_root() else None
+    if resolved:
+        return resolved
+    if _SHORT_COMMIT_RE.match(value):
+        return value.lower()
+    raise UsageError(f'"{value}" is not a commit.')
+
+
+def browse_url(
+    ctx: RepoContext, target: str | None, *, branch: str | None, commit: str | None
+) -> str:
+    """The web address of *target* (a path, ``path:line``, or full commit SHA)."""
+    base = web_address(ctx.repository)
+    if target is not None and _COMMIT_RE.match(target) and commit is None and branch is None:
+        return f"{base}/commit/{target.lower()}"
+    revision = _commit(commit) if commit is not None else None
+    if target is None:
+        if revision is not None:
+            return f"{base}/commit/{revision}"
+        if branch is not None:
+            return f"{base}/tree/{_segments(branch)}"
+        return base
+    line: int | None = None
+    path = target
+    match = _LINE_RE.match(target)
+    if match is not None:
+        path, line = match.group("path"), int(match.group("line"))
+    path = _checkout_relative(path)
+    ref = revision or branch or str(ctx.repository.get("default_branch") or "main")
+    if line is not None:
+        if not path:
+            raise UsageError("A line number needs a file path: PATH:LINE.")
+        return f"{base}/blob/{_segments(ref)}/{_segments(path)}#L{line}"
+    if not path:
+        return f"{base}/tree/{_segments(ref)}"
+    kind = _path_kind(ctx, path, ref)
+    return f"{base}/{kind}/{_segments(ref)}/{_segments(path)}"
+
+
+@code_command
+def browse(
+    target: str | None = typer.Argument(
+        None,
+        metavar="[PATH[:LINE] | COMMIT-SHA]",
+        help="A file or folder (relative to the current folder in a checkout), with an "
+        "optional line, or a full commit SHA.",
+    ),
+    branch: str | None = typer.Option(None, "--branch", "-b", help="Show the path on this branch."),
+    commit: str | None = typer.Option(
+        None,
+        implicit_value(
+            "--commit", LAST_COMMIT, takes_next=lambda word: bool(_SHORT_COMMIT_RE.match(word))
+        ),
+        "-c",
+        metavar="[SHA]",
+        help="Show this commit (default: the checkout's last commit).",
+    ),
+    no_browser: bool = typer.Option(
+        False, "--no-browser", "-n", help="Print the address without opening a browser."
+    ),
+    repo: str | None = repo_option(),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+) -> None:
+    """Print a Git repository's web address and open it in the browser.
+
+    Opens the browser only when stdin is a terminal and -n is absent.
+    """
+    if branch is not None and commit is not None:
+        raise UsageError("Pass either --branch or --commit, not both.")
+    ctx = select_repository(repo, account=account, profile=profile)
+    show_web(browse_url(ctx, target, branch=branch, commit=commit), no_browser=no_browser)

@@ -125,6 +125,18 @@ def child_environment(updates: Mapping[str, str] | None = None) -> dict[str, str
     return env
 
 
+def credential_consumer_environment() -> dict[str, str]:
+    """Copy the process environment for git, which calls rvs back as its credential helper.
+
+    Unlike `child_environment`, the credentials stay: git runs the rvs Git
+    credential helper, which needs the same `RVS_TOKEN` or CI sign-in as a plain
+    `git clone` in the same shell. Only the frozen build's library path is undone.
+    """
+    env = dict(os.environ)
+    _restore_library_path(env)
+    return env
+
+
 def _restore_library_path(env: dict[str, str]) -> None:
     # The PyInstaller bootloader prepends the bundle to LD_LIBRARY_PATH and keeps
     # the caller's value, when there was one, in LD_LIBRARY_PATH_ORIG.

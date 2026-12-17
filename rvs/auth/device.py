@@ -22,6 +22,7 @@ from ..api import (
 )
 from ..artifacts.meta import sync_native_registries
 from ..client import ApiRouteRetiredError, check_route_lifecycle
+from ..code.meta import sync_code_meta
 from ..identity import PACKAGE_NAME
 
 
@@ -291,6 +292,7 @@ def perform_device_login(
                         discovery = sync_native_registries(
                             profile, resolved_api_url, http_client=client
                         )
+                        sync_code_meta(profile, resolved_api_url, http_client=client)
                     except ApiRouteRetiredError as exc:
                         # The new credential is stored; report that before the
                         # update message rather than calling the login failed.

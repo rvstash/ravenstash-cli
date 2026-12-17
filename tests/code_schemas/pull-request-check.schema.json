@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code pr checks --json fields",
+  "type": "object",
+  "properties": {
+    "bucket": {
+      "type": "string"
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "isRequired": {
+      "type": "boolean"
+    },
+    "link": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "startedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "bucket",
+    "description",
+    "isRequired",
+    "link",
+    "name",
+    "startedAt",
+    "state"
+  ],
+  "additionalProperties": false
+}

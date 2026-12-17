@@ -1,0 +1,971 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code pr view --json fields",
+  "type": "object",
+  "properties": {
+    "activeLockReason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "additions": {
+      "type": "integer"
+    },
+    "assignees": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_bot": {
+            "type": "boolean"
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "is_bot",
+          "login",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "author": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "is_bot": {
+              "type": "boolean"
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "is_bot",
+            "login",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "autoMergeRequest": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "commitBody": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "commitHeadline": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabledAt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabledBy": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "is_bot": {
+                      "type": "boolean"
+                    },
+                    "login": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "is_bot",
+                    "login",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "mergeMethod": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "commitBody",
+            "commitHeadline",
+            "enabledAt",
+            "enabledBy",
+            "mergeMethod"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "baseRefName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "baseRefOid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "body": {
+      "type": "string"
+    },
+    "changedFiles": {
+      "type": "integer"
+    },
+    "closed": {
+      "type": "boolean"
+    },
+    "closedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "comments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "is_bot": {
+                    "type": "boolean"
+                  },
+                  "login": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "is_bot",
+                  "login",
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isMinimized": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "author",
+          "body",
+          "createdAt",
+          "id",
+          "isMinimized"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "commits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "authoredDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "email": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "email",
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "committedDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "messageBody": {
+            "type": "string"
+          },
+          "messageHeadline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "authoredDate",
+          "authors",
+          "committedDate",
+          "messageBody",
+          "messageHeadline",
+          "oid"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "createdAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "deletions": {
+      "type": "integer"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "additions": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "deletions": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "additions",
+          "deletions",
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "headRefName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "headRefOid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "headRepository": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "headRepositoryOwner": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "login"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "isCrossRepository": {
+      "type": "boolean"
+    },
+    "isDraft": {
+      "type": "boolean"
+    },
+    "labels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "color",
+          "description",
+          "id",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "latestReviews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "is_bot": {
+                    "type": "boolean"
+                  },
+                  "login": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "is_bot",
+                  "login",
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "object",
+            "properties": {
+              "oid": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "oid"
+            ],
+            "additionalProperties": false
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "submittedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "author",
+          "body",
+          "commit",
+          "id",
+          "state",
+          "submittedAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "locked": {
+      "type": "boolean"
+    },
+    "maintainerCanModify": {
+      "type": "boolean"
+    },
+    "mergeable": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mergeCommit": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "oid": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "oid"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "mergedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mergedBy": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "is_bot": {
+              "type": "boolean"
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "is_bot",
+            "login",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "mergeStateStatus": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "milestone": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dueOn": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "number": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dueOn",
+            "number",
+            "title"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "number": {
+      "type": "integer"
+    },
+    "reviewDecision": {
+      "type": "string"
+    },
+    "reviewRequests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_bot": {
+            "type": "boolean"
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "is_bot",
+          "login",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "reviews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "is_bot": {
+                    "type": "boolean"
+                  },
+                  "login": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "is_bot",
+                  "login",
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "object",
+            "properties": {
+              "oid": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "oid"
+            ],
+            "additionalProperties": false
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "submittedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "author",
+          "body",
+          "commit",
+          "id",
+          "state",
+          "submittedAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "state": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "statusCheckRollup": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "__typename": {
+            "type": "string",
+            "enum": [
+              "StatusContext"
+            ]
+          },
+          "context": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isRequired": {
+            "type": "boolean"
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "__typename",
+          "context",
+          "description",
+          "isRequired",
+          "startedAt",
+          "state",
+          "targetUrl"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "updatedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "activeLockReason",
+    "additions",
+    "assignees",
+    "author",
+    "autoMergeRequest",
+    "baseRefName",
+    "baseRefOid",
+    "body",
+    "changedFiles",
+    "closed",
+    "closedAt",
+    "comments",
+    "commits",
+    "createdAt",
+    "deletions",
+    "files",
+    "headRefName",
+    "headRefOid",
+    "headRepository",
+    "headRepositoryOwner",
+    "isCrossRepository",
+    "isDraft",
+    "labels",
+    "latestReviews",
+    "locked",
+    "maintainerCanModify",
+    "mergeable",
+    "mergeCommit",
+    "mergedAt",
+    "mergedBy",
+    "mergeStateStatus",
+    "milestone",
+    "number",
+    "reviewDecision",
+    "reviewRequests",
+    "reviews",
+    "state",
+    "statusCheckRollup",
+    "title",
+    "updatedAt",
+    "url"
+  ],
+  "additionalProperties": false
+}

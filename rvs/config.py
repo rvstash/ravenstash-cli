@@ -14,6 +14,8 @@ Config file shape
     default_profile = "default"
     # Default store for new logins: auto, keyring, file, or vault.
     credential_store = "auto"
+    # Clone URLs `rvs code` uses and prints: https (the default when unset) or ssh.
+    git_protocol = "ssh"
 
     [profiles.default]
     api_url = "https://api.ravenstash.com"
@@ -41,6 +43,19 @@ Config file shape
 
     [profiles.default.native_registries.oci]
     registry_base_url = "https://oci.rvsta.sh"
+
+    # What ``GET /v0/code/meta`` reported; absent before the first discovery.
+    [profiles.default.code]
+    features = ["repositories", "pulls", "issues"]
+    minimum_git_version = "2.30.0"
+
+    [profiles.default.code.git_hosts]
+    internal = "https://git.rvsta.sh"
+    global = "https://git.ravenstash.com"
+
+    [profiles.default.code.ssh]
+    port = 22
+    host_key_fingerprints = ["SHA256:..."]
 
     [profiles.default.accounts.ac_23456789]
     account_type = "personal"
@@ -100,6 +115,12 @@ SESSIONS_DIR_NAME = "sessions"
 
 DEFAULT_API_URL = "https://api.ravenstash.com"
 DEFAULT_REPOSITORY_DOMAIN = "rvsta.sh"
+# Git hosts of the production API, used until a profile has discovered its own.
+DEFAULT_INTERNAL_GIT_HOST = "https://git.rvsta.sh"
+DEFAULT_GLOBAL_GIT_HOST = "https://git.ravenstash.com"
+DEFAULT_SSH_PORT = 22
+GIT_PROTOCOLS = ("https", "ssh")
+DEFAULT_GIT_PROTOCOL = "https"
 REPOSITORY_TARGET_PREFIX = "repo:"
 # Pre-release versions of rvs wrote this key, or no version at all, and never
 # ``schema_version``.
@@ -243,6 +264,30 @@ def validate_service_url(value: str, *, label: str) -> str:
     return urlunsplit((parsed.scheme.lower(), host, path, "", ""))
 
 
+@dataclass(frozen=True)
+class CodeSshEndpoint:
+    port: int
+    host_key_fingerprints: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CodeEndpoints:
+    """Git hosts and features of a profile's API, as ``GET /v0/code/meta`` reports them.
+
+    ``features`` is ``None`` until discovery succeeded: commands then let the
+    server answer instead of refusing locally.
+    """
+
+    internal_git_host: str = DEFAULT_INTERNAL_GIT_HOST
+    global_git_host: str | None = DEFAULT_GLOBAL_GIT_HOST
+    ssh: CodeSshEndpoint | None = CodeSshEndpoint(DEFAULT_SSH_PORT)
+    features: tuple[str, ...] | None = None
+    minimum_git_version: str | None = None
+
+
+DEFAULT_CODE_ENDPOINTS = CodeEndpoints()
+
+
 @dataclass
 class ProfileConfig:
     api_url: str = DEFAULT_API_URL
@@ -263,6 +308,8 @@ class ProfileConfig:
     repository_domain: str | None = None
     # API URL that issued the stored device credential.
     credential_api_url: str | None = None
+    # Discovered Git hosting endpoints; ``None`` until ``GET /v0/code/meta`` answered.
+    code: CodeEndpoints | None = None
 
     @property
     def credential_origin_url(self) -> str:
@@ -313,6 +360,9 @@ class RvsConfig:
     default_profile: str = "default"
     credential_store: str = "auto"
     profiles: dict[str, ProfileConfig] = field(default_factory=dict)
+    # ``https`` or ``ssh`` for every profile; ``None`` means https. A release that
+    # does not know the key drops it when it saves, which falls back to https.
+    git_protocol: str | None = None
 
     def active_profile(self, profile_name: str | None = None) -> ProfileConfig:
         name = profile_name or os.environ.get("RVS_PROFILE") or self.default_profile
@@ -762,6 +812,109 @@ def _native_registries_mapping(endpoints: NativeRegistryEndpoints) -> dict:
     }
 
 
+_GIT_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){0,3}$")
+_FEATURE_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_MAX_FEATURES = 200
+_MAX_FINGERPRINTS = 20
+
+
+def _git_host(value: object, *, label: str) -> str:
+    """Validate a Git host base URL: ``scheme://host[:port]`` without a path."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{label} is missing")
+    url = validate_service_url(value, label=label)
+    if urlsplit(url).path:
+        raise ValueError(f"{label} must not contain a path")
+    return url
+
+
+def parse_code_endpoints(value: object, *, profile_name: str) -> CodeEndpoints:
+    """Validate Code discovery for one profile, as served or as stored.
+
+    ``global`` and ``ssh`` may be null or absent (no global Git host; SSH off).
+    Keys this release does not know are ignored, so a newer server or rvs can
+    add some.
+    """
+    if not isinstance(value, dict):
+        raise ValueError(f"{profile_name} Code endpoints must be a table")
+    hosts = value.get("git_hosts")
+    if not isinstance(hosts, dict):
+        raise ValueError(f"{profile_name} Git hosts are missing")
+    internal = _git_host(hosts.get("internal"), label=f"{profile_name} internal Git host")
+    raw_global = hosts.get("global")
+    global_host = (
+        None
+        if raw_global is None
+        else _git_host(raw_global, label=f"{profile_name} global Git host")
+    )
+    raw_ssh = value.get("ssh")
+    ssh: CodeSshEndpoint | None = None
+    if raw_ssh is not None:
+        if not isinstance(raw_ssh, dict):
+            raise ValueError(f"{profile_name} Git SSH settings must be a table")
+        port = raw_ssh.get("port", DEFAULT_SSH_PORT)
+        if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
+            raise ValueError(f"{profile_name} Git SSH port is invalid")
+        fingerprints = raw_ssh.get("host_key_fingerprints") or []
+        if (
+            not isinstance(fingerprints, list)
+            or len(fingerprints) > _MAX_FINGERPRINTS
+            or not all(isinstance(item, str) and item.isprintable() for item in fingerprints)
+        ):
+            raise ValueError(f"{profile_name} Git SSH host key fingerprints are invalid")
+        ssh = CodeSshEndpoint(port=port, host_key_fingerprints=tuple(fingerprints))
+    raw_features = value.get("features")
+    if not isinstance(raw_features, list) or len(raw_features) > _MAX_FEATURES:
+        raise ValueError(f"{profile_name} Code features must be a list")
+    # The feature set is open: names this release cannot use are kept but never shown.
+    features = tuple(
+        dict.fromkeys(
+            item for item in raw_features if isinstance(item, str) and _FEATURE_RE.match(item)
+        )
+    )
+    minimum = value.get("minimum_git_version")
+    if minimum is not None and (not isinstance(minimum, str) or not _GIT_VERSION_RE.match(minimum)):
+        raise ValueError(f"{profile_name} minimum Git version is invalid")
+    return CodeEndpoints(
+        internal_git_host=internal,
+        global_git_host=global_host,
+        ssh=ssh,
+        features=features,
+        minimum_git_version=minimum,
+    )
+
+
+def _code_endpoints_mapping(endpoints: CodeEndpoints | None) -> dict | None:
+    """Return the stored ``code`` table; TOML has no null, so absent keys mean null."""
+    if endpoints is None:
+        return None
+    hosts = {"internal": endpoints.internal_git_host}
+    if endpoints.global_git_host is not None:
+        hosts["global"] = endpoints.global_git_host
+    mapping: dict[str, object] = {"git_hosts": hosts, "features": list(endpoints.features or ())}
+    if endpoints.ssh is not None:
+        mapping["ssh"] = {
+            "port": endpoints.ssh.port,
+            "host_key_fingerprints": list(endpoints.ssh.host_key_fingerprints),
+        }
+    if endpoints.minimum_git_version is not None:
+        mapping["minimum_git_version"] = endpoints.minimum_git_version
+    return mapping
+
+
+def _stored_code_endpoints(value: object, *, profile_name: str) -> CodeEndpoints | None:
+    if value is None:
+        return None
+    # A stored table has no null; an absent ``ssh`` table means SSH is off.
+    return parse_code_endpoints(value, profile_name=profile_name)
+
+
+def validate_git_protocol(value: object) -> str:
+    if value not in GIT_PROTOCOLS:
+        raise ValueError(f"git_protocol must be one of: {', '.join(GIT_PROTOCOLS)}")
+    return cast("str", value)
+
+
 def _default_profile_config(profile_name: str) -> ProfileConfig:
     """Return the configuration an unsaved profile starts from.
 
@@ -1064,9 +1217,13 @@ def _optional_service_url(value: object, *, label: str) -> str | None:
 def _load_validated() -> RvsConfig:
     raw = _load_current_raw()
     _validate_raw_config(raw)
+    raw_git_protocol = raw.get("git_protocol")
     cfg = RvsConfig(
         default_profile=raw.get("default_profile", "default"),
         credential_store=raw.get("credential_store", "auto"),
+        git_protocol=(
+            validate_git_protocol(raw_git_protocol) if raw_git_protocol is not None else None
+        ),
     )
 
     for name, vals in raw.get("profiles", {}).items():
@@ -1098,6 +1255,7 @@ def _load_validated() -> RvsConfig:
             credential_api_url=_optional_service_url(
                 vals.get("credential_api_url"), label=f"{name} credential API URL"
             ),
+            code=_stored_code_endpoints(vals.get("code"), profile_name=name),
         )
 
     return cfg
@@ -1120,6 +1278,8 @@ def save(cfg: RvsConfig) -> None:
         "default_profile": cfg.default_profile,
         "credential_store": cfg.credential_store,
     }
+    if cfg.git_protocol is not None:
+        raw["git_protocol"] = cfg.git_protocol
 
     if cfg.profiles:
         raw["profiles"] = {
@@ -1129,6 +1289,7 @@ def save(cfg: RvsConfig) -> None:
                     "api_url": p.api_url,
                     "repository_domain": p.repository_domain,
                     "native_registries": _native_registries_mapping(p.native_registries),
+                    "code": _code_endpoints_mapping(p.code),
                     "account_ref": p.account_ref,
                     "credential_store": p.credential_store,
                     "credential_type": p.credential_type,
@@ -1180,6 +1341,7 @@ def set_profile_metadata(
     *,
     api_url: str | None = None,
     native_registries: object | None = None,
+    code: CodeEndpoints | None = None,
     account_ref: str | None = None,
     credential_store: str | None = None,
     credential_type: str | None = None,
@@ -1197,6 +1359,8 @@ def set_profile_metadata(
             profile_name=profile,
             repository_domain=existing.repository_domain,
         )
+    if code is not None:
+        existing.code = code
     if account_ref is not None:
         existing.account_ref = account_ref
     if credential_store is not None:
@@ -1222,6 +1386,20 @@ def set_credential_store(store: str) -> None:
     cfg = load()
     cfg.credential_store = store
     save(cfg)
+
+
+def set_git_protocol(value: str) -> None:
+    """Save the Git protocol `rvs code` uses for clone URLs, for every profile."""
+    protocol = validate_git_protocol(value)
+    cfg = load()
+    cfg.git_protocol = protocol
+    save(cfg)
+
+
+def git_protocol(cfg: RvsConfig | None = None) -> str:
+    """Return the saved Git protocol, or https when none is saved."""
+    resolved = cfg or load()
+    return resolved.git_protocol or DEFAULT_GIT_PROTOCOL
 
 
 def set_default_profile(profile: str) -> None:

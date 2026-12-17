@@ -409,9 +409,16 @@ ARTIFACTS_META = _FakeResponse(
 META_URL = "https://api.ravenstash.com/v0/artifacts/meta"
 
 
+CODE_META_PATH = "/v0/code/meta"
+
+
 class _FakeClient:
     responses: ClassVar[list[_FakeResponse]] = []
     requests: ClassVar[list[tuple[str, dict[str, Any] | None, dict[str, str] | None]]] = []
+    code_meta_requests: ClassVar[list[str]] = []
+    code_meta_response: ClassVar[_FakeResponse] = _FakeResponse(
+        404, {"error": {"code": "NotFound", "message": "Not found", "details": None}}
+    )
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
@@ -442,6 +449,11 @@ class _FakeClient:
     ) -> _FakeResponse:
         assert headers is not None
         assert "Authorization" not in headers
+        if url.endswith(CODE_META_PATH):
+            # Git hosting discovery; an API without Code answers 404. Kept out of
+            # `requests` so the sign-in sequences above stay as they were.
+            self.code_meta_requests.append(url)
+            return self.code_meta_response
         self.requests.append((url, None, headers))
         return self.responses.pop(0)
 
@@ -1674,3 +1686,56 @@ def test_profile_delete_and_rename_revoke_the_server_session(
     assert result.exit_code == 0
     assert calls == ["revoke:work", "delete:work"]
     assert "Could not revoke the device session" in " ".join(result.output.split())
+
+
+_DEV_CODE_META = {
+    "git_hosts": {"internal": "http://localhost:6021", "global": "http://localhost:6022"},
+    "ssh": {"port": 2222, "host_key_fingerprints": ["SHA256:dev"]},
+    "features": ["repositories", "pulls", "a_feature_from_the_future"],
+    "minimum_git_version": "2.30.0",
+}
+
+
+def test_device_login_stores_discovered_git_hosts(monkeypatch, tmp_path: Path) -> None:
+    _isolated_login(monkeypatch, tmp_path)
+    monkeypatch.setattr(_FakeClient, "code_meta_response", _FakeResponse(200, _DEV_CODE_META))
+    monkeypatch.setattr(_FakeClient, "code_meta_requests", [])
+    _FakeClient.responses = [
+        _FakeResponse(200, _DEVICE_SESSION),
+        _FakeResponse(200, _DEVICE_TOKEN),
+        ARTIFACTS_META,
+    ]
+
+    login_mod.perform_device_login(
+        profile="default", api_url=None, no_browser=True, credential_store="keyring"
+    )
+
+    code = cfg_mod.load().profiles["default"].code
+    assert code is not None
+    assert code.internal_git_host == "http://localhost:6021"
+    assert code.global_git_host == "http://localhost:6022"
+    assert code.ssh == cfg_mod.CodeSshEndpoint(2222, ("SHA256:dev",))
+    assert code.features == ("repositories", "pulls", "a_feature_from_the_future")
+    assert _FakeClient.code_meta_requests == ["https://api.ravenstash.com/v0/code/meta"]
+
+
+def test_refresh_updates_git_hosts_and_keeps_them_when_code_answers_404(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _isolated_refresh(monkeypatch, tmp_path)
+    monkeypatch.setattr(_FakeClient, "code_meta_response", _FakeResponse(200, _DEV_CODE_META))
+    _FakeClient.responses = [_FakeResponse(200, _DEVICE_TOKEN), ARTIFACTS_META]
+
+    assert auth_mod.refresh_expiring_credential("default") == "jwt-token"
+    stored = cfg_mod.load().profiles["default"].code
+    assert stored is not None and stored.internal_git_host == "http://localhost:6021"
+
+    monkeypatch.setattr(
+        _FakeClient,
+        "code_meta_response",
+        _FakeResponse(404, {"error": {"code": "NotFound", "message": "Not found"}}),
+    )
+    _FakeClient.responses = [_FakeResponse(200, _DEVICE_TOKEN), ARTIFACTS_META]
+    assert auth_mod.refresh_expiring_credential("default") == "jwt-token"
+
+    assert cfg_mod.load().profiles["default"].code == stored

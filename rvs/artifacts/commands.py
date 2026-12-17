@@ -46,6 +46,7 @@ from .targets import (
     DEFAULT_OFFICIAL_SOURCES,
     parse_target,
     pick_default_official,
+    refuse_git_repository_target,
     remote_target_name,
     repository_display_name,
     repository_formats,
@@ -407,6 +408,7 @@ def _resolve_repository_entry(
     candidate = repo.strip().strip("/")
     if not candidate:
         output.fatal("Repository selector cannot be empty.")
+    refuse_git_repository_target(candidate)
     if "/" in candidate or ":" in candidate:
         spec = parse_target(candidate)
         if spec.target_type != "repository":

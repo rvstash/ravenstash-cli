@@ -829,8 +829,10 @@ def refresh_expiring_credential(
         # Product discovery is outside the refresh lock and never fails the refresh,
         # unless the API reports that this rvs release is no longer supported.
         from ..artifacts.meta import sync_native_registries
+        from ..code.meta import sync_code_meta
 
         sync_native_registries(profile, refreshed_api_url, http_client=http_client)
+        sync_code_meta(profile, refreshed_api_url, http_client=http_client)
     return access_token
 
 

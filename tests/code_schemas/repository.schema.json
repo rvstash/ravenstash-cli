@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code repository --json fields",
+  "type": "object",
+  "properties": {
+    "account": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "handle",
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "archivedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cloneUrl": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "createdAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "defaultBranchRef": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "deletedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "description": {
+      "type": "string"
+    },
+    "fastForwardAllowed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "forkCount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "forkState": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "homepageUrl": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "importState": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "isArchived": {
+      "type": "boolean"
+    },
+    "isFork": {
+      "type": "boolean"
+    },
+    "isPrivate": {
+      "type": "boolean"
+    },
+    "mergeCommitAllowed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "nameWithOwner": {
+      "type": "string"
+    },
+    "namespace": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "realm": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "global"
+          ]
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "realm",
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "owner": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "login": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "login"
+      ],
+      "additionalProperties": false
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "nameWithOwner": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "login": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "login"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "realm": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "nameWithOwner",
+            "owner",
+            "realm",
+            "url"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "pushedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rebaseMergeAllowed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "realm": {
+      "type": "string",
+      "enum": [
+        "internal",
+        "global"
+      ]
+    },
+    "repositoryRef": {
+      "type": "string"
+    },
+    "repositoryTopics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "restoreUntil": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "squashMergeAllowed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "sshUrl": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stableCloneUrl": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stargazerCount": {
+      "type": "integer"
+    },
+    "state": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "updatedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "viewerCanAdminister": {
+      "type": "boolean"
+    },
+    "visibility": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "account",
+    "archivedAt",
+    "cloneUrl",
+    "createdAt",
+    "defaultBranchRef",
+    "deletedAt",
+    "description",
+    "fastForwardAllowed",
+    "forkCount",
+    "forkState",
+    "homepageUrl",
+    "id",
+    "importState",
+    "isArchived",
+    "isFork",
+    "isPrivate",
+    "mergeCommitAllowed",
+    "name",
+    "nameWithOwner",
+    "namespace",
+    "owner",
+    "parent",
+    "pushedAt",
+    "realm",
+    "rebaseMergeAllowed",
+    "repositoryRef",
+    "repositoryTopics",
+    "restoreUntil",
+    "squashMergeAllowed",
+    "sshUrl",
+    "stableCloneUrl",
+    "stargazerCount",
+    "state",
+    "updatedAt",
+    "url",
+    "viewerCanAdminister",
+    "visibility"
+  ],
+  "additionalProperties": false
+}

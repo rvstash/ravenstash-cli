@@ -9,6 +9,8 @@ from .account.commands import app as account_app
 from .artifacts.commands import app as artifacts_app
 from .auth.commands import app as auth_app
 from .auth.commands import profile_app
+from .code import CODE_COMMANDS_HIDDEN
+from .code.commands import app as code_app
 from .identity import PACKAGE_NAME, PRODUCT_NAME
 from .installations import Installation, write_receipt
 from .integrations.commands import app as integration_app
@@ -25,6 +27,7 @@ JVM_TOOLS_PANEL = "JVM tools"
 CONTAINER_TOOLS_PANEL = "Container tools"
 HELM_TOOLS_PANEL = "Helm tools"
 ARTIFACT_MANAGEMENT_PANEL = "Artifact management"
+GIT_HOSTING_PANEL = "Git hosting"
 ACCOUNT_CONFIGURATION_PANEL = "Account and configuration"
 SETUP_MAINTENANCE_PANEL = "Setup and maintenance"
 
@@ -35,8 +38,9 @@ _HELP_PANEL_ORDER = {
     CONTAINER_TOOLS_PANEL: 3,
     HELM_TOOLS_PANEL: 4,
     ARTIFACT_MANAGEMENT_PANEL: 5,
-    ACCOUNT_CONFIGURATION_PANEL: 6,
-    SETUP_MAINTENANCE_PANEL: 7,
+    GIT_HOSTING_PANEL: 6,
+    ACCOUNT_CONFIGURATION_PANEL: 7,
+    SETUP_MAINTENANCE_PANEL: 8,
 }
 
 
@@ -74,6 +78,7 @@ app.add_typer(account_app, name="account", rich_help_panel=ACCOUNT_CONFIGURATION
 app.command("status", rich_help_panel=ACCOUNT_CONFIGURATION_PANEL)(status)
 app.add_typer(runtime_app, name="runtime", rich_help_panel=SETUP_MAINTENANCE_PANEL)
 app.add_typer(artifacts_app, name="art", rich_help_panel=ARTIFACT_MANAGEMENT_PANEL)
+app.add_typer(code_app, name="code", rich_help_panel=GIT_HOSTING_PANEL, hidden=CODE_COMMANDS_HIDDEN)
 app.command("update", rich_help_panel=SETUP_MAINTENANCE_PANEL)(update)
 # Adapters for third-party tools; they call rvs, people rarely do.
 app.add_typer(integration_app, name="integration", hidden=True)

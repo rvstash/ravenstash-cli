@@ -318,6 +318,149 @@ Yarn, Bun, Gradle, and sbt can use Ravenstash package addresses, but there are n
 
 Use `rvs art reference --format oci` to print the readable repository-qualified Ravenstash address for an image or chart. ORAS does not take a Ravenstash content-type or format flag; the manifest determines the content type.
 
+## Git hosting
+
+`rvs code` works with Ravenstash Git repositories using `gh`'s nouns, verbs, options, and `--json` field names. Cloning, fetching, and pushing stay plain `git`. Git hosting is in private beta: for an account without access, commands stop with `CodeBetaAccessRequired`, the server's message, and a link to request access.
+
+| Command | What it does |
+| --- | --- |
+| `rvs code repo create [NAMESPACE/]NAME` | Creates a Git repository. `-d`, `--add-readme`, `-g TEMPLATE`, and `-l LICENSE` fill it; `--clone` clones it; `--source PATH [--remote NAME] [--push]` adds it as a remote of a local checkout and pushes. Without a namespace, it goes to your account's default namespace. |
+| `rvs code repo create NAME --import-from URL` | Imports an HTTPS Git URL once. `--source-username` and `--source-token-stdin` give the source's credentials; `--wait [--timeout 30m]` waits for the import and shows its phase. |
+| `rvs code repo list [NAMESPACE]` | Lists Git repositories. Filters: `--archived`, `--no-archived`, `--deleted` (still restorable), `--fork`, `--source`, `--visibility`, `--topic`, and `-L` (default 30). |
+| `rvs code repo view [REPOSITORY]` | Shows details, the clone URL, and the README (`-b BRANCH` for another branch). `--web` prints the web address and opens it. |
+| `rvs code repo clone REPOSITORY [DIRECTORY] [-- GIT_FLAGS]` | Runs `git clone`. A fork's parent becomes the `upstream` remote (`-u NAME` for another name). `--stable` clones by the stable `in/cr_...` path, which survives renames. |
+| `rvs code repo edit [REPOSITORY]` | Changes `--description`, `--homepage`, `--default-branch`, `--add-topic`, `--remove-topic`, and the allowed merge methods: `--enable-merge-commit`, `--enable-squash-merge`, `--enable-rebase-merge`, and `--enable-fast-forward` (add `=false` to forbid one). |
+| `rvs code repo rename NEW-NAME` | Renames the Git repository and updates the checkout's remote that named it. |
+| `rvs code repo archive [REPOSITORY]` | Makes the Git repository read-only. `rvs code repo unarchive` reverses it. |
+| `rvs code repo delete [REPOSITORY]` | Deletes the Git repository. It stays restorable for a while: `rvs code repo restore in/cr_...` (`--name NAME` when the name is taken). |
+| `rvs code repo fork [REPOSITORY]` | Forks into your default namespace (`--namespace NS`, `--fork-name NAME`). `--clone` clones the fork once copied; `--remote` adds it to the current checkout as `origin` and renames the old `origin` to `upstream` (`--remote-name` for another name). |
+| `rvs code repo sync [FORK]` | Fast-forwards the fork's branch (`-b BRANCH`, default branch otherwise) to its parent's on the server. `--force` discards the fork's own commits. |
+| `rvs code repo deploy-key list` | Lists the deploy keys. `add KEY-FILE [-t TITLE] [-w]` adds one (`-` reads the key from stdin; `-w` lets it push); `delete KEY-ID` removes one. |
+| `rvs code repo gitignore list`, `rvs code repo license list` | Lists the templates `repo create` takes. |
+| `rvs code browse [PATH[:LINE] \| COMMIT-SHA]` | Prints the web address of the Git repository, a file or folder (`-b BRANCH`), a line, or a commit (`-c [SHA]`, default the checkout's last commit). Opens it in the browser only when stdin is a terminal and `-n` is absent. |
+| `rvs code config get\|set\|list` | Reads or sets `git_protocol` (`https` or `ssh`). |
+
+### Choosing the Git repository
+
+`-R`/`--repo` (or the `REPOSITORY` argument) takes `NAMESPACE/REPO`, a stable `in/cr_...` (internal) or `gn/cr_...` (global) reference, or a clone URL on a Ravenstash Git host, with or without `.git`: `https://git.rvsta.sh/NAMESPACE/REPO`, `git@git.rvsta.sh:NAMESPACE/REPO`, or the same on `git.ravenstash.com`. Without one, the command uses the current checkout's remote on a Ravenstash Git host: `origin`, else the only one. With several and no `origin`, it asks in a terminal and otherwise stops with `AmbiguousRepository` (exit status 2).
+
+`NAMESPACE/REPO` is looked up in the account chosen with `--account`, `rvs account switch`, or `RVS_ACCOUNT_REF`, and otherwise in every account you belong to. When several match, the error lists each one's stable address; pass one of them. A Git repository's former name keeps working after a rename, with a note naming the new one. A stable reference to another account's Git repository works too and says so on standard error.
+
+The Git hosts are read from the server when you sign in and on every refresh; before that, `rvs` uses `git.rvsta.sh` and `git.ravenstash.com`.
+
+### Clone URLs and `git_protocol`
+
+`repo clone`, and the clone lines that `repo view` and `repo create` print, use HTTPS unless `rvs code config set git_protocol ssh` was run. `--https` or `--ssh` on the command wins over the setting; passing both is an error. The setting is one value for every profile, kept as `git_protocol` in `~/.rvs/config.toml`. Over HTTPS, when Git is not set up to sign in to the Git host with `rvs`, `repo clone` says so and still runs `git`, since public Git repositories clone without signing in.
+
+### Confirmations
+
+`repo delete`, `repo rename`, and `repo archive` ask you to type the Git repository's `NAMESPACE/REPO` in a terminal; `repo unarchive` asks yes or no. Without a terminal, they need `--yes`.
+
+### Output and exit status
+
+Listing and view commands take `--json FIELDS`, a comma-separated list of `gh`'s field names, such as `--json name,url,isPrivate`. A bare `--json` lists the fields; an unknown field is refused. Root `rvs --json` prints whole objects. Errors print `Error:` with a hint on standard error, or with root `--json` one object: `{"level": "error", "message", "code", "hint"}`, plus `http_status` and `details` for answers from the server.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Success. |
+| 1 | The command failed, including server refusals, a failed import, and `ImportStillRunning` after `--wait` timed out. |
+| 2 | Usage error: an unknown option or field, a bare `--json`, a missing `--yes` without a terminal, or `AmbiguousRepository`. |
+| git's status | `repo clone` and `repo fork --clone` end with `git`'s exit status when `git` fails. |
+
+### PowerShell
+
+Quote a comma-separated `--json` list, and the `--` before git options, so that PowerShell passes them unchanged:
+
+```powershell
+rvs code repo list --json 'name,url'
+rvs code repo clone acme/widget '--' --depth 1
+$env:SOURCE_TOKEN | rvs code repo create acme/widget --import-from https://github.com/acme/widget.git --source-token-stdin
+```
+
+The same in Bash or zsh:
+
+```bash
+rvs code repo list --json name,url
+rvs code repo clone acme/widget -- --depth 1
+printf '%s' "$SOURCE_TOKEN" | rvs code repo create acme/widget --import-from https://github.com/acme/widget.git --source-token-stdin
+```
+
+The source token is read only from standard input, never from an option or the environment.
+
+## Git hosting: issues, labels, releases, and webhooks
+
+`rvs code issue`, `rvs code label`, and `rvs code release` follow `gh issue`, `gh label`, and `gh release`: the same verbs, flags, prompts, and `--json` field names wherever Ravenstash Code has the feature. Every command takes `-R NAMESPACE/REPO` (default: the Git repository of the current checkout) and `--account`. Commands that delete ask y/N in a terminal; without a terminal, pass `--yes`. `--json FIELDS` prints the fields named, `--json` alone lists the fields, and root `--json` prints all of them. People are named by their handle, and `@me` names you.
+
+### Issues
+
+| Command | What it does |
+| --- | --- |
+| `rvs code issue create` | Creates an issue: `--title`, `--body` or `--body-file`, `--label`, `--assignee`, `--milestone` (by title), `--template`, `--web`. |
+| `rvs code issue list` | Lists issues: `--state open\|closed\|all`, `--label` (every label given must match), `--assignee`, `--author`, `--mention`, `--milestone` (number or title), `--no-milestone`, `--limit` (30), `--web`, `--json`. |
+| `rvs code issue view NUMBER\|URL` | Shows an issue; `--comments` adds its comments, `--web` opens it. |
+| `rvs code issue comment NUMBER\|URL` | Adds a comment with `--body`, `--body-file`, or `--editor`; `--edit-last` edits your last comment and `--delete-last` deletes it. |
+| `rvs code issue close NUMBER\|URL` | Closes an issue; `--comment` adds a closing comment, `--reason completed\|"not planned"`. |
+| `rvs code issue reopen NUMBER\|URL` | Reopens an issue; `--comment` adds a comment. |
+| `rvs code issue edit NUMBER\|URL...` | Changes `--title` and `--body` (one issue), `--add-label`, `--remove-label`, `--add-assignee`, `--remove-assignee`, `--milestone`, and `--remove-milestone`. |
+| `rvs code issue lock NUMBER\|URL` | Locks the conversation; `--reason off_topic\|resolved\|spam\|too_heated`. |
+| `rvs code issue unlock NUMBER\|URL` | Unlocks the conversation. |
+| `rvs code issue status` | Lists the open issues assigned to you, mentioning you, and opened by you. |
+
+In a terminal, `issue create` asks for what `--title` and `--body` leave out: the title, and the body in your editor, starting from the Git repository's issue template (with several templates, it asks which one to use). Without a terminal, pass `--title` and `--body` or `--body-file`. Issue forms are filled in on the web: `rvs code issue create --web --template NAME`. An issue URL selects its Git repository without `-R`. A pull request's number is not an issue's number: use `rvs code pr` for pull requests. Ravenstash Code has no issue deletion, pinning, transfer, or projects, so `issue delete`, `pin`, `unpin`, `transfer`, `develop`, and the project flags of `gh` are not available; neither are `issue list --search` and `--app`.
+
+`--json` fields of an issue: `assignees`, `author`, `body`, `closed`, `closedAt`, `comments`, `createdAt`, `labels`, `milestone`, `number`, `reactionGroups`, `state`, `stateReason`, `title`, `updatedAt`, and `url`. In JSON, `issue status` prints an object with the lists `assigned`, `mentioned`, and `createdBy`.
+
+### Labels
+
+| Command | What it does |
+| --- | --- |
+| `rvs code label list` | Lists labels: `--search` (names and descriptions), `--sort created\|name`, `--order asc\|desc`, `--limit` (30), `--web`, `--json`. |
+| `rvs code label create NAME` | Creates a label; `--color` takes six hexadecimal digits (random when unset), `--description`, and `--force` updates the label when it exists. |
+| `rvs code label edit NAME` | Changes `--name`, `--color`, or `--description`. |
+| `rvs code label delete NAME` | Deletes a label. |
+| `rvs code label clone SOURCE` | Copies the labels of another Git repository; labels that already exist are kept unless you pass `--force`. |
+
+`--json` fields of a label: `color`, `createdAt`, `description`, `id`, `name`, and `updatedAt`.
+
+### Releases
+
+| Command | What it does |
+| --- | --- |
+| `rvs code release create [TAG] [FILE[#LABEL]...]` | Creates a release and uploads files to it: `--title`, `--notes` or `--notes-file`, `--generate-notes` (with `--notes-start-tag`), `--draft`, `--prerelease`, `--latest` or `--latest=false`, `--target`. |
+| `rvs code release list` | Lists releases, newest first: `--exclude-drafts`, `--exclude-pre-releases`, `--order asc\|desc`, `--limit` (30), `--json`. |
+| `rvs code release view [TAG]` | Shows a release (default: the latest); `--web`, `--json`. |
+| `rvs code release edit TAG` | Changes `--title`, `--notes`, `--notes-file`, `--prerelease`, `--latest`, `--tag`, or `--target`; `--draft=false` publishes a draft. |
+| `rvs code release delete TAG` | Deletes a release and its files. The tag stays in the Git repository. |
+| `rvs code release upload TAG FILE[#LABEL]...` | Uploads files to a release; `--clobber` replaces files of the same name. |
+| `rvs code release download [TAG]` | Downloads a release's files: `--pattern` (glob, repeatable), `--dir`, `--output` (`-` for standard output), `--clobber`, `--skip-existing`. Without a tag, it uses the latest release and needs `--pattern`. |
+| `rvs code release delete-asset TAG NAME` | Deletes one file of a release. |
+
+In a terminal, `release create` without a tag asks for the tag, a title, and the notes: your own, generated notes as a starting point, or none. A release with files is created as a draft and published once every file is uploaded; when an upload fails, it stays a draft and `rvs` prints the commands that finish it. A tag that does not exist yet is created from `--target` when the release is published.
+
+Uploads send each file's size and SHA-256 to Ravenstash first. The bytes then go straight to the storage service at a short-lived signed address, with only the headers that address names and no Ravenstash credential. Ravenstash checks a large file before it can be downloaded; `rvs` waits up to ten minutes for the check, and a file that is still being checked cannot be replaced or deleted until the check ends. Downloads ask Ravenstash for a signed address for each file, fetch it without the Ravenstash credential, and check the SHA-256 before the file gets its final name. `rvs` never prints signed addresses. When another change to a release comes first, the command stops and asks you to run it again.
+
+`--json` fields of a release: `assets`, `author`, `body`, `createdAt`, `id`, `isDraft`, `isLatest`, `isPrerelease`, `name`, `publishedAt`, `tagName`, `targetCommitish`, and `url`. Each file in `assets` has `contentType`, `createdAt`, `digest` (`sha256:...`), `downloadCount`, `id`, `label`, `name`, `size`, `state`, `updatedAt`, and `url`. Not available from `gh release`: `--verify-tag`, `--notes-from-tag`, `--discussion-category`, `delete --cleanup-tag`, `download --archive`, and the `tarballUrl`, `zipballUrl`, `uploadUrl`, and `apiUrl` fields.
+
+### Webhooks
+
+`gh` has no webhook commands; `rvs code webhook` follows its flag style. Webhooks need an `rvs auth login` session: API tokens and CI sessions cannot manage them.
+
+| Command | What it does |
+| --- | --- |
+| `rvs code webhook list` | Lists webhooks with their events, state, and last delivery; `--limit`, `--json`. |
+| `rvs code webhook create --url URL --events EVENTS` | Creates a webhook and sends it a ping. `--inactive` creates it paused. |
+| `rvs code webhook edit ID` | Changes `--url`, `--events` (replaces them), `--active` or `--inactive`; `--secret-stdin` or `--rotate-secret` replaces the secret. |
+| `rvs code webhook delete ID` | Deletes a webhook and its delivery log. |
+| `rvs code webhook ping ID` | Sends a ping delivery. |
+| `rvs code webhook deliveries ID` | Lists recent deliveries with their status, attempts, and response; `--limit`, `--json`. |
+| `rvs code webhook redeliver ID DELIVERY-ID` | Sends a delivery again, as a new delivery. |
+
+Events are comma-separated or repeated: `push`, `create`, `delete`, `pull_request`, `pull_request_review`, `pull_request_review_comment`, `issue_comment`, `issues`, `status`, `bird`, `milestone`, `release`, `fork`, `deploy_key`, or `*` for all of them. The payload URL must be a public `https` address.
+
+`rvs` never takes a webhook secret from an argument or an environment variable. By default, Ravenstash generates the secret, and `create` and `edit --rotate-secret` print it once (`secret` in JSON); copy it then, because Ravenstash does not show it again. `--secret-stdin` reads your own secret from standard input, or from a hidden prompt in a terminal.
+
+`--json` fields of a webhook: `active`, `consecutiveFailures`, `createdAt`, `disabledReason`, `events`, `id`, `lastDeliveryAt`, `lastOutcome`, `payloadVersion`, `secretSet`, `updatedAt`, `url`, and `urlHost`; `create` and `edit` add `secret`. Fields of a delivery: `action`, `attempts`, `createdAt`, `deliveredAt`, `durationMs`, `errorClass`, `event`, `id`, `kind`, `nextAttemptAt`, `redeliveryOf`, `responseStatus`, and `status`.
+
 ## Integrations
 
 `rvs integration` holds adapters that other tools call. It is hidden from `rvs --help`; `rvs integration --help` lists the adapters.
@@ -396,3 +539,47 @@ rvs art token mint --target platform/packages -f pypi -f oci
 ```
 
 Whitespace is trimmed and duplicates are removed. Empty or unknown formats fail before any mutation. Commands requiring one format still accept only one.
+
+## Code pull requests (`rvs code pr`)
+
+`rvs code pr` works with pull requests of a Ravenstash Code Git repository, with `gh pr`'s verbs, flags, messages, and JSON field names wherever Code has the feature. The repository comes from `-R/--repo NAMESPACE/REPO` (or a web or Git address), otherwise from the checkout's Ravenstash remote. `--account` and `--profile/-p` work as on other `rvs code` commands.
+
+| Command | What it does |
+| --- | --- |
+| `rvs code pr create` | Opens a pull request from the current branch, which must already be pushed. |
+| `rvs code pr list` | Lists pull requests, newest first: `-s open\|closed\|merged\|all`, `-B`, `-H`, `-A`, `-l`, `-d`, `-L`. |
+| `rvs code pr view [PR]` | Shows a pull request; `--comments` adds the conversation, `--web` opens it. |
+| `rvs code pr status` | Shows the current branch's pull request, yours, and those awaiting your review. |
+| `rvs code pr checkout PR` | Fetches the head and checks it out on a local branch that tracks it. |
+| `rvs code pr diff [PR]` | Prints the changes; `--name-only`, `--patch`, `--color always\|never\|auto`. |
+| `rvs code pr review [PR]` | `--approve`, `--request-changes`, or `--comment`, with `-b/-F`. |
+| `rvs code pr merge [PR]` | `--merge`, `--squash`, or `--rebase`; `--auto`, `--disable-auto`, `--delete-branch`, `--admin --reason`. |
+| `rvs code pr checks [PR]` | Shows the commit statuses of the head: exit 1 when one fails, 8 when one is pending. |
+| `rvs code pr close PR` / `reopen PR` | Closes or reopens it, with an optional `-c` comment. |
+| `rvs code pr ready [PR]` | Marks a draft ready for review; `--undo` makes it a draft again. |
+| `rvs code pr comment [PR]` | Adds a comment (`-b`, `-F`, `--editor`), or edits your last one with `--edit-last`. |
+| `rvs code pr edit [PR]` | Changes the title, body, base, labels, assignees, reviewers, or milestone. |
+| `rvs code pr update-branch [PR]` | Merges the base into the head, or rebases the head with `--rebase`. |
+| `rvs code pr revert PR` | Opens a pull request that reverts a merged one. |
+| `rvs code pr lock PR` / `unlock PR` | Locks or unlocks the conversation; `-r off_topic\|resolved\|spam\|too_heated`. |
+
+`PR` is a number (`7` or `#7`), the pull request's web address, or its head branch. Without one, a command acts on the current branch's pull request: an open one first, otherwise the newest. In a fork's checkout, the pull request from the current branch into the parent is found too.
+
+`rvs code pr create` never pushes. It stops with exit 1 and the exact command, such as `git push -u origin HEAD`, when the current branch is not on a Ravenstash remote or that remote lacks commits of the branch. `-H/--head` names a pushed branch without a checkout: `BRANCH`, `NAMESPACE:BRANCH` for your fork in that namespace, or `NAMESPACE/REPO:BRANCH`. In a fork's checkout without `-R`, the pull request goes to the parent, with a note. `--fill`, `--fill-first`, and `--fill-verbose` take the title and body from the commits since the base; `-T/--template` starts from a pull request template of the repository; `-l`, `-a`, `-r`, and `-m` set labels, assignees (`@me` for yourself), reviewers, and the milestone; `-d` opens a draft; `--no-maintainer-edit` keeps the base's writers from pushing to a fork's head; `--dry-run` prints the request without sending it. Without a terminal, give `--title` and `--body` (or a fill flag). In a terminal, `rvs` asks for the title, opens your editor for the body (with the default template), and asks before submitting.
+
+`rvs code pr merge` needs `--merge`, `--squash`, or `--rebase` without a terminal; in a terminal it offers the methods the repository allows and asks before merging. `--match-head-commit SHA` refuses the merge if the head moved; an abbreviated ID is expanded locally or against the head. `--admin` merges without meeting the branch rules, for people allowed to bypass them, and needs `--reason` of 10 to 500 characters, shown in the timeline. When the rules are not met, the error lists what is missing. `--delete-branch` deletes the head branch on the server and the local branch when it has no other commits, switching to the base first when the branch is checked out. `--auto` merges once the requirements are met; `--disable-auto` turns that off.
+
+`rvs code pr checkout` fetches from the checkout's remote for the head repository: the base's remote, a fork's remote, or a readable fork's clone address. When the head branch was deleted or cannot be read, it fetches `refs/pull/NUMBER/head` from the base. A failing `git` command ends `rvs` with git's exit status. `-b/--branch` names the local branch, `--detach` checks out without one, `--force` resets an existing branch, and `--recurse-submodules` updates submodules. `rvs code pr diff` uses local commits when the checkout has them, otherwise the pull request's files; `--patch` needs the commits locally.
+
+Root `--json` prints whole objects; `--json FIELDS` prints the named fields with `gh`'s names, and `--json` alone lists them. `list` and `status` take the pull request fields: `activeLockReason`, `assignees`, `author`, `autoMergeRequest`, `baseRefName`, `baseRefOid`, `body`, `closed`, `closedAt`, `createdAt`, `headRefName`, `headRefOid`, `headRepository`, `headRepositoryOwner`, `isCrossRepository`, `isDraft`, `labels`, `locked`, `maintainerCanModify`, `mergeCommit`, `mergeable`, `mergedAt`, `mergedBy`, `milestone`, `number`, `reviewDecision`, `reviewRequests`, `state`, `title`, `updatedAt`, and `url`. Fields that a listing does not carry make `rvs` read each pull request. `view` adds `additions`, `changedFiles`, `comments`, `commits`, `deletions`, `files`, `latestReviews`, `mergeStateStatus`, `reviews`, and `statusCheckRollup`, read only when asked for. `checks --json` takes `bucket`, `description`, `isRequired`, `link`, `name`, `startedAt`, and `state`, and exits 0.
+
+Compared with `gh pr`: there are no projects (`--project`), team reviewers, `pr list --assignee`, `--search`, or `--app`, no `pr close --delete-branch`, and no `--web` for `create`, `list`, `diff`, or `checks`. `pr status` shows at most 25 pull requests per section. `--admin` needs `--reason`. `checks` reports commit statuses, so `--json` has no `completedAt`, `event`, or `workflow`. Sign-in errors exit 1, not 4.
+
+## Code commit statuses (`rvs code status`)
+
+| Command | What it does |
+| --- | --- |
+| `rvs code status set SHA --state STATE --context NAME` | Sets the status of one context on a commit, for CI that runs outside Ravenstash. |
+| `rvs code status list REF` | Lists the newest status of each context on a branch, tag, or commit, with the combined state. |
+
+`--state/-s` is `pending`, `success`, `failure`, or `error`; `--target-url/-u` links to the details and `--description/-d` adds a short text. `SHA` is a full commit ID, or a ref such as `HEAD` that git resolves in the current checkout. `list` expands `HEAD` and abbreviated IDs the same way and passes branch and tag names through. Root `--json` and `--json FIELDS` print `context`, `createdAt`, `creator`, `description`, `isRequired`, `state`, and `targetUrl`. `isRequired` (`REQUIRED` in the table) marks a context that a branch rule requires; `list` shows a required context even before it has a status.

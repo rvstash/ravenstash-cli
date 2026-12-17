@@ -2,9 +2,10 @@
 
 Every API resource lives below one API generation and one owning group:
 ``/v0/platform/...`` for platform identity and sign-in, and ``/v0/{product}/...``
-for product resources such as ``/v0/artifacts/...``. Command modules pass
-group-relative paths to :func:`platform_path` or :func:`artifacts_path`; they
-never spell the version or group segments themselves.
+for product resources such as ``/v0/artifacts/...`` and ``/v0/code/...``.
+Command modules pass group-relative paths to :func:`platform_path`,
+:func:`artifacts_path`, or :func:`code_path`; they never spell the version or
+group segments themselves.
 """
 
 import re
@@ -19,14 +20,16 @@ API_VERSION = "v0"
 API_STABILITY = "unstable"
 PLATFORM_GROUP = "platform"
 ARTIFACTS_PRODUCT = "artifacts"
+CODE_PRODUCT = "code"
 API_ROUTE_RETIRED = "ApiRouteRetired"
 COLLECTION_PAGE_LIMIT = 100
 
-_GROUPS = frozenset({PLATFORM_GROUP, ARTIFACTS_PRODUCT})
+_GROUPS = frozenset({PLATFORM_GROUP, ARTIFACTS_PRODUCT, CODE_PRODUCT})
 _ROOT_RESOURCES = frozenset({"meta"})
 _VERSION_SEGMENT = re.compile(r"v[0-9]+(?:(?:alpha|beta)[0-9]*)?")
 _MINT_TOKEN_PATH = re.compile(
-    rf"/{API_VERSION}/{ARTIFACTS_PRODUCT}/(?:repositories|remote-caches)/[^/]+/mint-token"
+    rf"/{API_VERSION}/(?:{ARTIFACTS_PRODUCT}/(?:repositories|remote-caches)/[^/]+"
+    rf"|{CODE_PRODUCT}(?:/repositories/[^/]+)?)/mint-token"
 )
 
 
@@ -42,7 +45,7 @@ def _relative(path: str) -> str:
     if first in _GROUPS:
         raise ValueError(
             "Ravenstash API resource paths must not embed a platform or product segment; "
-            "use platform_path or artifacts_path"
+            "use platform_path, artifacts_path, or code_path"
         )
     return candidate
 
@@ -70,6 +73,11 @@ def platform_path(path: str) -> str:
 def artifacts_path(path: str) -> str:
     """Return an Artifacts product resource path."""
     return _grouped(ARTIFACTS_PRODUCT, path)
+
+
+def code_path(path: str) -> str:
+    """Return a Code (Git hosting) product resource path."""
+    return _grouped(CODE_PRODUCT, path)
 
 
 def is_path_segment(value: str) -> bool:
@@ -100,6 +108,15 @@ def remote_cache_mint_token_path(remote_cache_ref: str) -> str:
     return artifacts_path(f"remote-caches/{segment(remote_cache_ref)}/mint-token")
 
 
+def code_mint_token_path() -> str:
+    """Return the Git token route that takes a Git host and path, as git gives them."""
+    return code_path("mint-token")
+
+
+def code_repository_mint_token_path(repository_ref: str) -> str:
+    return code_path(f"repositories/{segment(repository_ref)}/mint-token")
+
+
 def api_url(base_url: str, path: str) -> str:
     """Join a control-plane base URL with a path built by a builder above."""
     parts = path.split("/")
@@ -107,7 +124,7 @@ def api_url(base_url: str, path: str) -> str:
     root_resource = len(parts) == 3 and parts[2] in _ROOT_RESOURCES
     if parts[:2] != ["", API_VERSION] or not (grouped or root_resource):
         raise ValueError(
-            "Build Ravenstash API paths with api_path, platform_path, or artifacts_path"
+            "Build Ravenstash API paths with api_path, platform_path, artifacts_path, or code_path"
         )
     return f"{base_url.rstrip('/')}{path}"
 
