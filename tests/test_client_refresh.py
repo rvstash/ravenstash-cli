@@ -36,6 +36,9 @@ class _FakeHttpClient:
     def __exit__(self, *args: Any) -> None:
         return None
 
+    def close(self) -> None:
+        self.closed = True
+
     def request(
         self,
         method: str,
@@ -78,6 +81,79 @@ def test_api_client_refreshes_and_retries_once(monkeypatch) -> None:
         "Bearer new-access",
     ]
     assert len(_FakeHttpClient.instances) == 1
+
+
+def test_a_command_s_requests_share_one_pooled_client(monkeypatch) -> None:
+    _FakeHttpClient.instances = []
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [httpx.Response(200, json={"ok": True}) for _ in range(4)]
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+
+    first = ApiClient("https://api.ravenstash.com", "access", timeout=7.0)
+    first.get(platform_path("accounts"))
+    first.get_once(platform_path("accounts"), timeout=2.0)
+    ApiClient("https://api.ravenstash.com", "access").post(platform_path("accounts"), json={})
+
+    assert len(_FakeHttpClient.instances) == 1
+    # Each request keeps its own timeout.
+    assert [request[3]["timeout"] for request in _FakeHttpClient.requests] == [7.0, 2.0, 30.0]
+
+    shared = _FakeHttpClient.instances[0]
+    client_mod.close_http_client()
+    first.get(platform_path("accounts"))
+
+    assert getattr(shared, "closed", False)
+    assert len(_FakeHttpClient.instances) == 2
+
+
+def test_the_pooled_client_is_real_and_closed_at_exit() -> None:
+    import os
+    import subprocess
+    import sys
+
+    shared = client_mod.http_client()
+
+    assert isinstance(shared, httpx.Client)
+    assert client_mod.http_client() is shared
+    client_mod.close_http_client()
+    client_mod.close_http_client()
+    assert shared.is_closed
+
+    at_exit = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import rvs.client as c; shared = c.http_client(); close = shared.close; "
+            "shared.close = lambda: (print('closed'), close())",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=dict(os.environ),
+    )
+    assert at_exit.stdout == "closed\n"
+
+
+def test_the_pooled_client_never_sends_a_cookie_an_answer_set(monkeypatch) -> None:
+    sent: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("cookie"))
+        return httpx.Response(200, json={"ok": True}, headers={"set-cookie": "session=a; Path=/"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    # Two profiles of one API origin, as one command may use them.
+    ApiClient("https://api.ravenstash.com", "first").get(platform_path("accounts"))
+    ApiClient("https://api.ravenstash.com", "second").get(platform_path("accounts"))
+
+    assert sent == [None, None]
+    assert not client_mod.http_client().cookies
 
 
 def test_api_client_preemptive_refresh_reuses_request_connection(monkeypatch) -> None:

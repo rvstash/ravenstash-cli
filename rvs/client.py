@@ -10,8 +10,13 @@ Usage
 
 Resource paths are built with the group-aware builders in :mod:`rvs.api`,
 which also follows collection pages.
+
+Every request of a command goes through one pooled HTTP client
+(:func:`http_client`), so a command opens one connection (TCP and TLS) per
+origin instead of one per request; it is closed at exit.
 """
 
+import atexit
 import importlib.metadata
 import random
 import time
@@ -75,6 +80,39 @@ API_ROUTE_RETIRED_MESSAGE = (
     f"This rvs release is no longer supported by the Ravenstash API. Update rvs: {UPDATE_HINT}."
 )
 _deprecation_warned = False
+DEFAULT_TIMEOUT_SECONDS = 30.0
+_http_client: httpx.Client | None = None
+
+
+def http_client() -> httpx.Client:
+    """The HTTP client that every API request of this command shares.
+
+    Its pool keeps each connection open for the next request. A request passes
+    its own timeout; :func:`close_http_client` closes the client, at the latest
+    at exit. It keeps no cookies, as a client per request did not: a request
+    carries its own credentials and nothing that an earlier answer set, also
+    when one command uses several profiles.
+    """
+    global _http_client
+    if _http_client is None:
+        from http.cookiejar import CookieJar, DefaultCookiePolicy
+
+        import httpx2 as httpx
+
+        _http_client = httpx.Client(
+            timeout=DEFAULT_TIMEOUT_SECONDS,
+            cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
+        )
+    return _http_client
+
+
+@atexit.register
+def close_http_client() -> None:
+    """Close the shared client and its connections; the next request opens a new one."""
+    global _http_client
+    client, _http_client = _http_client, None
+    if client is not None:
+        client.close()
 
 
 def rvs_user_agent() -> str:
@@ -299,7 +337,7 @@ class ApiClient:
         self,
         api_url: str,
         token: str,
-        timeout: float = 30.0,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
         profile: str | None = None,
         allow_refresh: bool = True,
         refresh_before_request: bool = False,
@@ -440,34 +478,30 @@ class ApiClient:
         # ``repeat=False`` sends a read once: no transport retry and no back-off wait.
         idempotent_read = method.upper() == "GET" and repeat
         transport_attempts = 3 if idempotent_read else 1
-        with httpx.Client(timeout=self._timeout) as hx:
+        kwargs.setdefault("timeout", self._timeout)
+        hx = http_client()
 
-            def send() -> httpx.Response:
-                for attempt in range(transport_attempts):
-                    try:
-                        return hx.request(
-                            method,
-                            self._url(path),
-                            headers=self._headers(),
-                            **kwargs,
-                        )
-                    except httpx.TransportError:
-                        if attempt + 1 == transport_attempts:
-                            raise
-                        time.sleep((0.25, 1.0)[attempt])
-                raise RuntimeError("HTTP transport attempt limit exceeded")
+        def send() -> httpx.Response:
+            for attempt in range(transport_attempts):
+                try:
+                    return hx.request(method, self._url(path), headers=self._headers(), **kwargs)
+                except httpx.TransportError:
+                    if attempt + 1 == transport_attempts:
+                        raise
+                    time.sleep((0.25, 1.0)[attempt])
+            raise RuntimeError("HTTP transport attempt limit exceeded")
 
-            if self._refresh_before_request:
-                if not self._refresh(hx):
-                    raise ApiError(401, "Could not refresh the expired CLI session")
-                self._refresh_before_request = False
+        if self._refresh_before_request:
+            if not self._refresh(hx):
+                raise ApiError(401, "Could not refresh the expired CLI session")
+            self._refresh_before_request = False
+        resp = send()
+        if resp.status_code == 401 and retry and self._refresh(hx, resp):
             resp = send()
-            if resp.status_code == 401 and retry and self._refresh(hx, resp):
-                resp = send()
-            if idempotent_read:
-                resp = retry_rate_limited(
-                    resp, send, lambda response: retry and self._refresh(hx, response)
-                )
+        if idempotent_read:
+            resp = retry_rate_limited(
+                resp, send, lambda response: retry and self._refresh(hx, response)
+            )
         check_route_lifecycle(resp)
         self._raise(resp)
         self._validate_contract(resp)

@@ -421,13 +421,16 @@ class _FakeHttpClient:
     requests: list[dict[str, Any]]
     response: Any
 
-    def __init__(self, timeout: Any) -> None:
-        del timeout
+    def __init__(self, **kwargs: Any) -> None:
+        del kwargs
 
     def __enter__(self) -> _FakeHttpClient:
         return self
 
     def __exit__(self, *args: object) -> None:
+        return None
+
+    def close(self) -> None:
         return None
 
     def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:

@@ -26,6 +26,8 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ### Changed
 
+- A command imports only its own command group, so `rvs --help`, shell completion, and every command start faster.
+- The API requests of one command share one connection: `rvs` no longer opens a new TCP and TLS connection, and loads the certificate store again, for each request.
 - `rvs art` refuses a Git repository reference (`in/cr_...`, `gn/cr_...`, or `cr_...`) as a target and points to `rvs code`.
 
 ## [0.23.1] - 2026-12-16

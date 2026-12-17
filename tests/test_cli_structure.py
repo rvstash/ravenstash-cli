@@ -1,10 +1,15 @@
 import annotationlib
+import inspect
+import os
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
+import typer
 from click import Context, unstyle
 from rvs import config as cfg_mod
-from rvs.cli import app
+from rvs.cli import LAZY_COMMANDS, LazyCommand, app
 from typer.core import TyperGroup
 from typer.main import get_command
 from typer.testing import CliRunner
@@ -137,8 +142,9 @@ def test_repo_commands_are_registered(alias: str) -> None:
 
 
 def test_artifact_commands_are_one_command_group() -> None:
-    groups = [group.name for group in app.registered_groups]
-    assert groups.count("art") == 1
+    names = [lazy.name for lazy in LAZY_COMMANDS]
+    assert names.count("art") == 1
+    assert len(names) == len(set(names))
 
 
 def test_artifact_help_prints_no_deprecation_warning() -> None:
@@ -176,11 +182,16 @@ def test_every_command_signature_resolves_at_runtime() -> None:
     # Annotations are evaluated lazily, and Typer evaluates each command's
     # signature when it builds the command tree. A name imported only for type
     # checking in a command signature would fail here instead of in the field.
-    for group in app.registered_groups:
-        assert group.typer_instance is not None
-        for command in group.typer_instance.registered_commands:
-            assert command.callback is not None
-            annotationlib.get_annotations(command.callback, format=annotationlib.Format.VALUE)
+    for lazy in LAZY_COMMANDS:
+        target = lazy.target()
+        callbacks = (
+            [command.callback for command in target.registered_commands]
+            if isinstance(target, typer.Typer)
+            else [target]
+        )
+        for callback in callbacks:
+            assert callback is not None
+            annotationlib.get_annotations(callback, format=annotationlib.Format.VALUE)
 
     paths = set(_command_paths(get_command(app)))
 
@@ -204,3 +215,107 @@ def test_package_tag_commands_are_listed_in_workflow_order() -> None:
     assert "Package tags move, unlike OCI tags" in unstyle(
         runner.invoke(app, ["art", "package", "tag", "set", "--help"]).output
     )
+
+
+# ── Lazy command groups ──────────────────────────────────────────────────────
+
+# The modules of the lazy commands; a command line imports only its own.
+LAZY_MODULES = {
+    "rvs.account.commands",
+    "rvs.artifacts.commands",
+    "rvs.auth.commands",
+    "rvs.code.commands",
+    "rvs.code.gpg_keys",
+    "rvs.code.ssh_keys",
+    "rvs.integrations.commands",
+    "rvs.runtime.commands",
+    "rvs.status",
+    "rvs.update",
+}
+
+
+@pytest.mark.parametrize("lazy", LAZY_COMMANDS, ids=lambda lazy: lazy.name)
+def test_lazy_commands_are_listed_as_their_modules_describe_them(lazy: LazyCommand) -> None:
+    command = lazy.load()
+    help_text = inspect.cleandoc(command.help or "").split("\n\n")[0].replace("\n", " ")
+
+    assert command.name == lazy.name
+    assert help_text == lazy.help
+    assert command.hidden == lazy.hidden
+    assert getattr(command, "rich_help_panel", None) == lazy.panel
+
+
+def test_an_unknown_lazy_command_has_no_module() -> None:
+    with pytest.raises(KeyError):
+        LazyCommand("nope", "Nothing.", None).target()
+
+
+def test_help_completion_and_typos_load_no_lazy_command(monkeypatch) -> None:
+    loaded: list[str] = []
+    real_target = LazyCommand.target
+    monkeypatch.setattr(
+        LazyCommand, "target", lambda self: loaded.append(self.name) or real_target(self)
+    )
+
+    def complete(words: str) -> list[str]:
+        result = runner.invoke(
+            app,
+            [],
+            env={"_RVS_COMPLETE": "complete_bash", "COMP_WORDS": words, "COMP_CWORD": "1"},
+        )
+        assert result.exit_code == 0, result.output
+        return result.stdout.split()
+
+    help_output = unstyle(runner.invoke(app, ["--help"]).stdout)
+    assert loaded == []
+    for lazy in LAZY_COMMANDS:
+        assert (f" {lazy.name} " in help_output) is not lazy.hidden
+        if not lazy.hidden:
+            assert " ".join(lazy.help.split()[:3]) in help_output
+
+    assert complete("rvs a") == ["art", "account", "auth"]
+    assert complete("rvs co") == ["code"]
+    typo = runner.invoke(app, ["cod"])
+    assert typo.exit_code == 2
+    assert "Did you mean 'code'?" in typo.stderr
+    assert loaded == []
+
+    result = runner.invoke(
+        app,
+        [],
+        env={"_RVS_COMPLETE": "complete_bash", "COMP_WORDS": "rvs code re", "COMP_CWORD": "2"},
+    )
+    assert result.stdout.split() == ["repo", "release"]
+    assert loaded == ["code"]
+
+
+@pytest.mark.parametrize(
+    ("args", "modules"),
+    [
+        (["--help"], set()),
+        (["code", "repo", "view", "--help"], {"rvs.code.commands"}),
+        (["update", "--help"], {"rvs.update"}),
+        (["runtime", "--help"], {"rvs.runtime.commands"}),
+        # `rvs auth` uses the account commands.
+        (["auth", "--help"], {"rvs.auth.commands", "rvs.account.commands"}),
+    ],
+)
+def test_a_command_line_imports_only_its_own_group(args: list[str], modules: set[str]) -> None:
+    script = (
+        "import sys\n"
+        "from rvs.cli import app\n"
+        "try:\n"
+        "    app(sys.argv[1:], prog_name='rvs')\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "print(' '.join(sys.modules), file=sys.stderr)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=dict(os.environ),
+    )
+
+    assert LAZY_MODULES & set(result.stderr.split()) == modules
