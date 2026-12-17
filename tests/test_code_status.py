@@ -95,7 +95,10 @@ def test_set_resolves_a_ref_in_the_checkout(code_env: CodeEnv) -> None:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        ([SHA, "-s", "done", "-c", "x"], "valid values are {pending|success|failure|error}"),
+        (
+            [SHA, "-s", "done", "-c", "x"],
+            'Invalid value "done" for --state: use pending, success, failure, or error.',
+        ),
         ([SHA, "-s", "success", "-c", " "], "--context cannot be empty"),
         (["abc1234", "-s", "success", "-c", "x"], "is not a full commit ID"),
         (["-s", "success", "-c", "x", "--", "-x"], "is not a full commit ID"),

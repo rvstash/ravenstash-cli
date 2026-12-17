@@ -89,6 +89,28 @@ def test_create_in_the_default_namespace(code_env: CodeEnv) -> None:
     assert "https://app.ravenstash.com/code/in/me/widget" in result.stdout
 
 
+@pytest.mark.parametrize(
+    "missing", [("html_url",), ("clone_https_url", "stable_url"), ("html_url", "clone_https_url")]
+)
+def test_create_succeeds_when_the_answer_lacks_display_fields(
+    code_env: CodeEnv, missing: tuple[str, ...]
+) -> None:
+    _personal_namespace(code_env)
+    created = git_repository("widget", "me")
+    for key in missing:
+        created[key] = None
+    code_env.add("POST", REPOS, json=created)
+
+    result = code_env.invoke("repo", "create", "widget")
+
+    # The Git repository exists: a missing address is left out, not an error.
+    assert result.exit_code == 0, result.output
+    assert "Created Git repository me/widget" in result.stdout
+    assert result.stderr == ""
+    assert ("app.ravenstash.com" in result.stdout) is ("html_url" not in missing)
+    assert ("git clone" in result.stdout) is ("clone_https_url" not in missing)
+
+
 def test_create_with_templates_by_namespace_name(code_env: CodeEnv) -> None:
     _all_namespaces(code_env)
     code_env.add(
@@ -609,6 +631,7 @@ def test_view_shows_details_and_the_readme(code_env: CodeEnv) -> None:
         },
     )
     code_env.resolve("acme/widget", repository=fork)
+    code_env.detail(fork)
     code_env.add(
         "GET",
         f"{DETAIL}/contents",
@@ -693,6 +716,8 @@ def test_view_skips_the_readme_while_importing(code_env: CodeEnv) -> None:
 def test_view_json_fields_and_whole_objects(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
     code_env.resolve("acme/widget")
+    # Whole objects include forkCount, which resolve does not send.
+    code_env.detail(git_repository(forks_count=2))
 
     fields = code_env.invoke(
         "repo", "view", "acme/widget", "--json", "nameWithOwner,url,defaultBranchRef,owner"
@@ -705,7 +730,74 @@ def test_view_json_fields_and_whole_objects(code_env: CodeEnv) -> None:
         "defaultBranchRef": {"name": "main"},
         "owner": {"id": "in_abcdefgh", "login": "acme"},
     }
-    assert validate_output(whole.stdout, "repository")["repositoryRef"] == REPO_REF
+    data = validate_output(whole.stdout, "repository")
+    assert data["repositoryRef"] == REPO_REF
+    assert (data["forkCount"], data["isFork"], data["parent"]) == (2, False, None)
+    assert len(code_env.requests("GET", DETAIL)) == 1
+
+
+def test_view_json_reads_a_forks_parent_from_the_fork_itself(code_env: CodeEnv) -> None:
+    parent = {
+        "deleted": False,
+        "name": "widget",
+        "namespace_name": "upstream",
+        "readable": True,
+        "realm": "internal",
+        "ref": "cr_8kq2m9xd",
+    }
+    fork = git_repository(is_fork=True, parent=parent, forks_count=1)
+    code_env.resolve("acme/widget", repository=fork)
+    code_env.detail(fork)
+
+    result = code_env.invoke("repo", "view", "acme/widget", "--json", "isFork,parent,forkCount")
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert (data["isFork"], data["forkCount"]) == (True, 1)
+    assert data["parent"]["nameWithOwner"] == "upstream/widget"
+
+
+def test_view_json_of_a_fork_works_without_the_fork_fields(code_env: CodeEnv) -> None:
+    # A server that sends parent and forks_count nowhere: they are null, read once.
+    fork = git_repository(is_fork=True)
+    del fork["parent"], fork["forks_count"]
+    code_env.resolve("acme/widget", repository=fork)
+    code_env.detail(fork)
+
+    result = code_env.invoke("repo", "view", "acme/widget", "--json", "isFork,parent,forkCount")
+
+    assert json.loads(result.stdout) == {"isFork": True, "parent": None, "forkCount": None}
+    assert len(code_env.requests("GET", DETAIL)) == 1
+
+
+def test_list_json_reads_fork_fields_only_when_asked(code_env: CodeEnv) -> None:
+    fork = git_repository("fork", ref="cr_8kq2m9xd", is_fork=True, forks_count=0)
+    fork["parent"] = {"name": "widget", "namespace_name": "upstream", "ref": "cr_9kq2m9xd"}
+    plain = git_repository(forks_count=4)
+    # The server sends both as null; an older one leaves them out.
+    listed = [
+        {**fork, "parent": None, "forks_count": None},
+        {key: value for key, value in plain.items() if key not in {"parent", "forks_count"}},
+    ]
+    for _ in range(2):
+        code_env.add("GET", REPOS, params={"limit": 30}, json=page(listed))
+    code_env.detail(fork)
+    code_env.detail(plain)
+
+    names = code_env.invoke("repo", "list", "--json", "name,isFork")
+    counted = code_env.invoke("repo", "list", "--json", "name,parent,forkCount")
+
+    assert json.loads(names.stdout) == [
+        {"name": "fork", "isFork": True},
+        {"name": "widget", "isFork": False},
+    ]
+    counted_items = json.loads(counted.stdout)
+    assert counted_items[0]["parent"]["nameWithOwner"] == "upstream/widget"
+    assert [(item["name"], item["forkCount"]) for item in counted_items] == [
+        ("fork", 0),
+        ("widget", 4),
+    ]
+    assert counted_items[1]["parent"] is None
 
 
 def test_view_web_prints_and_opens_only_in_a_terminal(
@@ -875,7 +967,7 @@ def test_rename_needs_yes_or_a_terminal(code_env: CodeEnv) -> None:
     result = code_env.invoke("repo", "rename", "gadget", "-R", "acme/widget")
     missing_name = code_env.invoke("repo", "rename", "-R", "acme/widget")
 
-    assert result.exit_code == 2
+    assert result.exit_code == 1
     assert "To rename acme/widget without a terminal, pass --yes." in result.stderr
     assert missing_name.exit_code == 2
     assert "Pass the new name" in missing_name.stderr
@@ -974,7 +1066,7 @@ def test_archive_needs_the_typed_name(code_env: CodeEnv, monkeypatch: pytest.Mon
     monkeypatch.setattr(typer, "prompt", lambda text, **kwargs: "acme/widget")
     typed = code_env.invoke("repo", "archive", "acme/widget")
 
-    assert without_terminal.exit_code == 2
+    assert without_terminal.exit_code == 1
     assert typed.exit_code == 0, typed.output
 
 
@@ -1004,7 +1096,7 @@ def test_unarchive_confirms_y_n(code_env: CodeEnv, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(typer, "confirm", lambda text, **kwargs: True)
     accepted = code_env.invoke("repo", "unarchive", "acme/widget")
 
-    assert without_terminal.exit_code == 2
+    assert without_terminal.exit_code == 1
     assert declined.exit_code == 1
     assert accepted.exit_code == 0, accepted.output
     assert "Unarchived Git repository acme/widget" in accepted.stdout
@@ -1103,12 +1195,15 @@ def test_restore_none_or_several(code_env: CodeEnv) -> None:
     )
 
     missing = code_env.invoke("repo", "restore", "acme/widget")
-    several = code_env.invoke("repo", "restore", "acme/widget")
+    several = code_env.invoke("repo", "restore", "acme/widget", root_json=True)
 
     assert missing.exit_code == 1
     assert "rvs code repo list --deleted" in missing.stderr
-    assert several.exit_code == 1
-    assert "in/cr_7kq2m9xd" in several.stderr and "in/cr_8kq2m9xd" in several.stderr
+    # Like a checkout with several Code remotes: pick one, so a usage error (exit 2).
+    assert several.exit_code == 2
+    envelope = json.loads(several.stderr)
+    assert envelope["code"] == "AmbiguousRepository"
+    assert envelope["details"]["matches"] == ["in/cr_7kq2m9xd", "in/cr_8kq2m9xd"]
 
 
 def test_restore_window_expired(code_env: CodeEnv) -> None:

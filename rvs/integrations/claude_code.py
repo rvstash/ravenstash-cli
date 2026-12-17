@@ -15,7 +15,6 @@ import json
 import os
 import sys
 from typing import IO, TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 from . import detect, guard
 
@@ -184,7 +183,7 @@ def setup_git_lines(commands: Sequence[Command], text: str, cwd: str | None) -> 
     if "://" not in text or not any(guard.git_subcommand(command) for command in commands):
         return []
     from ..code import credential_config
-    from ..code.hostconfig import known_git_host_origins
+    from ..code.hostconfig import display_hosts, known_git_host_origins
 
     named = [
         origin
@@ -207,8 +206,7 @@ def setup_git_lines(commands: Sequence[Command], text: str, cwd: str | None) -> 
     ]
     if not missing:
         return []
-    hosts = " and ".join(urlsplit(origin).netloc for origin in missing)
-    return [_SETUP_GIT.format(hosts=hosts)]
+    return [_SETUP_GIT.format(hosts=display_hosts(missing))]
 
 
 # ── session start ─────────────────────────────────────────────────────────────

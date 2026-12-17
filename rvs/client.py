@@ -30,6 +30,7 @@ from .api import (
     validate_api_version,
 )
 from .identity import PACKAGE_NAME
+from .safe_text import plain
 
 
 if TYPE_CHECKING:
@@ -91,8 +92,6 @@ class ApiError(Exception):
         self.detail = detail
         self.retry_after = retry_after
         # Server text is data: strip terminal control characters from the message.
-        from .output import plain
-
         super().__init__(plain(self._message()))
 
     @property

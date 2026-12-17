@@ -57,6 +57,11 @@ SCHEMA_DIR = Path(__file__).parent / "code_schemas"
 runner = CliRunner()
 
 
+# Fields of a Git repository that `resolve` and listings send as null; only the
+# Git repository's own route fills them.
+RESOLVE_NULLS = frozenset({"parent", "forks_count"})
+
+
 def git_repository(
     name: str = "widget",
     namespace: str = "acme",
@@ -280,14 +285,20 @@ class CodeEnv:
         status: int = 200,
         json: Any = None,
     ) -> dict[str, Any]:
-        """Answer ``GET /v0/code/repositories/resolve?path=...`` with *repository*."""
+        """Answer ``GET /v0/code/repositories/resolve?path=...`` with *repository*.
+
+        Like the server, the answer sends ``parent`` and ``forks_count`` as
+        ``null`` (when *repository* has them), which only the Git repository's
+        own route fills.
+        """
         repo = repository if repository is not None else git_repository()
         body = json
         if body is None:
+            sent = {key: None if key in RESOLVE_NULLS else value for key, value in repo.items()}
             body = {
                 "canonical_path": canonical_path or f"{repo['namespace']['name']}/{repo['name']}",
                 "redirected": redirected,
-                "repository": repo,
+                "repository": sent,
             }
         self.add(
             "GET",
@@ -297,6 +308,10 @@ class CodeEnv:
             status=status,
         )
         return repo
+
+    def detail(self, repository: dict[str, Any]) -> None:
+        """Answer ``GET /v0/code/repositories/<ref>`` with the whole *repository*."""
+        self.add("GET", f"/v0/code/repositories/{repository['ref']}", json=repository)
 
     def requests(self, method: str | None = None, path: str | None = None) -> list[Any]:
         found = self.mock.get_requests()

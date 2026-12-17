@@ -141,7 +141,7 @@ def test_other_refusals_keep_their_code(code_env: CodeEnv) -> None:
     assert result.exit_code == 1
     envelope = json.loads(result.stderr)
     assert envelope["code"] == "PermissionDenied"
-    assert envelope["hint"] is None
+    assert "hint" not in envelope
 
 
 def test_webhooks_need_the_server_feature(code_env: CodeEnv) -> None:
@@ -376,7 +376,7 @@ def test_delete_confirms(code_env: CodeEnv) -> None:
     resolved(code_env)
     code_env.add("GET", f"{BASE}/webhooks/1", json=hook())
     refused = code_env.invoke("webhook", "delete", "1", "-R", "acme/widget")
-    assert refused.exit_code == 2
+    assert refused.exit_code == 1
 
     code_env.interactive()
     resolved(code_env)

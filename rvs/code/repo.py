@@ -10,18 +10,20 @@ import typer
 from .. import output
 from ..api import code_path
 from ..client import ApiError
-from . import deploy_key, gitlocal, repositories
-from .browse import show_web, web_address
+from . import deploy_key, errors, gitlocal, repositories
+from .browse import show_web
 from .cli import (
     CodeTyper,
     PassthroughCommand,
     account_option,
+    choice,
     confirm,
     confirm_typed_name,
     flag,
     flag_option,
     https_option,
     interactive,
+    only_one,
     passthrough,
     profile_option,
     repo_option,
@@ -33,6 +35,7 @@ from .errors import CodeError, UsageError, code_command
 from .fields import (
     REPOSITORY_FIELDS,
     JsonSelection,
+    full_name,
     json_option,
     print_json,
 )
@@ -116,7 +119,7 @@ def _check_import_url(url: str) -> str:
 
 
 def _wait_for_import(ctx_client: Any, repository: dict[str, Any], timeout: float) -> None:
-    name = repositories.full_name(repository)
+    name = full_name(repository)
     path = repository_path(str(repository["ref"]), "import")
     state = repositories.poll(
         lambda: ctx_client.get(path).json(),
@@ -143,10 +146,19 @@ def _wait_for_import(ctx_client: Any, repository: dict[str, Any], timeout: float
 
 
 def _print_next_steps(repository: dict[str, Any], protocol: str) -> None:
+    """The web address and clone commands, each only when the answer has what it needs.
+
+    The Git repository exists by now: a missing display field never fails the command.
+    """
     if output.is_json():
         return
-    url = repositories.clone_url(repository, protocol)
-    output.console.print(f"  {web_address(repository)}", markup=False, highlight=False)
+    web = repository.get("html_url")
+    if isinstance(web, str) and web:
+        output.console.print(f"  {web}", markup=False, highlight=False)
+    try:
+        url = repositories.clone_url(repository, protocol)
+    except CodeError:
+        return
     output.info(f"Clone it with: git clone {url}")
     output.info(f"Or add it to an existing checkout: git remote add origin {url}")
 
@@ -266,7 +278,7 @@ def create(
             if value is not None
         }
     repository = client.post(code_path("repositories"), json=body).json()
-    created = repositories.full_name(repository)
+    created = full_name(repository)
     if not output.is_json():
         output.success(f"Created Git repository {created}")
     if import_from is not None:
@@ -341,12 +353,11 @@ def list_(
 ) -> None:
     """List Git repositories: the selected account's, or every account's you belong to."""
     selection = json_selection(json_fields, REPOSITORY_FIELDS)
-    if sum((archived, no_archived, deleted)) > 1:
-        raise UsageError("Pass only one of --archived, --no-archived, and --deleted.")
+    only_one(("--archived", archived), ("--no-archived", no_archived), ("--deleted", deleted))
     if fork and source:
         raise UsageError("Pass either --fork or --source, not both.")
-    if visibility is not None and visibility.casefold() not in {"public", "private"}:
-        raise UsageError(f'Invalid visibility "{visibility}": use public or private.')
+    if visibility is not None:
+        choice(visibility.casefold(), "--visibility", ("public", "private"))
     profile_name = _profile_name(profile)
     require_feature(FEATURE_REPOSITORIES, profile_name)
     client = code_client(profile_name)
@@ -383,6 +394,10 @@ def list_(
     else:
         items = list_items(client, path, params, limit=limit)
     if selection.active:
+        names = selection.fields or tuple(REPOSITORY_FIELDS.names())
+        if repositories.FORK_DETAIL_FIELDS & set(names):
+            for item in items:
+                repositories.add_fork_details_for(client, item, names)
         selection.emit_list(items)
         return
     if not items:
@@ -390,7 +405,7 @@ def list_(
         return
     rows = [
         [
-            repositories.full_name(item),
+            full_name(item),
             str(item.get("description") or ""),
             _info(item),
             output.utc_time(item.get("pushed_at") or item.get("updated_at")) or "",
@@ -457,8 +472,10 @@ def view(
         show_web(browse_url(ctx, None, branch=branch, commit=None))
         return
     if selection.active:
-        selection.emit(repo)
+        names = selection.fields or tuple(REPOSITORY_FIELDS.names())
+        selection.emit(repositories.add_fork_details_for(ctx.client, repo, names))
         return
+    repositories.add_fork_details(ctx.client, repo)
     try:
         clone_line = repositories.clone_url(repo, protocol)
     except CodeError:
@@ -656,7 +673,7 @@ def rename(
         ctx.path("rename"),
         json={"name": new_name, "expected_revision": ctx.repository.get("revision")},
     ).json()
-    _done(f"Renamed Git repository {ctx.full_name} to {repositories.full_name(renamed)}", renamed)
+    _done(f"Renamed Git repository {ctx.full_name} to {full_name(renamed)}", renamed)
     _update_remote(ctx, renamed)
 
 
@@ -752,13 +769,13 @@ def _deleted_repository(
     if not matches:
         raise CodeError(
             f"No deleted Git repository {selector.path} can be restored.",
-            code="NotFound",
+            code=errors.NOT_FOUND,
             hint="List them with `rvs code repo list --deleted`.",
         )
     if len(matches) > 1:
-        raise CodeError(
+        raise UsageError(
             f"Several deleted Git repositories were named {selector.path}.",
-            code="AmbiguousRepository",
+            code=errors.AMBIGUOUS_REPOSITORY,
             hint="Pass one stable path: rvs code repo restore in/cr_...",
             lines=[
                 f"{stable_path(item)}  deleted {output.utc_time(item.get('deleted_at')) or ''}"
@@ -792,14 +809,14 @@ def restore(
     ref = _deleted_repository(client, repository, profile_name, account)
     body = {"name": name} if name else None
     restored = client.post(repository_path(ref, "restore"), json=body).json()
-    _done(f"Restored Git repository {repositories.full_name(restored)}", restored)
+    _done(f"Restored Git repository {full_name(restored)}", restored)
 
 
 # ── fork, sync ───────────────────────────────────────────────────────────────
 
 
 def _wait_for_fork(client: Any, fork: dict[str, Any], timeout: float) -> None:
-    name = repositories.full_name(fork)
+    name = full_name(fork)
     path = repository_path(str(fork["ref"]), "fork")
     job = repositories.poll(
         lambda: client.get(path).json(),
@@ -893,7 +910,7 @@ def fork(
         body["name"] = fork_name
     created = source.client.post(source.path("forks"), json=body).json()
     forked = created["repository"]
-    name = repositories.full_name(forked)
+    name = full_name(forked)
     if not output.is_json():
         output.success(f"Created fork {name}")
     if clone:

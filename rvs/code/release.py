@@ -9,12 +9,16 @@ import typer
 from .. import output
 from ..client import ApiError
 from . import discussion, errors, fields, meta, paging, release_files
+from .browse import show_web, web_address
 from .cli import (
-    CodeCommand,
     CodeTyper,
     account_option,
+    choice,
     confirm,
+    flag,
+    flag_option,
     interactive,
+    profile_option,
     repo_option,
     yes_option,
 )
@@ -32,29 +36,6 @@ CHANGED_HINT = "Another change to the release came first; run the command again.
 VERIFYING_HINT = (
     "Ravenstash is still checking the file; delete it once `rvs code release view` shows it."
 )
-
-
-class GhBooleanCommand(CodeCommand):
-    """Accept gh's ``--flag=true`` and ``--flag=false`` for ``--flag/--no-flag`` options."""
-
-    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
-        toggles: dict[str, str] = {}
-        for param in self.params:
-            primary = [opt for opt in getattr(param, "opts", ()) if opt.startswith("--")]
-            secondary = list(getattr(param, "secondary_opts", ()) or ())
-            if primary and secondary:
-                toggles[primary[0]] = secondary[0]
-        rewritten: list[str] = []
-        for index, arg in enumerate(args):
-            if arg == "--":
-                rewritten.extend(args[index:])
-                break
-            flag, separator, value = arg.partition("=")
-            if separator and flag in toggles and value.lower() in {"true", "false"}:
-                rewritten.append(flag if value.lower() == "true" else toggles[flag])
-            else:
-                rewritten.append(arg)
-        return super().parse_args(ctx, rewritten)
 
 
 # ── Fields ───────────────────────────────────────────────────────────────────
@@ -207,21 +188,21 @@ def _generated(
 
 def _prompt_notes(context: RepoContext, tag: str, target: str | None) -> str:
     output.err_console.print("Release notes:", markup=False, highlight=False)
-    for index, choice in enumerate(
+    for index, label in enumerate(
         ("Write my own", "Write using generated notes as template", "Leave blank"), start=1
     ):
-        output.err_console.print(f"  {index}. {choice}", markup=False, highlight=False)
-    choice = typer.prompt("Choice", default=1, type=int, err=True)
-    if choice == 1:
+        output.err_console.print(f"  {index}. {label}", markup=False, highlight=False)
+    chosen = typer.prompt("Choice", default=1, type=int, err=True)
+    if chosen == 1:
         return edit_text("")
-    if choice == 2:
+    if chosen == 2:
         return edit_text(str(_generated(context, tag, target, None).get("body") or ""))
-    if choice == 3:
+    if chosen == 3:
         return ""
     raise UsageError("Choose 1, 2, or 3.")
 
 
-@app.command("create", cls=GhBooleanCommand)
+@app.command("create")
 @code_command
 def release_create(
     tag: str | None = typer.Argument(None, metavar="[TAG]", help="The release's tag."),
@@ -248,16 +229,16 @@ def release_create(
     prerelease: bool = typer.Option(
         False, "--prerelease", "-p", help="Mark the release as a prerelease."
     ),
-    latest: bool | None = typer.Option(
-        None,
-        "--latest/--no-latest",
-        help='Mark this release as "Latest", or never (default: by date and version).',
+    latest: str | None = flag_option(
+        "--latest",
+        'Mark this release as "Latest" (default: by date and version); =false never.',
     ),
     target: str | None = typer.Option(
         None, "--target", help="Target branch or full commit SHA (default: the default branch)."
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Create a new release, and upload files to it.
 
@@ -269,7 +250,7 @@ def release_create(
         raise UsageError("--notes-start-tag goes with --generate-notes.")
     text = _notes(notes, notes_file)
     local = release_files.local_files(files or [])
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     if tag is None:
         if not interactive():
             raise UsageError("Without a terminal, pass the release's tag.")
@@ -289,7 +270,7 @@ def release_create(
         "body": body or None,
         "draft": draft or bool(local),
         "prerelease": prerelease,
-        "make_latest": _make_latest(latest),
+        "make_latest": _make_latest(flag(latest, "--latest")),
         "target_commitish": target,
     }
     release = context.client.post(
@@ -317,7 +298,7 @@ def release_create(
     _emit(release)
 
 
-app.command("new", hidden=True, cls=GhBooleanCommand)(release_create)
+app.command("new", hidden=True)(release_create)
 
 
 # ── list ─────────────────────────────────────────────────────────────────────
@@ -337,22 +318,26 @@ def release_list(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """List releases in a Git repository, newest first."""
     selection = fields.selection(json_fields, RELEASE_FIELDS)
-    if order not in ORDERS:
-        raise UsageError(f'Invalid order "{order}": use asc or desc.')
-    context = select_repository(repo, account=account, feature=FEATURE)
+    choice(order, "--order", ORDERS)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     path = context.path("releases")
     if order == "desc" and not exclude_drafts and not exclude_pre_releases:
         releases = paging.list_items(context.client, path, limit=limit)
     else:
-        releases = [
-            release
-            for release in discussion.iter_items(context.client, path)
-            if not (exclude_drafts and release.get("draft"))
-            and not (exclude_pre_releases and release.get("prerelease"))
-        ]
+        releases = paging.filtered_items(
+            context.client,
+            path,
+            # Oldest first needs every release: the server lists the newest first.
+            limit=None if order == "asc" else limit,
+            keep=lambda release: (
+                not (exclude_drafts and release.get("draft"))
+                and not (exclude_pre_releases and release.get("prerelease"))
+            ),
+        )
         if order == "asc":
             releases.reverse()
         releases = releases[:limit]
@@ -415,13 +400,14 @@ def release_view(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """View information about a release (the latest one without a tag)."""
     selection = fields.selection(json_fields, RELEASE_FIELDS)
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     release = find_release(context, tag)
     if web:
-        discussion.open_in_browser(release.get("html_url"), what=f"release {release['tag_name']}")
+        show_web(web_address(release, what=f"release {release['tag_name']}"))
         return
     if selection.active:
         selection.emit(release)
@@ -432,7 +418,7 @@ def release_view(
 # ── edit ─────────────────────────────────────────────────────────────────────
 
 
-@app.command("edit", cls=GhBooleanCommand)
+@app.command("edit")
 @code_command
 def release_edit(
     tag: str = typer.Argument(..., metavar="TAG", help="The release's tag."),
@@ -444,28 +430,25 @@ def release_edit(
         "-F",
         help='Read release notes from a file ("-" reads standard input).',
     ),
-    draft: bool | None = typer.Option(
-        None, "--draft/--no-draft", help="Save as a draft, or publish it with --draft=false."
+    draft: str | None = flag_option("--draft", "Save the release as a draft; =false publishes it."),
+    prerelease: str | None = flag_option(
+        "--prerelease", "Mark the release as a prerelease; =false unmarks it."
     ),
-    prerelease: bool | None = typer.Option(
-        None, "--prerelease/--no-prerelease", help="Mark the release as a prerelease, or not."
-    ),
-    latest: bool | None = typer.Option(
-        None, "--latest/--no-latest", help='Mark the release as "Latest", or never.'
-    ),
+    latest: str | None = flag_option("--latest", 'Mark the release as "Latest"; =false never.'),
     new_tag: str | None = typer.Option(None, "--tag", help="The name of the tag."),
     target: str | None = typer.Option(None, "--target", help="Target branch or full commit SHA."),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Edit a release; --draft=false publishes a draft."""
     text = _notes(notes, notes_file)
     patch: dict[str, Any] = {
         "name": title,
         "body": text,
-        "draft": draft,
-        "prerelease": prerelease,
-        "make_latest": _make_latest(latest),
+        "draft": flag(draft, "--draft"),
+        "prerelease": flag(prerelease, "--prerelease"),
+        "make_latest": _make_latest(flag(latest, "--latest")),
         "tag_name": new_tag,
         "target_commitish": target,
     }
@@ -475,7 +458,7 @@ def release_edit(
             "Pass at least one change: --title, --notes, --notes-file, --draft, --prerelease, "
             "--latest, --tag, or --target."
         )
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     release = find_release(context, tag)
     _emit(_update(context, release, patch))
 
@@ -490,9 +473,10 @@ def release_delete(
     yes: bool = yes_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
-    """Delete a release and its files; its tag stays in the Git repository."""
-    context = select_repository(repo, account=account, feature=FEATURE)
+    """Delete a release and its files; its tag, if it has one, stays in the Git repository."""
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     release = find_release(context, tag)
     confirm(f"Delete release {tag} in {context.full_name}?", yes=yes, what="Deleting a release")
     try:
@@ -500,7 +484,15 @@ def release_delete(
     except ApiError as exc:
         raise discussion.with_hint(exc, CHANGED_HINT) from exc
     output.success(f"Deleted release {tag}")
-    output.note(f"The {tag} tag stays in the Git repository.")
+    if _tag_exists(release):
+        output.note(f"The {tag} tag stays in the Git repository.")
+
+
+def _tag_exists(release: dict[str, Any]) -> bool:
+    """Whether the release's tag is in the Git repository: a draft may have none yet."""
+    tag = release.get("tag")
+    exists = tag.get("exists") if isinstance(tag, dict) else None
+    return exists if isinstance(exists, bool) else not release.get("draft")
 
 
 # ── upload / download / delete-asset ─────────────────────────────────────────
@@ -518,10 +510,11 @@ def release_upload(
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Upload files to a release."""
     local = release_files.local_files(files)
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     release = find_release(context, tag)
     uploaded = _upload_all(context, release, local, clobber=clobber)
     if output.is_json():
@@ -553,6 +546,7 @@ def release_download(
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Download the files of a release (the latest one without a tag)."""
     if tag is None and not patterns:
@@ -561,7 +555,7 @@ def release_download(
         raise UsageError("Pass either --clobber or --skip-existing, not both.")
     if directory is not None and output_file is not None:
         raise UsageError("Pass either --dir or --output, not both.")
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     release = find_release(context, tag)
     assets = [
         asset
@@ -618,9 +612,10 @@ def release_delete_asset(
     yes: bool = yes_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Delete a file of a release."""
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     release = find_release(context, tag)
     asset = next(
         (item for item in release.get("assets") or [] if item.get("name") == asset_name), None

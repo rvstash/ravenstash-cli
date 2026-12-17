@@ -9,7 +9,16 @@ import typer
 from .. import output
 from ..client import ApiError
 from . import discussion, errors, fields, meta, paging
-from .cli import CodeTyper, account_option, confirm, repo_option, yes_option
+from .browse import show_web, web_address
+from .cli import (
+    CodeTyper,
+    account_option,
+    choice,
+    confirm,
+    profile_option,
+    repo_option,
+    yes_option,
+)
 from .errors import CodeError, UsageError, code_command
 from .selectors import RepoContext, select_repository
 
@@ -57,7 +66,9 @@ def _color(value: str | None) -> str | None:
     if value is None:
         return None
     if not _COLOR_RE.match(value.strip()):
-        raise UsageError(f'Invalid color "{value}": use six hexadecimal digits, such as d73a4a.')
+        raise UsageError(
+            f'Invalid value "{value}" for --color: use six hexadecimal digits, such as d73a4a.'
+        )
     return value.strip().removeprefix("#").lower()
 
 
@@ -110,18 +121,15 @@ def label_list(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """List labels in a Git repository."""
     selection = fields.selection(json_fields, LABEL_FIELDS)
-    if sort not in SORTS:
-        raise UsageError(f'Invalid sort "{sort}": use created or name.')
-    if order not in ORDERS:
-        raise UsageError(f'Invalid order "{order}": use asc or desc.')
-    context = select_repository(repo, account=account, feature=FEATURE)
+    choice(sort, "--sort", SORTS)
+    choice(order, "--order", ORDERS)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     if web:
-        discussion.open_in_browser(
-            discussion.web_view(context.repository, "labels"), what="the labels page"
-        )
+        show_web(web_address(context.repository, "labels"))
         return
     labels = _all_labels(context)
     if search:
@@ -179,10 +187,11 @@ def label_create(
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Create a new label."""
     chosen = _color(color)
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     existing = _find(context, name) if force else None
     if existing is not None:
         patch: dict[str, Any] = {"color": chosen or existing.get("color")}
@@ -212,12 +221,13 @@ def label_edit(
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Update a label."""
     if new_name is None and color is None and description is None:
         raise UsageError("Specify at least one of --color, --description, or --name.")
     chosen = _color(color)
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     label = _require(context, name)
     patch = {
         key: value
@@ -238,9 +248,10 @@ def label_delete(
     yes: bool = yes_option("Confirm deletion without prompting."),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Delete a label; every issue and pull request that had it loses it."""
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     label = _require(context, name)
     confirm(
         f'Delete label "{label.get("name")}" in {context.full_name}?',
@@ -265,14 +276,15 @@ def label_clone(
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Copy the labels of another Git repository into this one.
 
     Labels whose name already exists are kept unless --force updates their
     color and description.
     """
-    destination = select_repository(repo, account=account, feature=FEATURE)
-    origin = select_repository(source, account=account, feature=FEATURE)
+    destination = select_repository(repo, account=account, profile=profile, feature=FEATURE)
+    origin = select_repository(source, account=account, profile=profile, feature=FEATURE)
     existing = {str(label.get("name", "")).casefold(): label for label in _all_labels(destination)}
     copied = 0
     labels = _all_labels(origin)

@@ -110,84 +110,6 @@ When CI federation cannot sign in, the command stops with a message on stderr. W
 
 Any other error from the Ravenstash API keeps its code: a `5xx` answer, such as `503 CentralUnavailable`, exits with 75, and any other with 1. Status 78 means the job's configuration or the workload's trust must change, and 75 that a retry may succeed. Status 69 stays reserved for credential-store states.
 
-## Git over HTTPS, SSH keys, and GPG keys
-
-Ravenstash Code Git repositories are cloned, fetched, and pushed with plain `git`. Over HTTPS, git gets a short-lived Git token from `rvs` for each Git repository; over SSH, it uses an SSH key added with `rvs ssh-key add`. Signed commits and tags verify with an SSH key added for signing or a GPG key added with `rvs gpg-key add`.
-
-### `rvs auth setup-git`
-
-| Command | What it does |
-| --- | --- |
-| `rvs auth setup-git` | Configures git to ask `rvs` for Git tokens for every Git host of the profile. |
-| `rvs auth setup-git --host HOST` | Configures only that Git host; repeat the option for more. `--hostname` is the same option. |
-| `rvs auth setup-git --unset` | Removes the entries `rvs auth setup-git` wrote, and nothing else. |
-| `rvs auth setup-git --profile NAME` | Uses the Git hosts of profile `NAME` and names the profile in the helper entry. |
-| `rvs auth setup-git --json` | Prints `hosts`, `helper`, `config_file`, `profile`, `unset`, and `warnings` as JSON. |
-
-The Git hosts are those the profile's Ravenstash API lists: `git.rvsta.sh` and `git.ravenstash.com` by default. For each one, `rvs auth setup-git` writes exactly three entries in the global git configuration (`~/.gitconfig`):
-
-```ini
-[credential "https://git.rvsta.sh"]
-	helper =
-	helper = !'/home/ann/.local/bin/git-credential-rvs'
-	useHttpPath = true
-```
-
-- The empty `helper` clears the credential helpers configured before it, such as Git Credential Manager in Git for Windows, `osxkeychain` in Apple Git, or a Linux distribution's `libsecret`, `store`, or `cache`, so they never see a Git token.
-- The second `helper` runs the `git-credential-rvs` launcher installed next to the running `rvs`, without resolving symlinks, so package upgrades keep the path valid. For a profile other than the default one, it ends with `--profile NAME`. On Windows the path uses forward slashes, for example `!'C:/Users/ann/AppData/Local/Ravenstash/ravenstash-cli/bin/git-credential-rvs.exe'`.
-- `useHttpPath = true` makes git name the Git repository it asks for.
-
-Running the command again replaces exactly these entries; `--unset` removes exactly them. It needs no sign-in. It refuses:
-
-- a `--host` that is not a Git host of the profile, with the list of its Git hosts (exit 2);
-- an `rvs` that runs from a temporary environment, such as `uvx`, `pipx run`, or a temporary directory, because git would lose the helper when that environment goes away (exit 1, `TemporaryInstallation`). Install `rvs` and run the installed one.
-
-It warns when `git --version` is older than the oldest version the Ravenstash API supports, and when a credential helper configured after its entries, such as a `credential.helper` in a repository's `.git/config`, would also run for a Git host and could store its tokens, or clears the `rvs` helper there.
-
-### The `git-credential-rvs` helper
-
-git runs `git-credential-rvs [--profile NAME] get|store|erase` itself; there is no reason to run it by hand.
-
-- For `get` on a Git host of the profile, it asks the Ravenstash API for a Git token for the Git repository path git names, signed in as other `rvs` commands are: `RVS_TOKEN`, CI federation, or the profile's session, refreshed when needed. It answers `username`, `password`, and `password_expiry_utc`. The selected account plays no part: a Git URL names the same Git repository for everyone.
-- For other hosts and protocols, and for `store` and `erase`, it reads git's request and prints nothing.
-- The token goes only to git. It is never written to a file, a cache, a keyring, or the `rvs` credential store.
-- When it cannot answer, it prints one line starting with `Ravenstash:` on standard error, such as ``Ravenstash: sign in with `rvs auth login` ``, `Ravenstash: Git repository not found or no access`, or, for a path that matches several Git repositories you can read, the server's message with the stable URL of each one. It then answers `quit=1`, so git neither prompts for a password nor asks another helper.
-
-### `rvs ssh-key`
-
-| Command | What it does |
-| --- | --- |
-| `rvs ssh-key add KEY-FILE` | Adds an SSH public key (a `.pub` file) to your account. `-` or no file reads standard input. |
-| `rvs ssh-key add KEY-FILE --title TITLE` | Sets the title (`-t`). By default it is the key's comment, else this computer's host name. |
-| `rvs ssh-key add KEY-FILE --type TYPE` | `authentication` (the default) for Git over SSH, `signing` for signed commits and tags, or `both`. |
-| `rvs ssh-key list` | Lists your SSH keys (`ls` is the same command). `--json FIELDS` prints `createdAt`, `fingerprint`, `id`, `keyBits`, `keyType`, `lastUsedAt`, `title`, or `usage`. |
-| `rvs ssh-key delete KEY` | Deletes a key, named by its ID (`uk_...`) or SHA-256 fingerprint. It asks for confirmation in a terminal; `--yes` (`-y`) skips it and is required without one. |
-| `rvs ssh-key delete KEY --compromised` | Deletes a key that leaked: commits and tags it signed, earlier ones too, stop being verified. |
-
-`rvs ssh-key add` refuses a private key (an OpenSSH, PEM, or PuTTY private key) before sending anything: "This is a private key; it was not sent." It prints the SHA-256 fingerprint it computed and the one Ravenstash reports, as `ssh-keygen -l` prints them.
-
-Adding a key needs an `rvs auth login` sign-in approved in the browser within the last hour. An older one gets `RecentAuthenticationRequired`, printed as the server words it, with exit status 1; `rvs` does not start a sign-in itself. Run `rvs auth login` again, or add the key in the web app. Keys are personal: an access token in `RVS_TOKEN` or a CI job gets `CliSessionRequired`.
-
-In PowerShell:
-
-```powershell
-rvs ssh-key add "$HOME\.ssh\id_ed25519.pub" --title "Work laptop"
-Get-Content "$HOME\.ssh\id_ed25519.pub" | rvs ssh-key add -
-```
-
-### `rvs gpg-key`
-
-| Command | What it does |
-| --- | --- |
-| `rvs gpg-key add KEY-FILE` | Adds an armored GPG public key to your account. `-` or no file reads standard input, for example `gpg --armor --export ann@example.com \| rvs gpg-key add -`. |
-| `rvs gpg-key list` | Lists your GPG keys (`ls` is the same command). `--json FIELDS` prints `createdAt`, `emails`, `expiresAt`, `id`, `keyAlgorithm`, `keyCreatedAt`, `keyId`, `primaryFingerprint`, `revoked`, or `subkeyFingerprints`. |
-| `rvs gpg-key delete KEY` | Deletes a key, named by its key ID, primary fingerprint, or ID (`gk_...`). It asks for confirmation in a terminal; `--yes` (`-y`) skips it and is required without one. |
-| `rvs gpg-key delete KEY --compromised` | Deletes a key that leaked: commits and tags it signed, earlier ones too, stop being verified. |
-
-`rvs gpg-key add` refuses a secret key block, and anything that is not an armored public key block, before sending anything. A signature verifies only when it names one of your verified emails; `add` lists the key's emails and marks those that are not verified. Unlike `gh gpg-key add`, there is no `--title`: Ravenstash names a GPG key by its key ID and emails. Adding a key needs a recent sign-in, as for SSH keys.
-
-The `gpg` pipeline above works in PowerShell too. A key file that Windows PowerShell 5.1 wrote with `>` is UTF-16; `rvs gpg-key add` and `rvs ssh-key add` read it.
-
 ## Accounts and the current repository
 
 | Command | What it does |
@@ -399,31 +321,17 @@ Use `rvs art reference --format oci` to print the readable repository-qualified 
 
 ## Git hosting
 
-`rvs code` works with Ravenstash Git repositories using `gh`'s nouns, verbs, options, and `--json` field names. Cloning, fetching, and pushing stay plain `git`. Git hosting is in private beta: for an account without access, commands stop with `CodeBetaAccessRequired`, the server's message, and a link to request access.
+`rvs code` works with Ravenstash Git repositories using `gh`'s nouns, verbs, options, and `--json` field names. Cloning, fetching, and pushing stay plain `git`; [Git over HTTPS, SSH keys, and GPG keys](#git-over-https-ssh-keys-and-gpg-keys) covers signing in. Git hosting is in private beta: for an account without access, commands stop with `CodeBetaAccessRequired`, the server's message, and a link to request access.
 
-| Command | What it does |
-| --- | --- |
-| `rvs code repo create [NAMESPACE/]NAME` | Creates a Git repository. `-d`, `--add-readme`, `-g TEMPLATE`, and `-l LICENSE` fill it; `--clone` clones it; `--source PATH [--remote NAME] [--push]` adds it as a remote of a local checkout and pushes. Without a namespace, it goes to your account's default namespace. |
-| `rvs code repo create NAME --import-from URL` | Imports an HTTPS Git URL once. `--source-username` and `--source-token-stdin` give the source's credentials; `--wait [--timeout 30m]` waits for the import and shows its phase. |
-| `rvs code repo list [NAMESPACE]` | Lists Git repositories. Filters: `--archived`, `--no-archived`, `--deleted` (still restorable), `--fork`, `--source`, `--visibility`, `--topic`, and `-L` (default 30). |
-| `rvs code repo view [REPOSITORY]` | Shows details, the clone URL, and the README (`-b BRANCH` for another branch). `--web` prints the web address and opens it. |
-| `rvs code repo clone REPOSITORY [DIRECTORY] [-- GIT_FLAGS]` | Runs `git clone`. A fork's parent becomes the `upstream` remote (`-u NAME` for another name). `--stable` clones by the stable `in/cr_...` path, which survives renames. |
-| `rvs code repo edit [REPOSITORY]` | Changes `--description`, `--homepage`, `--default-branch`, `--add-topic`, `--remove-topic`, and the allowed merge methods: `--enable-merge-commit`, `--enable-squash-merge`, `--enable-rebase-merge`, and `--enable-fast-forward` (add `=false` to forbid one). |
-| `rvs code repo rename NEW-NAME` | Renames the Git repository and updates the checkout's remote that named it. |
-| `rvs code repo archive [REPOSITORY]` | Makes the Git repository read-only. `rvs code repo unarchive` reverses it. |
-| `rvs code repo delete [REPOSITORY]` | Deletes the Git repository. It stays restorable for a while: `rvs code repo restore in/cr_...` (`--name NAME` when the name is taken). |
-| `rvs code repo fork [REPOSITORY]` | Forks into your default namespace (`--namespace NS`, `--fork-name NAME`). `--clone` clones the fork once copied; `--remote` adds it to the current checkout as `origin` and renames the old `origin` to `upstream` (`--remote-name` for another name). |
-| `rvs code repo sync [FORK]` | Fast-forwards the fork's branch (`-b BRANCH`, default branch otherwise) to its parent's on the server. `--force` discards the fork's own commits. |
-| `rvs code repo deploy-key list` | Lists the deploy keys. `add KEY-FILE [-t TITLE] [-w]` adds one (`-` reads the key from stdin; `-w` lets it push); `delete KEY-ID` removes one. |
-| `rvs code repo gitignore list`, `rvs code repo license list` | Lists the templates `repo create` takes. |
-| `rvs code browse [PATH[:LINE] \| COMMIT-SHA]` | Prints the web address of the Git repository, a file or folder (`-b BRANCH`), a line, or a commit (`-c [SHA]`, default the checkout's last commit). Opens it in the browser only when stdin is a terminal and `-n` is absent. |
-| `rvs code config get\|set\|list` | Reads or sets `git_protocol` (`https` or `ssh`). |
+People are named by their handle, and `@me` names you.
 
 ### Choosing the Git repository
 
-`-R`/`--repo` (or the `REPOSITORY` argument) takes `NAMESPACE/REPO`, a stable `in/cr_...` (internal) or `gn/cr_...` (global) reference, or a clone URL on a Ravenstash Git host, with or without `.git`: `https://git.rvsta.sh/NAMESPACE/REPO`, `git@git.rvsta.sh:NAMESPACE/REPO`, or the same on `git.ravenstash.com`. Without one, the command uses the current checkout's remote on a Ravenstash Git host: `origin`, else the only one. With several and no `origin`, it asks in a terminal and otherwise stops with `AmbiguousRepository` (exit status 2).
+`-R`/`--repo` (or the `REPOSITORY` argument) takes `NAMESPACE/REPO`, a stable `in/cr_...` (internal) or `gn/cr_...` (global) reference, or a clone URL on a Ravenstash Git host, with or without `.git`: `https://git.rvsta.sh/NAMESPACE/REPO`, `git@git.rvsta.sh:NAMESPACE/REPO`, or the same on `git.ravenstash.com`. Without one, the command uses the current checkout's remote on a Ravenstash Git host, read from the remote's configured URL (before any `insteadOf` rewrite): `origin`, else the only one. With several and no `origin`, it asks in a terminal and otherwise stops with `AmbiguousRepository` (exit status 2).
 
 `NAMESPACE/REPO` is looked up in the account chosen with `--account`, `rvs account switch`, or `RVS_ACCOUNT_REF`, and otherwise in every account you belong to. When several match, the error lists each one's stable address; pass one of them. A Git repository's former name keeps working after a rename, with a note naming the new one. A stable reference to another account's Git repository works too and says so on standard error.
+
+Every command that takes `-R` also takes `--account` and `--profile NAME`, which picks another `rvs` profile for one command (no short form: `gh` uses `-p` for other options).
 
 The Git hosts are read from the server when you sign in and on every refresh; before that, `rvs` uses `git.rvsta.sh` and `git.ravenstash.com`.
 
@@ -433,18 +341,19 @@ The Git hosts are read from the server when you sign in and on every refresh; be
 
 ### Confirmations
 
-`repo delete`, `repo rename`, and `repo archive` ask you to type the Git repository's `NAMESPACE/REPO` in a terminal; `repo unarchive` asks yes or no. Without a terminal, they need `--yes`.
+`repo delete`, `repo rename`, and `repo archive` ask you to type the Git repository's `NAMESPACE/REPO` in a terminal. `repo unarchive`, `label delete`, `release delete`, `release delete-asset`, `webhook delete`, and `--delete-last` of `issue comment` and `pr comment` ask yes or no. Without a terminal, or with root `--json`, they need `--yes`; without it they stop with `ConfirmationRequired` and exit status 1, as `gh` does, and change nothing.
 
 ### Output and exit status
 
-Listing and view commands take `--json FIELDS`, a comma-separated list of `gh`'s field names, such as `--json name,url,isPrivate`. A bare `--json` lists the fields; an unknown field is refused. Root `rvs --json` prints whole objects. Errors print `Error:` with a hint on standard error, or with root `--json` one object: `{"level": "error", "message", "code", "hint"}`, plus `http_status` and `details` for answers from the server.
+Listing and view commands take `--json FIELDS`, a comma-separated list of `gh`'s field names, such as `--json name,url,isPrivate`. A bare `--json` lists the fields; an unknown field is refused. Root `rvs --json` prints whole objects. Usage errors share their wording, such as `Invalid value "VALUE" for --OPTION: use ...`, `Pass either --A or --B, not both.`, and `Without a terminal, pass ...`. Errors print `Error:` with a hint on standard error, or with root `--json` one object: `{"level": "error", "message", "code"}`, plus `hint` when there is one, and `http_status` and `details` for answers from the server. Usage errors have the code `UsageInvalid`; for one that the command line itself causes, such as an unknown option or a missing argument, the message ends with the next step, such as ``Run `rvs code repo view --help` for usage.``
 
 | Status | Meaning |
 | --- | --- |
-| 0 | Success. |
-| 1 | The command failed, including server refusals, a failed import, and `ImportStillRunning` after `--wait` timed out. |
-| 2 | Usage error: an unknown option or field, a bare `--json`, a missing `--yes` without a terminal, or `AmbiguousRepository`. |
-| git's status | `repo clone` and `repo fork --clone` end with `git`'s exit status when `git` fails. |
+| 0 | Success. A group without a command, such as `rvs code repo`, prints its help, as `gh` does. |
+| 1 | The command failed, including server refusals, a failed import, `ImportStillRunning` after `--wait` timed out, and `ConfirmationRequired`: a confirmation without a terminal and without `--yes`. |
+| 2 | Usage error (`UsageInvalid`): an unknown option or field, an invalid value, conflicting options, a bare `--json`, or missing input without a terminal; and `AmbiguousRepository`. |
+| 8 | `pr checks` while a check is pending, as `gh` does. |
+| git's status | `repo clone`, `repo fork --clone`, and `pr checkout` end with `git`'s exit status when `git` fails. |
 
 ### PowerShell
 
@@ -466,11 +375,60 @@ printf '%s' "$SOURCE_TOKEN" | rvs code repo create acme/widget --import-from htt
 
 The source token is read only from standard input, never from an option or the environment.
 
-## Git hosting: issues, labels, releases, and webhooks
+### Git repositories (`rvs code repo`)
 
-`rvs code issue`, `rvs code label`, and `rvs code release` follow `gh issue`, `gh label`, and `gh release`: the same verbs, flags, prompts, and `--json` field names wherever Ravenstash Code has the feature. Every command takes `-R NAMESPACE/REPO` (default: the Git repository of the current checkout) and `--account`. Commands that delete ask y/N in a terminal; without a terminal, pass `--yes`. `--json FIELDS` prints the fields named, `--json` alone lists the fields, and root `--json` prints all of them. People are named by their handle, and `@me` names you.
+| Command | What it does |
+| --- | --- |
+| `rvs code repo create [NAMESPACE/]NAME` | Creates a Git repository. `-d`, `--add-readme`, `-g TEMPLATE`, and `-l LICENSE` fill it; `--clone` clones it; `--source PATH [--remote NAME] [--push]` adds it as a remote of a local checkout and pushes. Without a namespace, it goes to your account's default namespace. |
+| `rvs code repo create NAME --import-from URL` | Imports an HTTPS Git URL once. `--source-username` and `--source-token-stdin` give the source's credentials; `--wait [--timeout 30m]` waits for the import and shows its phase. |
+| `rvs code repo list [NAMESPACE]` | Lists Git repositories. Filters: `--archived`, `--no-archived`, `--deleted` (still restorable), `--fork`, `--source`, `--visibility`, `--topic`, and `-L` (default 30). |
+| `rvs code repo view [REPOSITORY]` | Shows details, the clone URL, and the README (`-b BRANCH` for another branch). `--web` prints the web address and opens it. |
+| `rvs code repo clone REPOSITORY [DIRECTORY] [-- GIT_FLAGS]` | Runs `git clone`. A fork's parent becomes the `upstream` remote (`-u NAME` for another name). `--stable` clones by the stable `in/cr_...` path, which survives renames. |
+| `rvs code repo edit [REPOSITORY]` | Changes `--description`, `--homepage`, `--default-branch`, `--add-topic`, `--remove-topic`, and the allowed merge methods: `--enable-merge-commit`, `--enable-squash-merge`, `--enable-rebase-merge`, and `--enable-fast-forward` (add `=false` to forbid one). |
+| `rvs code repo rename NEW-NAME` | Renames the Git repository and updates the checkout's remote that named it. |
+| `rvs code repo archive [REPOSITORY]` | Makes the Git repository read-only. `rvs code repo unarchive` reverses it. |
+| `rvs code repo delete [REPOSITORY]` | Deletes the Git repository. It stays restorable for a while: `rvs code repo restore in/cr_...` (`--name NAME` when the name is taken). `restore NAMESPACE/REPO` works too; when several deleted Git repositories had that name, it lists their stable paths and stops with `AmbiguousRepository` (exit status 2). |
+| `rvs code repo fork [REPOSITORY]` | Forks into your default namespace (`--namespace NS`, `--fork-name NAME`). `--clone` clones the fork once copied; `--remote` adds it to the current checkout as `origin` and renames the old `origin` to `upstream` (`--remote-name` for another name). |
+| `rvs code repo sync [FORK]` | Fast-forwards the fork's branch (`-b BRANCH`, default branch otherwise) to its parent's on the server. `--force` discards the fork's own commits. |
+| `rvs code repo deploy-key list` | Lists the deploy keys. `add KEY-FILE [-t TITLE] [-w]` adds one (`-` reads the key from stdin; `-w` lets it push); `delete KEY-ID` removes one. |
+| `rvs code repo gitignore list`, `rvs code repo license list` | Lists the templates `repo create` takes. |
 
-### Issues
+### Pull requests (`rvs code pr`)
+
+`rvs code pr` follows `gh pr`: the same verbs, flags, messages, and `--json` field names wherever Ravenstash Code has the feature.
+
+| Command | What it does |
+| --- | --- |
+| `rvs code pr create` | Opens a pull request from the current branch, which must already be pushed. |
+| `rvs code pr list` | Lists pull requests, newest first: `-s open\|closed\|merged\|all`, `-B`, `-H`, `-A`, `-l`, `-d`, `-L`. |
+| `rvs code pr view [PR]` | Shows a pull request; `--comments` adds the conversation, `--web` opens it. |
+| `rvs code pr status` | Shows the current branch's pull request, yours, and those awaiting your review. |
+| `rvs code pr checkout PR` | Fetches the head and checks it out on a local branch that tracks it. |
+| `rvs code pr diff [PR]` | Prints the changes; `--name-only`, `--patch`, `--color always\|never\|auto`. |
+| `rvs code pr review [PR]` | `--approve`, `--request-changes`, or `--comment`, with `-b/-F`. |
+| `rvs code pr merge [PR]` | `--merge`, `--squash`, or `--rebase`; `--auto`, `--disable-auto`, `--delete-branch`, `--admin --reason`. |
+| `rvs code pr checks [PR]` | Shows the commit statuses of the head: exit 1 when one fails, 8 when one is pending. |
+| `rvs code pr close PR` / `reopen PR` | Closes or reopens it, with an optional `-c` comment. |
+| `rvs code pr ready [PR]` | Marks a draft ready for review; `--undo` makes it a draft again. |
+| `rvs code pr comment [PR]` | Adds a comment with `--body`, `--body-file`, or `--editor`; `--edit-last` edits your last comment and `--delete-last` deletes it. |
+| `rvs code pr edit [PR]` | Changes the title, body, base, labels, assignees, reviewers, or milestone. |
+| `rvs code pr update-branch [PR]` | Merges the base into the head, or rebases the head with `--rebase`. |
+| `rvs code pr revert PR` | Opens a pull request that reverts a merged one. |
+| `rvs code pr lock PR` / `unlock PR` | Locks or unlocks the conversation; `-r off_topic\|resolved\|spam\|too_heated`. |
+
+`PR` is a number (`7` or `#7`), the pull request's web address, or its head branch. Without one, a command acts on the current branch's pull request: an open one first, otherwise the newest. In a fork's checkout, the pull request from the current branch into the parent is found too.
+
+`rvs code pr create` never pushes. It stops with exit 1 and the exact command, such as `git push -u origin HEAD`, when the current branch is not on a Ravenstash remote or that remote lacks commits of the branch. `-H/--head` names a pushed branch without a checkout: `BRANCH`, `NAMESPACE:BRANCH` for your fork in that namespace, or `NAMESPACE/REPO:BRANCH`. In a fork's checkout without `-R`, the pull request goes to the parent, with a note. `--fill`, `--fill-first`, and `--fill-verbose` take the title and body from the commits since the base; `-T/--template` starts from a pull request template of the repository; `-l`, `-a`, `-r`, and `-m` set labels, assignees (`@me` for yourself), reviewers, and the milestone; `-d` opens a draft; `--no-maintainer-edit` keeps the base's writers from pushing to a fork's head; `--dry-run` prints the request without sending it. Without a terminal, give `--title` and `--body` (or a fill flag). In a terminal, `rvs` asks for the title, opens your editor for the body (with the default template), and asks before submitting.
+
+`rvs code pr merge` needs `--merge`, `--squash`, or `--rebase` without a terminal; in a terminal it offers the methods the repository allows and asks before merging. `--match-head-commit SHA` refuses the merge if the head moved; an abbreviated ID is expanded locally or against the head. `--admin` merges without meeting the branch rules, for people allowed to bypass them, and needs `--reason` of 10 to 500 characters, shown in the timeline. When the rules are not met, the error lists what is missing. `--delete-branch` deletes the head branch on the server and the local branch when it has no other commits, switching to the base first when the branch is checked out. `--auto` merges once the requirements are met; `--disable-auto` turns that off.
+
+`rvs code pr checkout` fetches from the checkout's remote for the head repository: the base's remote, a fork's remote, or a readable fork's clone address. When the head branch was deleted or cannot be read, it fetches `refs/pull/NUMBER/head` from the base. A failing `git` command ends `rvs` with git's exit status. `-b/--branch` names the local branch, `--detach` checks out without one, `--force` resets an existing branch, and `--recurse-submodules` updates submodules. `rvs code pr diff` uses local commits when the checkout has them, otherwise the pull request's files; `--patch` needs the commits locally.
+
+Root `--json` prints whole objects; `--json FIELDS` prints the named fields with `gh`'s names, and `--json` alone lists them. `list` and `status` take the pull request fields: `activeLockReason`, `assignees`, `author`, `autoMergeRequest`, `baseRefName`, `baseRefOid`, `body`, `closed`, `closedAt`, `createdAt`, `headRefName`, `headRefOid`, `headRepository`, `headRepositoryOwner`, `isCrossRepository`, `isDraft`, `labels`, `locked`, `maintainerCanModify`, `mergeCommit`, `mergeable`, `mergedAt`, `mergedBy`, `milestone`, `number`, `reviewDecision`, `reviewRequests`, `state`, `title`, `updatedAt`, and `url`. Fields that a listing does not carry make `rvs` read each pull request. `view` adds `additions`, `changedFiles`, `comments`, `commits`, `deletions`, `files`, `latestReviews`, `mergeStateStatus`, `reviews`, and `statusCheckRollup`, read only when asked for. `checks --json` takes `bucket`, `description`, `isRequired`, `link`, `name`, `startedAt`, and `state`, and exits 0.
+
+Compared with `gh pr`: there are no projects (`--project`), team reviewers, `pr list --assignee`, `--search`, or `--app`, no `pr close --delete-branch`, and no `--web` for `create`, `list`, `diff`, or `checks`. `pr status` shows at most 25 pull requests per section. `--admin` needs `--reason`. `checks` reports commit statuses, so `--json` has no `completedAt`, `event`, or `workflow`. Sign-in errors exit 1, not 4.
+
+### Issues (`rvs code issue`)
 
 | Command | What it does |
 | --- | --- |
@@ -489,7 +447,7 @@ In a terminal, `issue create` asks for what `--title` and `--body` leave out: th
 
 `--json` fields of an issue: `assignees`, `author`, `body`, `closed`, `closedAt`, `comments`, `createdAt`, `labels`, `milestone`, `number`, `reactionGroups`, `state`, `stateReason`, `title`, `updatedAt`, and `url`. In JSON, `issue status` prints an object with the lists `assigned`, `mentioned`, and `createdBy`.
 
-### Labels
+### Labels (`rvs code label`)
 
 | Command | What it does |
 | --- | --- |
@@ -501,7 +459,7 @@ In a terminal, `issue create` asks for what `--title` and `--body` leave out: th
 
 `--json` fields of a label: `color`, `createdAt`, `description`, `id`, `name`, and `updatedAt`.
 
-### Releases
+### Releases (`rvs code release`)
 
 | Command | What it does |
 | --- | --- |
@@ -509,7 +467,7 @@ In a terminal, `issue create` asks for what `--title` and `--body` leave out: th
 | `rvs code release list` | Lists releases, newest first: `--exclude-drafts`, `--exclude-pre-releases`, `--order asc\|desc`, `--limit` (30), `--json`. |
 | `rvs code release view [TAG]` | Shows a release (default: the latest); `--web`, `--json`. |
 | `rvs code release edit TAG` | Changes `--title`, `--notes`, `--notes-file`, `--prerelease`, `--latest`, `--tag`, or `--target`; `--draft=false` publishes a draft. |
-| `rvs code release delete TAG` | Deletes a release and its files. The tag stays in the Git repository. |
+| `rvs code release delete TAG` | Deletes a release and its files. Its tag, when it has one (a draft may not), stays in the Git repository. |
 | `rvs code release upload TAG FILE[#LABEL]...` | Uploads files to a release; `--clobber` replaces files of the same name. |
 | `rvs code release download [TAG]` | Downloads a release's files: `--pattern` (glob, repeatable), `--dir`, `--output` (`-` for standard output), `--clobber`, `--skip-existing`. Without a tag, it uses the latest release and needs `--pattern`. |
 | `rvs code release delete-asset TAG NAME` | Deletes one file of a release. |
@@ -520,7 +478,16 @@ Uploads send each file's size and SHA-256 to Ravenstash first. The bytes then go
 
 `--json` fields of a release: `assets`, `author`, `body`, `createdAt`, `id`, `isDraft`, `isLatest`, `isPrerelease`, `name`, `publishedAt`, `tagName`, `targetCommitish`, and `url`. Each file in `assets` has `contentType`, `createdAt`, `digest` (`sha256:...`), `downloadCount`, `id`, `label`, `name`, `size`, `state`, `updatedAt`, and `url`. Not available from `gh release`: `--verify-tag`, `--notes-from-tag`, `--discussion-category`, `delete --cleanup-tag`, `download --archive`, and the `tarballUrl`, `zipballUrl`, `uploadUrl`, and `apiUrl` fields.
 
-### Webhooks
+### Commit statuses (`rvs code status`)
+
+| Command | What it does |
+| --- | --- |
+| `rvs code status set SHA --state STATE --context NAME` | Sets the status of one context on a commit, for CI that runs outside Ravenstash. |
+| `rvs code status list REF` | Lists the newest status of each context on a branch, tag, or commit, with the combined state. |
+
+`--state/-s` is `pending`, `success`, `failure`, or `error`; `--target-url/-u` links to the details and `--description/-d` adds a short text. `SHA` is a full commit ID, or a ref such as `HEAD` that git resolves in the current checkout. `list` expands `HEAD` and abbreviated IDs the same way and passes branch and tag names through. Root `--json` and `--json FIELDS` print `context`, `createdAt`, `creator`, `description`, `isRequired`, `state`, and `targetUrl`. `isRequired` (`REQUIRED` in the table) marks a context that a branch rule requires; `list` shows a required context even before it has a status.
+
+### Webhooks (`rvs code webhook`)
 
 `gh` has no webhook commands; `rvs code webhook` follows its flag style. Webhooks need an `rvs auth login` session: API tokens and CI sessions cannot manage them.
 
@@ -539,6 +506,100 @@ Events are comma-separated or repeated: `push`, `create`, `delete`, `pull_reques
 `rvs` never takes a webhook secret from an argument or an environment variable. By default, Ravenstash generates the secret, and `create` and `edit --rotate-secret` print it once (`secret` in JSON); copy it then, because Ravenstash does not show it again. `--secret-stdin` reads your own secret from standard input, or from a hidden prompt in a terminal.
 
 `--json` fields of a webhook: `active`, `consecutiveFailures`, `createdAt`, `disabledReason`, `events`, `id`, `lastDeliveryAt`, `lastOutcome`, `payloadVersion`, `secretSet`, `updatedAt`, `url`, and `urlHost`; `create` and `edit` add `secret`. Fields of a delivery: `action`, `attempts`, `createdAt`, `deliveredAt`, `durationMs`, `errorClass`, `event`, `id`, `kind`, `nextAttemptAt`, `redeliveryOf`, `responseStatus`, and `status`.
+
+### Web addresses (`rvs code browse`)
+
+| Command | What it does |
+| --- | --- |
+| `rvs code browse [PATH[:LINE] \| COMMIT-SHA]` | Prints the web address of the Git repository, a file or folder (`-b BRANCH`), a line, or a commit (`-c [SHA]`, default the checkout's last commit). Opens it in the browser only when stdin is a terminal and `-n` is absent. |
+
+`--web` options print and open web addresses the same way. They stop with `InvalidResponse` when the server sends no web address, since the address is all they print; other commands leave a missing address out.
+
+### Settings (`rvs code config`)
+
+| Command | What it does |
+| --- | --- |
+| `rvs code config get\|set\|list` | Reads or sets `git_protocol` (`https` or `ssh`). |
+
+The setting is described in [Clone URLs and `git_protocol`](#clone-urls-and-git_protocol).
+
+## Git over HTTPS, SSH keys, and GPG keys
+
+Ravenstash Code Git repositories are cloned, fetched, and pushed with plain `git`. Over HTTPS, git gets a short-lived Git token from `rvs` for each Git repository; over SSH, it uses an SSH key added with `rvs ssh-key add`. Signed commits and tags verify with an SSH key added for signing or a GPG key added with `rvs gpg-key add`.
+
+### `rvs auth setup-git`
+
+| Command | What it does |
+| --- | --- |
+| `rvs auth setup-git` | Configures git to ask `rvs` for Git tokens for every Git host of the profile. |
+| `rvs auth setup-git --host HOST` | Configures only that Git host; repeat the option for more. `--hostname` is the same option. |
+| `rvs auth setup-git --unset` | Removes the entries `rvs auth setup-git` wrote, and nothing else. |
+| `rvs auth setup-git --profile NAME` | Uses the Git hosts of profile `NAME` and names the profile in the helper entry. |
+| `rvs auth setup-git --json` | Prints `hosts`, `helper`, `config_file`, `profile`, `unset`, and `warnings` as JSON. |
+
+The Git hosts are those the profile's Ravenstash API lists: `git.rvsta.sh` and `git.ravenstash.com` by default. For each one, `rvs auth setup-git` writes exactly three entries in the global git configuration (`~/.gitconfig`):
+
+```ini
+[credential "https://git.rvsta.sh"]
+	helper =
+	helper = !'/home/ann/.local/bin/git-credential-rvs'
+	useHttpPath = true
+```
+
+- The empty `helper` clears the credential helpers configured before it, such as Git Credential Manager in Git for Windows, `osxkeychain` in Apple Git, or a Linux distribution's `libsecret`, `store`, or `cache`, so they never see a Git token.
+- The second `helper` runs the `git-credential-rvs` launcher installed next to the running `rvs`, without resolving symlinks, so package upgrades keep the path valid. For a profile other than the default one, it ends with `--profile NAME`. On Windows the path uses forward slashes, for example `!'C:/Users/ann/AppData/Local/Ravenstash/ravenstash-cli/bin/git-credential-rvs.exe'`.
+- `useHttpPath = true` makes git name the Git repository it asks for.
+
+Running the command again replaces exactly these entries; `--unset` removes exactly them. It needs no sign-in. It refuses:
+
+- a `--host` that is not a Git host of the profile, with the list of its Git hosts (exit 2);
+- an `rvs` that runs from a temporary environment, such as `uvx`, `pipx run`, or a temporary directory, because git would lose the helper when that environment goes away (exit 1, `TemporaryInstallation`). Install `rvs` and run the installed one.
+
+It warns when `git --version` is older than the oldest version the Ravenstash API supports, and when a credential helper configured after its entries, such as a `credential.helper` in a repository's `.git/config`, would also run for a Git host and could store its tokens, or clears the `rvs` helper there.
+
+### The `git-credential-rvs` helper
+
+git runs `git-credential-rvs [--profile NAME] get|store|erase` itself; there is no reason to run it by hand.
+
+- For `get` on a Git host of the profile, it asks the Ravenstash API for a Git token for the Git repository path git names, signed in as other `rvs` commands are: `RVS_TOKEN`, CI federation, or the profile's session, refreshed when needed. It answers `username`, `password`, and `password_expiry_utc`. The selected account plays no part: a Git URL names the same Git repository for everyone.
+- For other hosts and protocols, and for `store` and `erase`, it reads git's request and prints nothing.
+- The token goes only to git. It is never written to a file, a cache, a keyring, or the `rvs` credential store.
+- When it cannot answer, it prints one line starting with `Ravenstash:` on standard error, such as ``Ravenstash: sign in with `rvs auth login` ``, `Ravenstash: Git repository not found or no access`, or, for a path that matches several Git repositories you can read, the server's message with the stable URL of each one. It then answers `quit=1`, so git neither prompts for a password nor asks another helper.
+
+### `rvs ssh-key`
+
+| Command | What it does |
+| --- | --- |
+| `rvs ssh-key add KEY-FILE` | Adds an SSH public key (a `.pub` file) to your account. `-` or no file reads standard input. |
+| `rvs ssh-key add KEY-FILE --title TITLE` | Sets the title (`-t`). By default it is the key's comment, else this computer's host name. |
+| `rvs ssh-key add KEY-FILE --type TYPE` | `authentication` (the default) for Git over SSH, `signing` for signed commits and tags, or `both`. |
+| `rvs ssh-key list` | Lists your SSH keys (`ls` is the same command). `--json FIELDS` prints `createdAt`, `fingerprint`, `id`, `keyBits`, `keyType`, `lastUsedAt`, `title`, or `usage`. |
+| `rvs ssh-key delete KEY` | Deletes a key, named by its ID (`uk_...`) or SHA-256 fingerprint. It asks for confirmation in a terminal; `--yes` (`-y`) skips it and is required without one. |
+| `rvs ssh-key delete KEY --compromised` | Deletes a key that leaked: commits and tags it signed, earlier ones too, stop being verified. |
+
+`rvs ssh-key add` refuses a private key (an OpenSSH, PEM, or PuTTY private key) before sending anything: "This is a private key; it was not sent." It prints the SHA-256 fingerprint it computed and the one Ravenstash reports, as `ssh-keygen -l` prints them.
+
+Adding a key needs an `rvs auth login` sign-in approved in the browser within the last hour. An older one gets `RecentAuthenticationRequired`, printed as the server words it, with exit status 1; `rvs` does not start a sign-in itself. Run `rvs auth login` again, or add the key in the web app. Keys are personal: an access token in `RVS_TOKEN` or a CI job gets `CliSessionRequired`.
+
+In PowerShell:
+
+```powershell
+rvs ssh-key add "$HOME\.ssh\id_ed25519.pub" --title "Work laptop"
+Get-Content "$HOME\.ssh\id_ed25519.pub" | rvs ssh-key add -
+```
+
+### `rvs gpg-key`
+
+| Command | What it does |
+| --- | --- |
+| `rvs gpg-key add KEY-FILE` | Adds an armored GPG public key to your account. `-` or no file reads standard input, for example `gpg --armor --export ann@example.com \| rvs gpg-key add -`. |
+| `rvs gpg-key list` | Lists your GPG keys (`ls` is the same command). `--json FIELDS` prints `createdAt`, `emails`, `expiresAt`, `id`, `keyAlgorithm`, `keyCreatedAt`, `keyId`, `primaryFingerprint`, `revoked`, or `subkeyFingerprints`. |
+| `rvs gpg-key delete KEY` | Deletes a key, named by its key ID, primary fingerprint, or ID (`gk_...`). It asks for confirmation in a terminal; `--yes` (`-y`) skips it and is required without one. |
+| `rvs gpg-key delete KEY --compromised` | Deletes a key that leaked: commits and tags it signed, earlier ones too, stop being verified. |
+
+`rvs gpg-key add` refuses a secret key block, and anything that is not an armored public key block, before sending anything. A signature verifies only when it names one of your verified emails; `add` lists the key's emails and marks those that are not verified. Unlike `gh gpg-key add`, there is no `--title`: Ravenstash names a GPG key by its key ID and emails. Adding a key needs a recent sign-in, as for SSH keys.
+
+The `gpg` pipeline above works in PowerShell too. A key file that Windows PowerShell 5.1 wrote with `>` is UTF-16; `rvs gpg-key add` and `rvs ssh-key add` read it.
 
 ## Integrations
 
@@ -623,47 +684,3 @@ rvs art token mint --target platform/packages -f pypi -f oci
 ```
 
 Whitespace is trimmed and duplicates are removed. Empty or unknown formats fail before any mutation. Commands requiring one format still accept only one.
-
-## Code pull requests (`rvs code pr`)
-
-`rvs code pr` works with pull requests of a Ravenstash Code Git repository, with `gh pr`'s verbs, flags, messages, and JSON field names wherever Code has the feature. The repository comes from `-R/--repo NAMESPACE/REPO` (or a web or Git address), otherwise from the checkout's Ravenstash remote. `--account` and `--profile/-p` work as on other `rvs code` commands.
-
-| Command | What it does |
-| --- | --- |
-| `rvs code pr create` | Opens a pull request from the current branch, which must already be pushed. |
-| `rvs code pr list` | Lists pull requests, newest first: `-s open\|closed\|merged\|all`, `-B`, `-H`, `-A`, `-l`, `-d`, `-L`. |
-| `rvs code pr view [PR]` | Shows a pull request; `--comments` adds the conversation, `--web` opens it. |
-| `rvs code pr status` | Shows the current branch's pull request, yours, and those awaiting your review. |
-| `rvs code pr checkout PR` | Fetches the head and checks it out on a local branch that tracks it. |
-| `rvs code pr diff [PR]` | Prints the changes; `--name-only`, `--patch`, `--color always\|never\|auto`. |
-| `rvs code pr review [PR]` | `--approve`, `--request-changes`, or `--comment`, with `-b/-F`. |
-| `rvs code pr merge [PR]` | `--merge`, `--squash`, or `--rebase`; `--auto`, `--disable-auto`, `--delete-branch`, `--admin --reason`. |
-| `rvs code pr checks [PR]` | Shows the commit statuses of the head: exit 1 when one fails, 8 when one is pending. |
-| `rvs code pr close PR` / `reopen PR` | Closes or reopens it, with an optional `-c` comment. |
-| `rvs code pr ready [PR]` | Marks a draft ready for review; `--undo` makes it a draft again. |
-| `rvs code pr comment [PR]` | Adds a comment (`-b`, `-F`, `--editor`), or edits your last one with `--edit-last`. |
-| `rvs code pr edit [PR]` | Changes the title, body, base, labels, assignees, reviewers, or milestone. |
-| `rvs code pr update-branch [PR]` | Merges the base into the head, or rebases the head with `--rebase`. |
-| `rvs code pr revert PR` | Opens a pull request that reverts a merged one. |
-| `rvs code pr lock PR` / `unlock PR` | Locks or unlocks the conversation; `-r off_topic\|resolved\|spam\|too_heated`. |
-
-`PR` is a number (`7` or `#7`), the pull request's web address, or its head branch. Without one, a command acts on the current branch's pull request: an open one first, otherwise the newest. In a fork's checkout, the pull request from the current branch into the parent is found too.
-
-`rvs code pr create` never pushes. It stops with exit 1 and the exact command, such as `git push -u origin HEAD`, when the current branch is not on a Ravenstash remote or that remote lacks commits of the branch. `-H/--head` names a pushed branch without a checkout: `BRANCH`, `NAMESPACE:BRANCH` for your fork in that namespace, or `NAMESPACE/REPO:BRANCH`. In a fork's checkout without `-R`, the pull request goes to the parent, with a note. `--fill`, `--fill-first`, and `--fill-verbose` take the title and body from the commits since the base; `-T/--template` starts from a pull request template of the repository; `-l`, `-a`, `-r`, and `-m` set labels, assignees (`@me` for yourself), reviewers, and the milestone; `-d` opens a draft; `--no-maintainer-edit` keeps the base's writers from pushing to a fork's head; `--dry-run` prints the request without sending it. Without a terminal, give `--title` and `--body` (or a fill flag). In a terminal, `rvs` asks for the title, opens your editor for the body (with the default template), and asks before submitting.
-
-`rvs code pr merge` needs `--merge`, `--squash`, or `--rebase` without a terminal; in a terminal it offers the methods the repository allows and asks before merging. `--match-head-commit SHA` refuses the merge if the head moved; an abbreviated ID is expanded locally or against the head. `--admin` merges without meeting the branch rules, for people allowed to bypass them, and needs `--reason` of 10 to 500 characters, shown in the timeline. When the rules are not met, the error lists what is missing. `--delete-branch` deletes the head branch on the server and the local branch when it has no other commits, switching to the base first when the branch is checked out. `--auto` merges once the requirements are met; `--disable-auto` turns that off.
-
-`rvs code pr checkout` fetches from the checkout's remote for the head repository: the base's remote, a fork's remote, or a readable fork's clone address. When the head branch was deleted or cannot be read, it fetches `refs/pull/NUMBER/head` from the base. A failing `git` command ends `rvs` with git's exit status. `-b/--branch` names the local branch, `--detach` checks out without one, `--force` resets an existing branch, and `--recurse-submodules` updates submodules. `rvs code pr diff` uses local commits when the checkout has them, otherwise the pull request's files; `--patch` needs the commits locally.
-
-Root `--json` prints whole objects; `--json FIELDS` prints the named fields with `gh`'s names, and `--json` alone lists them. `list` and `status` take the pull request fields: `activeLockReason`, `assignees`, `author`, `autoMergeRequest`, `baseRefName`, `baseRefOid`, `body`, `closed`, `closedAt`, `createdAt`, `headRefName`, `headRefOid`, `headRepository`, `headRepositoryOwner`, `isCrossRepository`, `isDraft`, `labels`, `locked`, `maintainerCanModify`, `mergeCommit`, `mergeable`, `mergedAt`, `mergedBy`, `milestone`, `number`, `reviewDecision`, `reviewRequests`, `state`, `title`, `updatedAt`, and `url`. Fields that a listing does not carry make `rvs` read each pull request. `view` adds `additions`, `changedFiles`, `comments`, `commits`, `deletions`, `files`, `latestReviews`, `mergeStateStatus`, `reviews`, and `statusCheckRollup`, read only when asked for. `checks --json` takes `bucket`, `description`, `isRequired`, `link`, `name`, `startedAt`, and `state`, and exits 0.
-
-Compared with `gh pr`: there are no projects (`--project`), team reviewers, `pr list --assignee`, `--search`, or `--app`, no `pr close --delete-branch`, and no `--web` for `create`, `list`, `diff`, or `checks`. `pr status` shows at most 25 pull requests per section. `--admin` needs `--reason`. `checks` reports commit statuses, so `--json` has no `completedAt`, `event`, or `workflow`. Sign-in errors exit 1, not 4.
-
-## Code commit statuses (`rvs code status`)
-
-| Command | What it does |
-| --- | --- |
-| `rvs code status set SHA --state STATE --context NAME` | Sets the status of one context on a commit, for CI that runs outside Ravenstash. |
-| `rvs code status list REF` | Lists the newest status of each context on a branch, tag, or commit, with the combined state. |
-
-`--state/-s` is `pending`, `success`, `failure`, or `error`; `--target-url/-u` links to the details and `--description/-d` adds a short text. `SHA` is a full commit ID, or a ref such as `HEAD` that git resolves in the current checkout. `list` expands `HEAD` and abbreviated IDs the same way and passes branch and tag names through. Root `--json` and `--json FIELDS` print `context`, `createdAt`, `creator`, `description`, `isRequired`, `state`, and `targetUrl`. `isRequired` (`REQUIRED` in the table) marks a context that a branch rule requires; `list` shows a required context even before it has a status.

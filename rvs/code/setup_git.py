@@ -25,7 +25,6 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from .. import config as cfg_mod
 from .. import output
@@ -33,7 +32,7 @@ from ..runtime.tools import find_program
 from . import credential_config, gitlocal, meta
 from .errors import GIT_FAILED, CodeError, UsageError
 from .fields import print_json
-from .hostconfig import base_url_origin
+from .hostconfig import display_hosts, matching_host, netloc
 
 
 if TYPE_CHECKING:
@@ -185,37 +184,13 @@ def installed_launcher(*, windows: bool | None = None) -> str:
 # ── Hosts ────────────────────────────────────────────────────────────────────
 
 
-def netloc(base_url: str) -> str:
-    return urlsplit(base_url).netloc.lower()
-
-
-def display_hosts(base_urls: Sequence[str]) -> str:
-    names = [netloc(url) for url in base_urls]
-    if len(names) <= 1:
-        return "".join(names)
-    return f"{', '.join(names[:-1])} and {names[-1]}"
-
-
-def _matching_host(value: str, base_urls: Sequence[str]) -> str | None:
-    text = value.strip().rstrip("/")
-    if "://" in text:
-        origin = base_url_origin(text)
-        return next((url for url in base_urls if base_url_origin(url) == origin), None)
-    lowered = text.lower()
-    exact = [url for url in base_urls if netloc(url) == lowered]
-    if exact:
-        return exact[0]
-    by_name = [url for url in base_urls if (urlsplit(url).hostname or "") == lowered]
-    return by_name[0] if len(by_name) == 1 else None
-
-
 def select_hosts(requested: Sequence[str], base_urls: Sequence[str], profile: str) -> list[str]:
     """The Git hosts to configure: all of the profile's, or the ``--host`` ones among them."""
     if not requested:
         return list(base_urls)
     selected: list[str] = []
     for value in requested:
-        match = _matching_host(value, base_urls)
+        match = matching_host(value, base_urls)
         if match is None:
             raise UsageError(
                 f"{value} is not a Git host of profile '{profile}'.",

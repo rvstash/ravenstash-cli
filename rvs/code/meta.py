@@ -19,6 +19,7 @@ import httpx2 as httpx
 from .. import config as cfg_mod
 from ..api import api_url, code_path, validate_api_version
 from ..client import ApiRouteRetiredError, check_route_lifecycle, rvs_user_agent
+from . import hostconfig
 from .errors import feature_not_enabled
 
 
@@ -112,11 +113,6 @@ def code_endpoints(
     return cfg_mod.DEFAULT_CODE_ENDPOINTS
 
 
-def _netloc(url: str) -> str:
-    parsed = urlsplit(url)
-    return parsed.netloc.lower()
-
-
 @dataclass(frozen=True)
 class GitHosts:
     """A profile's Git hosts: ``scheme://host[:port]`` base URLs, and SSH."""
@@ -137,18 +133,20 @@ class GitHosts:
         return [url for url in (self.internal, self.global_) if url is not None]
 
     def realm_for(self, scheme: str, hostname: str, port: int | None) -> Realm | None:
-        """Return the realm of an HTTP(S) URL's origin when it is one of the Git hosts."""
-        if scheme not in {"http", "https"} or not hostname:
+        """Return the realm of an HTTP(S) URL's origin when it is one of the Git hosts.
+
+        The origin is compared as the credential helper compares git's host
+        (:func:`hostconfig.origin`), so `rvs code` and git agree on a Git host.
+        """
+        if not hostname:
             return None
         host = f"[{hostname}]" if ":" in hostname else hostname
-        netloc = f"{host}:{port}" if port is not None else host
-        try:
-            origin = cfg_mod.validate_service_url(f"{scheme}://{netloc}", label="Git URL")
-        except ValueError:
+        origin = hostconfig.origin(scheme, f"{host}:{port}" if port is not None else host)
+        if origin is None:
             return None
-        if origin == self.internal:
+        if origin == hostconfig.base_url_origin(self.internal):
             return "internal"
-        if self.global_ is not None and origin == self.global_:
+        if self.global_ is not None and origin == hostconfig.base_url_origin(self.global_):
             return "global"
         return None
 
@@ -157,7 +155,7 @@ class GitHosts:
         return {urlsplit(url).hostname or "" for url in self.base_urls()} - {""}
 
     def display(self) -> str:
-        return " and ".join(_netloc(url) for url in self.base_urls())
+        return hostconfig.display_hosts(self.base_urls())
 
 
 def git_hosts(profile_name: str | None = None) -> GitHosts:

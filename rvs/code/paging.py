@@ -39,12 +39,13 @@ def filtered_items(
     path: str,
     params: dict[str, Any] | None = None,
     *,
-    limit: int = DEFAULT_LIMIT,
+    limit: int | None = DEFAULT_LIMIT,
     keep: Callable[[dict[str, Any]], bool],
 ) -> list[dict[str, Any]]:
-    """Return up to *limit* items that *keep* accepts, reading full pages until enough match.
+    """Return up to *limit* items that *keep* accepts (all when ``None``), reading full pages.
 
     For filters the server does not offer (gh's ``--fork``, ``--topic``, ...).
+    ``None`` values in *params* are left out of the query.
     """
     query = {key: value for key, value in (params or {}).items() if value is not None}
     kept: list[dict[str, Any]] = []
@@ -56,7 +57,7 @@ def filtered_items(
             page_query["cursor"] = cursor
         items, cursor = collection_page(client.get(path, params=page_query).json())
         kept.extend(item for item in items if keep(item))
-        if len(kept) >= limit or cursor is None:
+        if (limit is not None and len(kept) >= limit) or cursor is None:
             return kept[:limit]
         if cursor in seen:
             raise ValueError("Ravenstash API collection repeated a cursor")

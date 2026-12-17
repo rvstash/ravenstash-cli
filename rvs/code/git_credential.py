@@ -111,7 +111,7 @@ def _challenge(request: Request) -> str | None:
 
 def _api_failure(exc: ApiError, name: str, default_profile: str) -> str:
     from ..client import ApiRouteRetiredError
-    from .errors import (
+    from .error_details import (
         CODE_BETA_ACCESS_REQUIRED,
         REPOSITORY_TARGET_AMBIGUOUS,
         access_link,

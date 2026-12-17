@@ -158,6 +158,69 @@ def person(value: object) -> dict[str, Any] | None:
     }
 
 
+def people(values: object) -> list[dict[str, Any]]:
+    """A list of Code people as gh's ``author`` objects, such as ``reviewRequests``."""
+    items = values if isinstance(values, list) else []
+    return [found for value in items if (found := person(value)) is not None]
+
+
+def assignees(values: object) -> list[dict[str, Any]]:
+    """gh's ``assignees`` of a pull request or issue: ``id``, ``login``, and ``name``."""
+    return [
+        {"id": found["id"], "login": found["login"], "name": found["name"]}
+        for found in people(values)
+    ]
+
+
+def labels(values: object) -> list[dict[str, Any]]:
+    """gh's ``labels`` of a pull request or issue."""
+    items = values if isinstance(values, list) else []
+    return [
+        {
+            "color": value.get("color"),
+            "description": value.get("description") or "",
+            "id": value.get("id"),
+            "name": value.get("name"),
+        }
+        for value in items
+        if isinstance(value, dict)
+    ]
+
+
+def milestone(value: object) -> dict[str, Any] | None:
+    """gh's ``milestone`` of a pull request or issue."""
+    if not isinstance(value, dict):
+        return None
+    return {
+        "dueOn": value.get("due_on"),
+        "number": value.get("number"),
+        "state": upper(value.get("state")),
+        "title": value.get("title"),
+    }
+
+
+def _comment_mapping(name: str) -> Extractor:
+    return lambda item: comment(item)[name]
+
+
+def comment(value: dict[str, Any]) -> dict[str, Any]:
+    """gh's comment of a pull request or issue conversation."""
+    return {
+        "author": person(value.get("author")),
+        "body": value.get("body") or "",
+        "createdAt": value.get("created_at"),
+        "id": value.get("id"),
+        "includesCreatedEdit": value.get("edited_at") is not None,
+        "isMinimized": bool(value.get("hidden")),
+    }
+
+
+def comments(values: object) -> list[dict[str, Any]]:
+    """The comments of a conversation that were not deleted, as gh's ``comments``."""
+    items = values if isinstance(values, list) else []
+    return [comment(item) for item in items if isinstance(item, dict) and not item.get("deleted")]
+
+
 def full_name(repository: dict[str, Any]) -> str:
     """``<namespace>/<repo>`` of an API Git repository object."""
     return f"{repository['namespace']['name']}/{repository['name']}"
@@ -228,3 +291,6 @@ REPOSITORY_FIELDS = field_set(
         "visibility": lambda r: upper(r.get("visibility")),
     },
 )
+
+
+COMMENT_FIELDS = field_set("comment", {name: _comment_mapping(name) for name in comment({})})

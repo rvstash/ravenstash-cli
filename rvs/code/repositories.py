@@ -13,13 +13,14 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .. import output
 from . import gitlocal
-from .errors import CodeError, UsageError
+from .errors import INVALID_RESPONSE, CodeError, UsageError
+from .fields import full_name
 from .meta import minimum_git_version
 from .selectors import stable_path
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from ..client import ApiClient
 
@@ -66,10 +67,6 @@ def parse_duration(value: str, option: str = "--timeout") -> float:
     return float(seconds)
 
 
-def full_name(repository: dict[str, Any]) -> str:
-    return f"{repository['namespace']['name']}/{repository['name']}"
-
-
 # ── Clone URLs ───────────────────────────────────────────────────────────────
 
 
@@ -101,7 +98,7 @@ def clone_url(repository: dict[str, Any], protocol: str, *, stable: bool = False
     if not url:
         raise CodeError(
             f"The server sent no HTTPS clone URL for {full_name(repository)}.",
-            code="InvalidResponse",
+            code=INVALID_RESPONSE,
         )
     return str(url)
 
@@ -172,10 +169,52 @@ def clone(
     return checkout
 
 
+# ``--json`` fields that ``resolve`` and listings leave out.
+FORK_DETAIL_FIELDS = frozenset({"parent", "forkCount"})
+
+
+def add_fork_details(
+    client: ApiClient,
+    repository: dict[str, Any],
+    *,
+    parent: bool = True,
+    fork_count: bool = False,
+) -> dict[str, Any]:
+    """Complete *repository* with a fork's ``parent`` and with ``forks_count`` when asked.
+
+    ``resolve`` and listings send them as ``null`` (older servers leave them
+    out); only the Git repository's own route fills them. That route is read
+    when a wanted value is missing or ``null``; afterwards both keys are
+    present, ``None`` when the server sends neither.
+    """
+    from .client import repository_path
+
+    needs_parent = parent and bool(repository.get("is_fork")) and repository.get("parent") is None
+    needs_count = fork_count and repository.get("forks_count") is None
+    if not (needs_parent or needs_count) or not repository.get("ref"):
+        return repository
+    full = client.get(repository_path(str(repository["ref"]))).json()
+    for key in ("parent", "forks_count"):
+        if repository.get(key) is None:
+            repository[key] = full.get(key) if isinstance(full, dict) else None
+    return repository
+
+
+def add_fork_details_for(
+    client: ApiClient, repository: dict[str, Any], names: Iterable[str]
+) -> dict[str, Any]:
+    """:func:`add_fork_details` for the ``--json`` fields *names*."""
+    wanted = set(names)
+    return add_fork_details(
+        client, repository, parent="parent" in wanted, fork_count="forkCount" in wanted
+    )
+
+
 def readable_parent(client: ApiClient, repository: dict[str, Any]) -> dict[str, Any] | None:
     """The parent Git repository of a fork, when it still exists and the caller can read it."""
     from .client import repository_path
 
+    add_fork_details(client, repository)
     parent = repository.get("parent")
     if not repository.get("is_fork") or not isinstance(parent, dict):
         return None

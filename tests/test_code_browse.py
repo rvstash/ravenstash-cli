@@ -76,7 +76,7 @@ def test_missing_web_address(code_env: CodeEnv) -> None:
     result = code_env.invoke("browse", "-R", "acme/widget")
 
     assert result.exit_code == 1
-    assert "did not send this Git repository's web address" in result.stderr
+    assert "did not send the web address of this Git repository" in result.stderr
 
 
 def test_branch_commit_and_line_suffixes(code_env: CodeEnv) -> None:

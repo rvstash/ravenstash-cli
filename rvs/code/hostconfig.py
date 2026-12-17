@@ -13,9 +13,14 @@ configuration it cannot read is reported as unknown (``None``), never guessed.
 import hashlib
 import os
 import tomllib
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from ..paths import rvs_home
+
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 # The production Git hosts; ``rvs.config`` has the same defaults (a test keeps them equal).
@@ -57,6 +62,37 @@ def base_url_origin(value: str) -> str | None:
     if parsed.path.strip("/") or parsed.query or parsed.fragment:
         return None
     return origin(parsed.scheme, parsed.netloc)
+
+
+def netloc(base_url: str) -> str:
+    """``host[:port]`` of a Git host base URL, as messages and ``HOST/NAMESPACE/REPO`` name it."""
+    return urlsplit(base_url).netloc.lower()
+
+
+def display_hosts(base_urls: Sequence[str]) -> str:
+    """The Git hosts for a message: ``git.rvsta.sh and git.ravenstash.com``."""
+    names = [netloc(url) for url in base_urls]
+    if len(names) <= 1:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def matching_host(value: str, base_urls: Sequence[str]) -> str | None:
+    """The base URL of *base_urls* that *value* names, or ``None``.
+
+    *value* is a base URL, ``host[:port]``, or a host name that only one of
+    them has.
+    """
+    text = value.strip().rstrip("/")
+    if "://" in text:
+        wanted = base_url_origin(text)
+        return next((url for url in base_urls if base_url_origin(url) == wanted), None)
+    lowered = text.lower()
+    exact = [url for url in base_urls if netloc(url) == lowered]
+    if exact:
+        return exact[0]
+    by_name = [url for url in base_urls if (urlsplit(url).hostname or "") == lowered]
+    return by_name[0] if len(by_name) == 1 else None
 
 
 def read_config() -> dict | None:

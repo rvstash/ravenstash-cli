@@ -93,7 +93,7 @@ def test_refused_forms_are_usage_errors(value: str, message: str) -> None:
 
     assert message in raised.value.message
     assert raised.value.exit_code == 2
-    assert raised.value.code == "ValidationFailed"
+    assert raised.value.code == "UsageInvalid"
 
 
 def test_discovered_development_hosts_replace_the_defaults(code_env: CodeEnv) -> None:
@@ -393,8 +393,8 @@ def test_several_code_remotes_prompt_in_a_terminal(code_env: CodeEnv, monkeypatc
     rendered: list[str] = []
 
     def choose(*, item_count, initial_index, render, unavailable_message):
-        rendered.append(render(1))
-        return 1
+        rendered.append(render(0))
+        return 0
 
     monkeypatch.setattr("rvs.interactive.select_index", choose)
     code_env.resolve("acme/widget", params={"realm": "internal"})

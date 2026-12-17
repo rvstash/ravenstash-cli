@@ -20,9 +20,6 @@
               "null"
             ]
           },
-          "is_bot": {
-            "type": "boolean"
-          },
           "login": {
             "type": [
               "string",
@@ -38,7 +35,6 @@
         },
         "required": [
           "id",
-          "is_bot",
           "login",
           "name"
         ],
@@ -389,40 +385,43 @@
       ]
     },
     "milestone": {
-      "anyOf": [
-        {
-          "type": "null"
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "dueOn": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
-        {
-          "type": "object",
-          "properties": {
-            "dueOn": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "number": {
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "title": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "dueOn",
-            "number",
-            "title"
-          ],
-          "additionalProperties": false
+        "number": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
-      ]
+      },
+      "required": [
+        "dueOn",
+        "number",
+        "state",
+        "title"
+      ],
+      "additionalProperties": false
     },
     "number": {
       "type": "integer"

@@ -250,7 +250,9 @@ def test_ssh_key_add_refuses_an_unknown_type(code_env: CodeEnv) -> None:
     result = invoke("ssh-key", "add", "-", "--type", "deploy", input=PUBLIC_KEY)
 
     assert result.exit_code == 2
-    assert 'Invalid value for --type: "deploy"' in result.stderr
+    assert (
+        'Invalid value "deploy" for --type: use authentication, signing, or both.' in result.stderr
+    )
     assert no_requests(code_env)
 
 
@@ -422,7 +424,7 @@ def test_ssh_key_delete_needs_yes_without_a_terminal(code_env: CodeEnv) -> None:
 
     result = invoke("ssh-key", "delete", "uk_23456789")
 
-    assert result.exit_code == 2
+    assert result.exit_code == 1
     assert "pass --yes" in result.stderr
     assert code_env.requests("DELETE") == []
 
@@ -640,7 +642,7 @@ def test_gpg_key_delete_unknown_and_unconfirmed(code_env: CodeEnv) -> None:
     assert "No GPG key 1111222233334444 in your account." in unknown.stderr
 
     unconfirmed = invoke("gpg-key", "delete", "gk_23456789")
-    assert unconfirmed.exit_code == 2
+    assert unconfirmed.exit_code == 1
     assert code_env.requests("DELETE") == []
 
 

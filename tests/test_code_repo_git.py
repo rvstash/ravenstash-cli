@@ -118,12 +118,10 @@ def test_clone_failure_exits_with_git_status(code_env: CodeEnv) -> None:
 def test_clone_of_a_fork_adds_and_fetches_upstream(code_env: CodeEnv) -> None:
     fork_url = _served(code_env, "fork.git")
     parent_url = _served(code_env, "parent.git")
-    code_env.resolve(
-        "me/widget",
-        repository=git_repository(
-            "widget", "me", is_fork=True, parent=PARENT, clone_https_url=fork_url
-        ),
-    )
+    fork = git_repository("widget", "me", is_fork=True, parent=PARENT, clone_https_url=fork_url)
+    code_env.resolve("me/widget", repository=fork)
+    # resolve sends no parent: it is read from the fork itself.
+    code_env.detail(fork)
     code_env.add(
         "GET",
         f"{REPOS}/cr_8kq2m9xd",
@@ -140,16 +138,15 @@ def test_clone_of_a_fork_adds_and_fetches_upstream(code_env: CodeEnv) -> None:
 
 def test_clone_of_a_fork_with_an_unreadable_parent_adds_nothing(code_env: CodeEnv) -> None:
     url = _served(code_env)
-    code_env.resolve(
-        "me/widget",
-        repository=git_repository(
-            "widget",
-            "me",
-            is_fork=True,
-            parent={**PARENT, "readable": False, "name": None, "namespace_name": None},
-            clone_https_url=url,
-        ),
+    fork = git_repository(
+        "widget",
+        "me",
+        is_fork=True,
+        parent={**PARENT, "readable": False, "name": None, "namespace_name": None},
+        clone_https_url=url,
     )
+    code_env.resolve("me/widget", repository=fork)
+    code_env.detail(fork)
 
     result = code_env.invoke("repo", "clone", "me/widget")
 

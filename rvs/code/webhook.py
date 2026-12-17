@@ -15,7 +15,14 @@ import typer
 from .. import output
 from ..client import ApiError
 from . import cli, discussion, errors, fields, meta, paging
-from .cli import CodeTyper, account_option, confirm, repo_option, yes_option
+from .cli import (
+    CodeTyper,
+    account_option,
+    confirm,
+    profile_option,
+    repo_option,
+    yes_option,
+)
 from .errors import UsageError, code_command
 from .selectors import RepoContext, select_repository
 
@@ -91,8 +98,8 @@ def _session_hint() -> Iterator[None]:
         raise translated from exc
 
 
-def _select(repo: str | None, account: str | None) -> RepoContext:
-    return select_repository(repo, account=account, feature=FEATURE)
+def _select(repo: str | None, account: str | None, profile: str | None) -> RepoContext:
+    return select_repository(repo, account=account, profile=profile, feature=FEATURE)
 
 
 def _events(values: list[str] | None) -> list[str] | None:
@@ -137,10 +144,11 @@ def webhook_list(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """List the webhooks of a Git repository."""
     selection = fields.selection(json_fields, WEBHOOK_FIELDS)
-    context = _select(repo, account)
+    context = _select(repo, account, profile)
     with _session_hint():
         hooks = paging.list_items(context.client, context.path("webhooks"), limit=limit)
     if selection.active:
@@ -188,6 +196,7 @@ def webhook_create(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Create a webhook; Ravenstash sends it a ping at once.
 
@@ -199,7 +208,7 @@ def webhook_create(
     if not chosen:
         raise UsageError("Pass at least one event with --events.")
     secret = _read_secret() if secret_stdin else None
-    context = _select(repo, account)
+    context = _select(repo, account, profile)
     payload: dict[str, Any] = {"url": url, "events": chosen, "active": active}
     if secret is not None:
         payload["secret"] = secret
@@ -232,6 +241,7 @@ def webhook_edit(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Change a webhook's URL, events, or state, or replace its secret."""
     selection = fields.selection(json_fields, WEBHOOK_SECRET_FIELDS)
@@ -252,7 +262,7 @@ def webhook_edit(
             "Pass at least one change: --url, --events, --active, --inactive, "
             "--secret-stdin, or --rotate-secret."
         )
-    context = _select(repo, account)
+    context = _select(repo, account, profile)
     with _session_hint():
         answer = context.client.patch(context.path("webhooks", number), json=patch).json()
     _show_saved(answer, selection, verb="Updated")
@@ -265,9 +275,10 @@ def webhook_delete(
     yes: bool = yes_option("Confirm deletion without prompting."),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Delete a webhook and its delivery log."""
-    context = _select(repo, account)
+    context = _select(repo, account, profile)
     with _session_hint():
         hook = context.client.get(context.path("webhooks", number)).json()
         confirm(
@@ -296,9 +307,10 @@ def webhook_ping(
     number: int = typer.Argument(..., metavar="ID", help=NUMBER_HELP),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Send a ping delivery to a webhook."""
-    context = _select(repo, account)
+    context = _select(repo, account, profile)
     with _session_hint():
         delivery = context.client.post(context.path("webhooks", number, "ping")).json()
     _show_delivery(delivery, f"Queued ping delivery {delivery.get('id')} for webhook {number}")
@@ -312,10 +324,11 @@ def webhook_deliveries(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """List a webhook's recent deliveries, newest first, with their status and attempts."""
     selection = fields.selection(json_fields, DELIVERY_FIELDS)
-    context = _select(repo, account)
+    context = _select(repo, account, profile)
     with _session_hint():
         deliveries = paging.list_items(
             context.client, context.path("webhooks", number, "deliveries"), limit=limit
@@ -351,9 +364,10 @@ def webhook_redeliver(
     delivery_id: str = typer.Argument(..., metavar="DELIVERY-ID", help="The delivery to repeat."),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Send a delivery again, as a new delivery."""
-    context = _select(repo, account)
+    context = _select(repo, account, profile)
     with _session_hint():
         delivery = context.client.post(
             context.path("webhooks", number, "deliveries", delivery_id, "redeliver")

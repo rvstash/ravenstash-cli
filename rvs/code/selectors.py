@@ -28,7 +28,7 @@ from .. import output
 from ..api import code_path, collection_all, platform_path
 from ..auth import control
 from ..client import ApiError
-from . import errors, gitlocal
+from . import errors, fields, gitlocal, hostconfig
 from .cli import interactive
 from .client import code_client, repository_path
 from .errors import UsageError
@@ -169,7 +169,7 @@ def parse_selector(value: str, hosts: GitHosts) -> RepoSelector:
     if len(parts) == 3:
         # gh's HOST/OWNER/REPO: an HTTPS address without its scheme.
         for base in hosts.base_urls():
-            if parts[0].lower() == urlsplit(base).netloc.lower():
+            if parts[0].lower() == hostconfig.netloc(base):
                 return parse_url(f"{base}/{parts[1]}/{parts[2]}", hosts) or RepoSelector(
                     _repository_path("/".join(parts[1:]), source=text), "path"
                 )
@@ -289,7 +289,7 @@ def resolve_selector(
     return ResolvedRepository(
         repository=repository,
         selector=selector,
-        canonical_path=str(payload.get("canonical_path") or _full_name(repository)),
+        canonical_path=str(payload.get("canonical_path") or fields.full_name(repository)),
         redirected=bool(payload.get("redirected")),
     )
 
@@ -298,8 +298,19 @@ def repository_resolve_path() -> str:
     return code_path("repositories/resolve")
 
 
-def _full_name(repository: dict[str, Any]) -> str:
-    return f"{repository['namespace']['name']}/{repository['name']}"
+def remote_selectors(
+    remotes: list[gitlocal.Remote], hosts: GitHosts
+) -> list[tuple[gitlocal.Remote, RepoSelector]]:
+    """The remotes whose configured URL is on a Ravenstash Git host, with their selectors."""
+    found: list[tuple[gitlocal.Remote, RepoSelector]] = []
+    for remote in remotes:
+        try:
+            selector = parse_url(remote.fetch_url, hosts)
+        except UsageError:
+            continue
+        if selector is not None:
+            found.append((remote, selector))
+    return found
 
 
 def infer_selector(hosts: GitHosts, *, cwd: str | Path | None = None) -> tuple[str, RepoSelector]:
@@ -309,14 +320,7 @@ def infer_selector(hosts: GitHosts, *, cwd: str | Path | None = None) -> tuple[s
         raise UsageError(
             "Not in a Git checkout; pass -R NAMESPACE/REPO to name the Git repository."
         )
-    candidates: list[tuple[str, RepoSelector]] = []
-    for remote in found:
-        try:
-            selector = parse_url(remote.fetch_url, hosts)
-        except UsageError:
-            continue
-        if selector is not None:
-            candidates.append((remote.name, selector))
+    candidates = [(remote.name, selector) for remote, selector in remote_selectors(found, hosts)]
     if not candidates:
         raise UsageError(
             f"No remote of this checkout is on a Ravenstash Git host ({hosts.display()}).",

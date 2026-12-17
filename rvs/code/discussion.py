@@ -1,28 +1,27 @@
-"""Shared pieces of the issue, label, release, and webhook commands.
+"""Shared pieces of the pull request, issue, label, release, and webhook commands.
 
 - text input as gh takes it: ``-b``/``-F FILE`` (``-`` reads standard input);
 - people as gh names them (a handle, or ``@me``) turned into the
-  ``principal_id`` Code's assignee and filter fields take;
+  ``principal_id`` Code's assignee, reviewer, and filter fields take;
 - milestones by title;
+- comments: gh's options, your own last comment, and the people a mention did not notify;
 - issue numbers and issue web addresses (``.../issues/12``);
-- web views of a Git repository and opening them in a browser;
 - gh's relative times ("about 2 days ago").
 """
 
 import re
 import sys
-import webbrowser
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .. import config as cfg_mod
 from .. import output
-from ..api import collection_page, platform_path
-from . import errors, meta
-from .cli import interactive
+from ..api import platform_path
+from . import errors, fields, gitlocal, meta
+from .cli import confirm, interactive, only_one
 from .client import code_client
 from .errors import CodeError, UsageError
 from .paging import list_items
@@ -30,9 +29,7 @@ from .selectors import RepoContext, RepoSelector, resolve_selector, select_repos
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from ..client import ApiClient, ApiError
+    from ..client import ApiError
     from .fields import JsonSelection
 
 
@@ -116,35 +113,6 @@ def fuzzy_ago(value: object) -> str:
     return _about(days // 365, "year")
 
 
-# ── Web addresses ────────────────────────────────────────────────────────────
-
-
-def web_view(repository: dict[str, Any], *parts: str | int) -> str | None:
-    """A view of the Git repository's web address, such as ``.../issues/12``.
-
-    Code's views follow the Git repository's one address (``issues/<n>``,
-    ``issues/new``, ``labels``); ``None`` when the server gave no address.
-    """
-    base = repository.get("html_url")
-    if not isinstance(base, str) or not base:
-        return None
-    return "/".join([base.rstrip("/"), *(quote(str(part), safe="") for part in parts)])
-
-
-def _launch(url: str) -> None:
-    webbrowser.open(url)
-
-
-def open_in_browser(url: str | None, *, what: str) -> None:
-    """Print *url* and, in a terminal, open it in the browser (never without one)."""
-    if not url:
-        raise CodeError(f"Ravenstash gave no web address for {what}.", code="NoWebAddress")
-    if interactive():
-        output.note(f"Opening {url} in your browser.")
-        _launch(url)
-    output.value(url, key="url")
-
-
 # ── Issue references ─────────────────────────────────────────────────────────
 
 _THREAD_URL_RE = re.compile(
@@ -200,6 +168,7 @@ def select_thread_repository(
     repo: str | None,
     *,
     account: str | None,
+    profile: str | None = None,
     feature: str,
 ) -> RepoContext:
     """The Git repository of an issue: ``-R``, the issue URL, else the checkout's remote.
@@ -207,9 +176,9 @@ def select_thread_repository(
     An issue URL must be an address of the selected Git repository.
     """
     if ref.web_prefix is None or repo:
-        context = select_repository(repo, account=account, feature=feature)
+        context = select_repository(repo, account=account, profile=profile, feature=feature)
     else:
-        profile_name = cfg_mod.current_profile_name()
+        profile_name = profile or cfg_mod.current_profile_name()
         meta.require_feature(feature, profile_name)
         client = code_client(profile_name)
         resolved = resolve_selector(
@@ -235,13 +204,16 @@ def ensure_thread_of(ref: ThreadRef, context: RepoContext) -> None:
 # ── People ───────────────────────────────────────────────────────────────────
 
 
-@dataclass
 class People:
-    """Turns gh logins (a handle or ``@me``) into the ``principal_id`` Code takes."""
+    """gh logins (a handle, or ``@me``) as the ``principal_id`` Code takes, for one Git repository.
 
-    context: RepoContext
-    _principals: dict[str, str] = field(default_factory=dict)
-    _me: str | None = None
+    A handle is looked up among the people who can read the Git repository.
+    """
+
+    def __init__(self, context: RepoContext) -> None:
+        self.context = context
+        self._principals: dict[str, str] = {}
+        self._me: str | None = None
 
     def me(self) -> str:
         """The signed-in person's handle (``/v0/platform/me``)."""
@@ -258,17 +230,18 @@ class People:
             self._me = handle
         return self._me
 
-    def handle(self, login: str) -> str:
-        return self.me() if login == ME else login.strip().removeprefix("@")
-
     def principal(self, login: str) -> str:
-        handle = self.handle(login)
+        """The ``principal_id`` of a handle or ``@me``."""
+        text = login.strip()
+        handle = self.me() if text == ME else text.removeprefix("@")
+        if not handle:
+            raise UsageError("A person's handle cannot be empty.")
         key = handle.casefold()
         if key not in self._principals:
-            people = list_items(
+            found = list_items(
                 self.context.client, self.context.path("people"), {"q": handle}, limit=100
             )
-            for person in people:
+            for person in found:
                 if str(person.get("handle") or "").casefold() == key:
                     self._principals[key] = str(person["principal_id"])
                     break
@@ -277,11 +250,16 @@ class People:
                     f"No one with the handle {handle} can read {self.context.full_name}.",
                     code=errors.NOT_FOUND,
                     hint="Check the handle; people must be able to read the Git repository.",
+                    details={"handle": handle},
                 )
         return self._principals[key]
 
     def principals(self, logins: list[str] | None) -> list[str]:
-        return [self.principal(login) for login in split_values(logins)]
+        """The ``principal_id`` of each repeated or comma-separated login, without repeats."""
+        return list(dict.fromkeys(self.principal(login) for login in split_values(logins)))
+
+    def my_principal(self) -> str:
+        return self.principal(ME)
 
 
 def is_me(person: object, handle: str) -> bool:
@@ -291,16 +269,101 @@ def is_me(person: object, handle: str) -> bool:
 
 
 def login(person: object) -> str:
-    """gh's login of a Code person: the handle, ``app/<name>``, or the principal."""
-    if not isinstance(person, dict):
-        return "ghost"
-    handle = person.get("handle")
-    if isinstance(handle, str) and handle:
-        return handle
-    label = person.get("display_label")
-    if isinstance(label, str) and label:
-        return f"app/{label}"
-    return str(person.get("principal_id") or "ghost")
+    """gh's login of a Code person: the handle, ``app/<name>``, or the principal; else ghost."""
+    found = fields.person(person)
+    return str(found["login"]) if found is not None and found["login"] else "ghost"
+
+
+# ── Comments ─────────────────────────────────────────────────────────────────
+
+
+def check_comment_options(
+    *,
+    body: str | None,
+    body_file: str | None,
+    editor: bool,
+    web: bool,
+    edit_last: bool,
+    delete_last: bool,
+) -> None:
+    """gh's rules for ``issue comment`` and ``pr comment``, checked before any request."""
+    only_one(
+        ("--body", body is not None),
+        ("--body-file", body_file is not None),
+        ("--editor", editor),
+        ("--web", web),
+        ("--delete-last", delete_last),
+    )
+    if edit_last and (web or delete_last):
+        raise UsageError("--edit-last cannot be combined with --web or --delete-last.")
+    if body is None and body_file is None and not (web or delete_last) and not interactive():
+        raise UsageError("Without a terminal, pass --body or --body-file.")
+
+
+def write_comment(
+    context: RepoContext,
+    path: str,
+    *,
+    what: str,
+    body: str | None,
+    body_file: str | None,
+    edit_last: bool,
+    filename: str,
+) -> dict[str, Any]:
+    """Add a comment to the listing at *path*, or replace your last one (``--edit-last``).
+
+    Without ``--body`` or ``--body-file``, the text is written in the editor,
+    starting from the comment it replaces.
+    """
+    text = body_text(body, body_file)
+    existing = last_own_comment(context, path, People(context), what=what) if edit_last else None
+    if text is None:
+        initial = str(existing.get("body") or "") if existing else ""
+        text = gitlocal.edit_text(initial, filename=filename)
+    if not text.strip():
+        raise UsageError("The comment is empty; nothing was sent.")
+    if existing is not None:
+        saved = context.client.patch(
+            context.path("comments", str(existing["id"])), json={"body": text}
+        ).json()
+    else:
+        saved = context.client.post(path, json={"body": text}).json()
+    mentions_note(saved)
+    return saved
+
+
+def delete_last_comment(context: RepoContext, path: str, *, what: str, yes: bool) -> None:
+    """Delete your newest comment of the listing at *path*, after a confirmation."""
+    comment = last_own_comment(context, path, People(context), what=what)
+    confirm(f"Delete your last comment on {what}?", yes=yes, what="Deleting a comment")
+    context.client.delete(context.path("comments", str(comment["id"])))
+    output.success(f"Deleted your last comment on {what}")
+
+
+def last_own_comment(
+    context: RepoContext, path: str, people: People, *, what: str
+) -> dict[str, Any]:
+    """Your newest comment of the listing at *path*, for ``--edit-last`` and ``--delete-last``."""
+    handle = people.me()
+    own = [
+        comment
+        for comment in list_items(context.client, path, limit=None)
+        if not comment.get("deleted") and is_me(comment.get("author"), handle)
+    ]
+    if not own:
+        raise CodeError(f"You have no comment on {what}.", code=errors.NOT_FOUND)
+    return own[-1]
+
+
+def mentions_note(item: dict[str, Any]) -> None:
+    """Warn about the people a mention did not notify, as Code reports them."""
+    unnotified = [str(handle) for handle in item.get("mentions_not_notified") or []]
+    if unnotified:
+        output.warn(
+            "Not notified (they cannot read the Git repository): "
+            + ", ".join(f"@{handle}" for handle in unnotified)
+            + "."
+        )
 
 
 # ── Milestones ───────────────────────────────────────────────────────────────
@@ -328,26 +391,6 @@ def find_milestone(context: RepoContext, value: str) -> dict[str, Any]:
 
 
 # ── Listings and JSON ────────────────────────────────────────────────────────
-
-
-def iter_items(
-    client: ApiClient, path: str, params: dict[str, Any] | None = None
-) -> Iterator[dict[str, Any]]:
-    """Every item of a listing, page by page, for filters applied after reading."""
-    query = {key: value for key, value in (params or {}).items() if value is not None}
-    cursor: str | None = None
-    seen: set[str] = set()
-    while True:
-        page_query = {**query, "limit": 100}
-        if cursor is not None:
-            page_query["cursor"] = cursor
-        items, cursor = collection_page(client.get(path, params=page_query).json())
-        yield from items
-        if cursor is None:
-            return
-        if cursor in seen:
-            raise ValueError("Ravenstash API collection repeated a cursor")
-        seen.add(cursor)
 
 
 def needed_fields(selection: JsonSelection) -> set[str]:

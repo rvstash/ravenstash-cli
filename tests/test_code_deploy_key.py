@@ -1,5 +1,6 @@
 """`rvs code repo deploy-key`: list, add, and delete, as `gh repo deploy-key`."""
 
+import codecs
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -120,6 +121,22 @@ def test_add_from_stdin_with_write_access_and_a_title(code_env: CodeEnv) -> None
     assert validate_output(result.stdout, "deploy-key")["readOnly"] is False
 
 
+def test_add_reads_a_utf16_key_file(code_env: CodeEnv) -> None:
+    key_file = code_env.work / "deploy.pub"
+    key_file.write_bytes(codecs.BOM_UTF16_LE + (PUBLIC_KEY + "\r\n").encode("utf-16-le"))
+    code_env.resolve("acme/widget")
+    code_env.add(
+        "POST",
+        KEYS,
+        match_json={"public_key": PUBLIC_KEY, "title": "ci@build-host", "read_only": True},
+        json=_key(),
+    )
+
+    result = code_env.invoke("repo", "deploy-key", "add", str(key_file), "-R", "acme/widget")
+
+    assert result.exit_code == 0, result.output
+
+
 def test_add_without_a_comment_uses_the_file_name(code_env: CodeEnv) -> None:
     key_file = code_env.work / "release.pub"
     key_file.write_text("ssh-ed25519 AAAA\n", encoding="utf-8")
@@ -135,10 +152,11 @@ def test_add_without_a_comment_uses_the_file_name(code_env: CodeEnv) -> None:
 @pytest.mark.parametrize(
     ("content", "message"),
     [
-        (PRIVATE_KEY_HEADER + "\nabc\n", "holds a private key"),
-        ("\n", "is empty"),
-        (None, "Cannot read"),
-        (b"\xff\xfe", "is not a text public key"),
+        (PRIVATE_KEY_HEADER + "\nabc\n", "This is a private key; it was not sent."),
+        ("\n", "is not an OpenSSH public key"),
+        (None, "Could not read"),
+        (b"\xff\xfe\x00\xd8", "is not an OpenSSH public key"),
+        ("ssh-ed25519 AAAA a\nssh-ed25519 AAAA b\n", "more than one line"),
     ],
 )
 def test_add_refusals_exit_2(code_env: CodeEnv, content: str | bytes | None, message: str) -> None:

@@ -6,11 +6,12 @@ optional hint on stderr, or with root ``--json`` one envelope::
     {"level": "error", "message": ..., "code": ..., "hint": ...,
      "http_status": ..., "details": ...}
 
-``http_status`` and ``details`` are present only for answers from the server.
-Exit statuses: 0 success, 1 failure, 2 local usage error (also an ambiguous
-local checkout), 69 credential-store state (raised elsewhere), and git's own
-status for commands that run git. Codes are an open set: a server code that rvs
-does not know passes through unchanged.
+``hint`` is present only when there is one, and ``http_status`` and ``details``
+only for answers from the server. Exit statuses: 0 success, 1 failure, 2 local
+usage error (code ``UsageInvalid``, unless a more precise one such as
+``AmbiguousRepository`` applies), 69 credential-store state (raised elsewhere),
+and git's own status for commands that run git. Codes are an open set: a server
+code that rvs does not know passes through unchanged.
 """
 
 import functools
@@ -20,6 +21,13 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from .. import output
 from ..client import ApiError, ApiRouteRetiredError
 from ..config import ConfigError
+from ..groups import EXIT_USAGE, USAGE_INVALID
+from .error_details import (
+    CODE_BETA_ACCESS_REQUIRED,
+    REPOSITORY_TARGET_AMBIGUOUS,
+    access_link,
+    ambiguous_match_urls,
+)
 
 
 if TYPE_CHECKING:
@@ -27,24 +35,18 @@ if TYPE_CHECKING:
 
 
 EXIT_FAILURE = 1
-EXIT_USAGE = 2
 
 NOT_SIGNED_IN = "NotSignedIn"
-CODE_BETA_ACCESS_REQUIRED = "CodeBetaAccessRequired"
 NOT_FOUND = "NotFound"
 PERMISSION_DENIED = "PermissionDenied"
 VALIDATION_FAILED = "ValidationFailed"
 AMBIGUOUS_REPOSITORY = "AmbiguousRepository"
-REPOSITORY_TARGET_AMBIGUOUS = "RepositoryTargetAmbiguous"
 FEATURE_NOT_ENABLED = "FeatureNotEnabled"
 RATE_LIMITED = "RateLimited"
 CONNECTION_FAILED = "ConnectionFailed"
 INVALID_RESPONSE = "InvalidResponse"
 GIT_NOT_FOUND = "GitNotFound"
 GIT_FAILED = "GitFailed"
-
-# Keys of ``details`` that may carry where to request Code access.
-_ACCESS_LINK_KEYS = ("request_access_url", "access_url", "url")
 
 
 class CodeError(Exception):
@@ -72,12 +74,9 @@ class CodeError(Exception):
         self.lines = [output.plain(line) for line in lines or []]
 
     def envelope(self) -> dict[str, Any]:
-        fields: dict[str, Any] = {
-            "level": "error",
-            "message": self.message,
-            "code": self.code,
-            "hint": self.hint,
-        }
+        fields: dict[str, Any] = {"level": "error", "message": self.message, "code": self.code}
+        if self.hint:
+            fields["hint"] = self.hint
         if self.http_status is not None:
             fields["http_status"] = self.http_status
         if self.details:
@@ -93,7 +92,7 @@ class UsageError(CodeError):
         message: str,
         *,
         hint: str | None = None,
-        code: str = VALIDATION_FAILED,
+        code: str = USAGE_INVALID,
         details: dict[str, Any] | None = None,
         lines: list[str] | None = None,
     ) -> None:
@@ -127,26 +126,6 @@ def _server_text(exc: ApiError) -> str:
         if problems:
             message = f"{message} ({'; '.join(problems)})"
     return message
-
-
-def access_link(details: dict[str, Any] | None) -> str | None:
-    """Return a link to request Code access from an error's details, when it has one."""
-    for key in _ACCESS_LINK_KEYS:
-        value = (details or {}).get(key)
-        if isinstance(value, str) and value.startswith("https://"):
-            return value
-    return None
-
-
-def ambiguous_match_urls(details: dict[str, Any] | None) -> list[str]:
-    matches = (details or {}).get("matches")
-    if not isinstance(matches, list):
-        return []
-    return [
-        str(item["git_url"])
-        for item in matches
-        if isinstance(item, dict) and isinstance(item.get("git_url"), str)
-    ]
 
 
 def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeError:

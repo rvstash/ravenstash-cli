@@ -73,10 +73,10 @@ def _clone(code_env: CodeEnv, bare: Path, name: str = "checkout") -> Path:
 def test_checkout_creates_a_tracking_branch(code_env: CodeEnv) -> None:
     bare, head = _served(code_env)
     _clone(code_env, bare)
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head)
 
-    result = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget")
+    result = code_env.invoke("pr", "checkout", "7")
 
     assert result.exit_code == 0, result.output
     assert _git(code_env, "branch", "--show-current") == "feature"
@@ -89,10 +89,10 @@ def test_checkout_fast_forwards_an_existing_branch(code_env: CodeEnv) -> None:
     bare, head = _served(code_env)
     _clone(code_env, bare)
     _git(code_env, "branch", "feature", "main")
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head)
 
-    result = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget")
+    result = code_env.invoke("pr", "checkout", "7")
 
     assert result.exit_code == 0, result.output
     assert _git(code_env, "rev-parse", "feature") == head
@@ -106,9 +106,9 @@ def test_checkout_force_resets_a_diverged_branch(code_env: CodeEnv) -> None:
     _git(code_env, "add", "mine.txt")
     _git(code_env, "commit", "-q", "-m", "Mine")
     for args in ((), ("--force",)):
-        code_env.resolve("acme/widget")
+        code_env.resolve("acme/widget", params={"realm": "internal"})
         add_pull(code_env, head_oid=head)
-        result = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget", *args)
+        result = code_env.invoke("pr", "checkout", "7", *args)
         if not args:
             assert result.exit_code == 128, result.output
     assert result.exit_code == 0, result.output
@@ -118,17 +118,15 @@ def test_checkout_force_resets_a_diverged_branch(code_env: CodeEnv) -> None:
 def test_checkout_detached_or_with_another_name(code_env: CodeEnv) -> None:
     bare, head = _served(code_env)
     _clone(code_env, bare)
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head)
-    detached = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget", "--detach")
+    detached = code_env.invoke("pr", "checkout", "7", "--detach")
     assert detached.exit_code == 0, detached.output
     assert _git(code_env, "branch", "--show-current") == ""
 
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head)
-    named = code_env.invoke(
-        "pr", "checkout", "7", "-R", "acme/widget", "-b", "review/7", "--recurse-submodules"
-    )
+    named = code_env.invoke("pr", "checkout", "7", "-b", "review/7", "--recurse-submodules")
     assert named.exit_code == 0, named.output
     assert _git(code_env, "branch", "--show-current") == "review/7"
 
@@ -136,23 +134,23 @@ def test_checkout_detached_or_with_another_name(code_env: CodeEnv) -> None:
 def test_checkout_of_a_deleted_head_uses_the_pull_ref(code_env: CodeEnv) -> None:
     bare, head = _served(code_env)
     _clone(code_env, bare)
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head, head_ref_exists=False)
 
-    result = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget")
+    result = code_env.invoke("pr", "checkout", "7")
 
     assert result.exit_code == 0, result.output
     assert _git(code_env, "rev-parse", "HEAD") == head
     assert _git(code_env, "config", "branch.feature.merge") == "refs/pull/7/head"
 
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head, head_ref_exists=False)
-    again = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget")
+    again = code_env.invoke("pr", "checkout", "7")
     assert again.exit_code == 0, again.output
 
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head, head_ref_exists=False)
-    detached = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget", "--detach")
+    detached = code_env.invoke("pr", "checkout", "7", "--detach")
     assert detached.exit_code == 0, detached.output
 
 
@@ -175,10 +173,10 @@ def test_checkout_of_a_fork_uses_its_remote(code_env: CodeEnv) -> None:
     bare, head = _served(code_env, ORIGIN, FORK_URL)
     _clone(code_env, bare)
     _git(code_env, "remote", "add", "lunar", FORK_URL)
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head, head_repository_ref=FORK_REF, head_repository=fork_head())
 
-    result = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget")
+    result = code_env.invoke("pr", "checkout", "7")
 
     assert result.exit_code == 0, result.output
     assert _git(code_env, "config", "branch.feature.remote") == "lunar"
@@ -187,7 +185,7 @@ def test_checkout_of_a_fork_uses_its_remote(code_env: CodeEnv) -> None:
 def test_checkout_of_a_readable_fork_fetches_its_clone_address(code_env: CodeEnv) -> None:
     bare, head = _served(code_env, ORIGIN, FORK_URL)
     _clone(code_env, bare)
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(
         code_env,
         head_oid=head,
@@ -201,7 +199,7 @@ def test_checkout_of_a_readable_fork_fetches_its_clone_address(code_env: CodeEnv
         json=git_repository(namespace="lunar", ref=FORK_REF),
     )
 
-    result = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget")
+    result = code_env.invoke("pr", "checkout", "7")
 
     assert result.exit_code == 0, result.output
     assert _git(code_env, "branch", "--show-current") == "lunar/main"
@@ -214,10 +212,10 @@ def test_checkout_of_an_unreachable_fork_uses_the_pull_ref(
 ) -> None:
     bare, head = _served(code_env)
     _clone(code_env, bare)
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head, head_repository_ref=FORK_REF, head_repository=fork)
 
-    result = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget")
+    result = code_env.invoke("pr", "checkout", "7")
 
     assert result.exit_code == 0, result.output
     assert _git(code_env, "config", "branch.feature.merge") == "refs/pull/7/head"
@@ -226,13 +224,13 @@ def test_checkout_of_an_unreachable_fork_uses_the_pull_ref(
 def test_checkout_when_the_fork_cannot_be_read(code_env: CodeEnv) -> None:
     bare, head = _served(code_env)
     _clone(code_env, bare)
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head, head_repository_ref=FORK_REF, head_repository=fork_head())
     code_env.add(
         "GET", f"/v0/code/repositories/{FORK_REF}", status=404, json=error("NotFound", "Gone.")
     )
 
-    result = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget")
+    result = code_env.invoke("pr", "checkout", "7")
 
     assert result.exit_code == 0, result.output
     assert _git(code_env, "config", "branch.feature.merge") == "refs/pull/7/head"
@@ -241,10 +239,10 @@ def test_checkout_when_the_fork_cannot_be_read(code_env: CodeEnv) -> None:
 def test_checkout_exits_with_gits_status(code_env: CodeEnv) -> None:
     bare, _head = _served(code_env)
     _clone(code_env, bare)
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_ref="gone")
 
-    result = code_env.invoke("pr", "checkout", "7", "-R", "acme/widget")
+    result = code_env.invoke("pr", "checkout", "7")
 
     assert result.exit_code == 128
 
@@ -351,8 +349,11 @@ def test_diff_json_lists_files(code_env: CodeEnv) -> None:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["--color", "sometimes"], "valid values are {always|never|auto}"),
-        (["--name-only", "--patch"], "Specify only one of --name-only or --patch"),
+        (
+            ["--color", "sometimes"],
+            'Invalid value "sometimes" for --color: use always, never, or auto.',
+        ),
+        (["--name-only", "--patch"], "Pass either --name-only or --patch, not both."),
     ],
 )
 def test_diff_usage_errors(code_env: CodeEnv, args: list[str], message: str) -> None:
@@ -372,9 +373,9 @@ def test_diff_uses_local_commits(code_env: CodeEnv) -> None:
         (("--name-only",), "widget.py"),
         (("--patch",), "Subject: [PATCH] Add widget"),
     ):
-        code_env.resolve("acme/widget")
+        code_env.resolve("acme/widget", params={"realm": "internal"})
         add_pull(code_env, head_oid=head, merge_base_oid=base)
-        result = code_env.invoke("pr", "diff", "7", "-R", "acme/widget", *args)
+        result = code_env.invoke("pr", "diff", "7", *args)
         assert result.exit_code == 0, result.output
         assert expected in result.stdout
 
@@ -445,10 +446,10 @@ def test_review_json_follows_gh_fields(code_env: CodeEnv) -> None:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["-a", "-c"], "need exactly one of"),
-        ([], "required when not running interactively"),
-        (["-c"], "body cannot be blank for comment review"),
-        (["-r", "-b", " "], "body cannot be blank for request-changes review"),
+        (["-a", "-c"], "Pass either --approve or --comment, not both."),
+        ([], "Without a terminal, pass --approve, --request-changes, or --comment."),
+        (["-c"], "--comment needs a body: pass --body or --body-file."),
+        (["-r", "-b", " "], "--request-changes needs a body"),
     ],
 )
 def test_review_usage_errors(code_env: CodeEnv, args: list[str], message: str) -> None:
@@ -489,6 +490,7 @@ def test_review_editor_left_blank_is_refused(code_env: CodeEnv, monkeypatch) -> 
     result = code_env.invoke("pr", "review", "7", "-R", "acme/widget", "--request-changes")
 
     assert result.exit_code == 2
+    assert "The review is empty; nothing was sent." in result.stderr
     assert not code_env.requests("POST")
 
 
@@ -512,14 +514,14 @@ def _merged(method: str = "merge", **overrides: Any) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["--merge", "--squash"], "only one of --merge, --rebase, or --squash"),
-        (["--auto", "--disable-auto"], "specify only one of `--auto`"),
+        (["--merge", "--squash"], "Pass either --merge or --squash, not both."),
+        (["--auto", "--disable-auto"], "Pass either --auto or --disable-auto, not both."),
         (["--merge", "--reason", "x" * 20], "--reason is used with --admin only"),
         (["--merge", "--admin", "--reason", "short"], "10 to 500 characters"),
         (["--merge", "--admin"], "10 to 500 characters"),
-        (["--merge", "--auto", "-d"], "--delete-branch cannot be used with --auto"),
+        (["--merge", "--auto", "-d"], "--delete-branch cannot be combined with --auto"),
         (["--disable-auto", "--squash"], "--disable-auto takes no merge options"),
-        ([], "--merge, --rebase, or --squash required when not running interactively"),
+        ([], "Without a terminal, pass --merge, --squash, or --rebase."),
     ],
 )
 def test_merge_usage_errors(code_env: CodeEnv, args: list[str], message: str) -> None:
@@ -626,7 +628,7 @@ def test_merge_head_commit_expands_from_the_checkout(code_env: CodeEnv) -> None:
     bare, head = _served(code_env)
     _clone(code_env, bare)
     _git(code_env, "fetch", "-q", "origin", "feature")
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head)
     code_env.add(
         "POST",
@@ -635,9 +637,7 @@ def test_merge_head_commit_expands_from_the_checkout(code_env: CodeEnv) -> None:
         json=_merged(),
     )
 
-    result = code_env.invoke(
-        "pr", "merge", "7", "-R", "acme/widget", "-m", "--match-head-commit", head[:9]
-    )
+    result = code_env.invoke("pr", "merge", "7", "-m", "--match-head-commit", head[:9])
 
     assert result.exit_code == 0, result.output
 
@@ -786,11 +786,11 @@ def test_merge_deletes_the_local_branch_and_switches_to_the_base(code_env: CodeE
     bare, head = _served(code_env)
     _clone(code_env, bare)
     _git(code_env, "checkout", "-q", "-b", "feature", "origin/feature")
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head)
     code_env.add("POST", f"{PULLS}/7/merge", json=_merged(head_branch_deleted=True))
 
-    result = code_env.invoke("pr", "merge", "7", "-R", "acme/widget", "-m", "-d")
+    result = code_env.invoke("pr", "merge", "7", "-m", "-d")
 
     assert result.exit_code == 0, result.output
     assert "Deleted local branch feature and switched to branch main" in result.stdout
@@ -802,11 +802,11 @@ def test_merge_switches_to_a_new_tracking_base(code_env: CodeEnv) -> None:
     _clone(code_env, bare)
     _git(code_env, "checkout", "-q", "-b", "feature", "origin/feature")
     _git(code_env, "branch", "-D", "main")
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head)
     code_env.add("POST", f"{PULLS}/7/merge", json=_merged())
 
-    result = code_env.invoke("pr", "merge", "7", "-R", "acme/widget", "-m", "-d")
+    result = code_env.invoke("pr", "merge", "7", "-m", "-d")
 
     assert result.exit_code == 0, result.output
     assert _git(code_env, "branch", "--show-current") == "main"
@@ -820,18 +820,18 @@ def test_merge_keeps_a_local_branch_it_cannot_leave_or_that_has_more_commits(
     path = _clone(code_env, bare)
     _git(code_env, "checkout", "-q", "-b", "feature", "origin/feature")
     _git(code_env, "branch", "-D", "main")
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head, base_ref="release")
     code_env.add("POST", f"{PULLS}/7/merge", json=_merged())
-    stuck = code_env.invoke("pr", "merge", "7", "-R", "acme/widget", "-m", "-d")
+    stuck = code_env.invoke("pr", "merge", "7", "-m", "-d")
 
     (path / "more.txt").write_text("more\n", encoding="utf-8")
     _git(code_env, "add", "more.txt")
     _git(code_env, "commit", "-q", "-m", "More")
-    code_env.resolve("acme/widget")
+    code_env.resolve("acme/widget", params={"realm": "internal"})
     add_pull(code_env, head_oid=head)
     code_env.add("POST", f"{PULLS}/7/merge", json=_merged())
-    ahead = code_env.invoke("pr", "merge", "7", "-R", "acme/widget", "-m", "-d")
+    ahead = code_env.invoke("pr", "merge", "7", "-m", "-d")
 
     assert "Kept local branch feature: there is no local release" in stuck.stderr
     assert "Kept local branch feature: it has commits the pull request lacks" in ahead.stderr
@@ -985,7 +985,7 @@ def test_comment_json(code_env: CodeEnv) -> None:
 
     result = code_env.invoke("pr", "comment", "7", "-R", "acme/widget", "-b", "Hi", root_json=True)
 
-    data = validate_output(result.stdout, "pull-request-comment")
+    data = validate_output(result.stdout, "comment")
     assert data["author"]["login"] == "alice"
 
 
@@ -993,7 +993,6 @@ def test_comment_edit_last(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
     add_pull(code_env)
     add_me(code_env)
-    add_person(code_env, "alice")
     code_env.add(
         "GET",
         f"{PULLS}/7/comments",
@@ -1021,13 +1020,12 @@ def test_comment_edit_last_without_comments(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
     add_pull(code_env)
     add_me(code_env)
-    add_person(code_env, "alice")
     code_env.add("GET", f"{PULLS}/7/comments", params={"limit": 100}, json=page([]))
 
     result = code_env.invoke("pr", "comment", "7", "-R", "acme/widget", "--edit-last", "-b", "x")
 
     assert result.exit_code == 1
-    assert "No comments of yours on pull request acme/widget#7" in result.stderr
+    assert "You have no comment on pull request acme/widget#7." in result.stderr
 
 
 def test_comment_without_a_handle_cannot_edit_last(code_env: CodeEnv) -> None:
@@ -1047,8 +1045,13 @@ def test_comment_without_a_handle_cannot_edit_last(code_env: CodeEnv) -> None:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["--web", "-b", "x"], "--web cannot be combined"),
-        ([], "--body or --body-file required when not running interactively"),
+        (["--web", "-b", "x"], "Pass either --body or --web, not both."),
+        (["-b", "x", "-e"], "Pass either --body or --editor, not both."),
+        (
+            ["--edit-last", "--delete-last"],
+            "--edit-last cannot be combined with --web or --delete-last.",
+        ),
+        ([], "Without a terminal, pass --body or --body-file."),
     ],
 )
 def test_comment_usage_errors(code_env: CodeEnv, args: list[str], message: str) -> None:
@@ -1056,6 +1059,25 @@ def test_comment_usage_errors(code_env: CodeEnv, args: list[str], message: str) 
 
     assert result.exit_code == 2
     assert message in result.stderr
+    assert not code_env.requests()
+
+
+def test_comment_delete_last(code_env: CodeEnv) -> None:
+    code_env.resolve("acme/widget")
+    add_pull(code_env)
+    add_me(code_env)
+    code_env.add(
+        "GET",
+        f"{PULLS}/7/comments",
+        params={"limit": 100},
+        json=page([_comment("c1"), _comment("c2"), _comment("c3", author=code_person("bob"))]),
+    )
+    code_env.add("DELETE", f"{REPO_PATH}/comments/c2", status=204)
+
+    result = code_env.invoke("pr", "comment", "7", "-R", "acme/widget", "--delete-last", "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert "Deleted your last comment on pull request acme/widget#7" in result.stdout
 
 
 def test_comment_web_and_editor(code_env: CodeEnv, monkeypatch) -> None:
@@ -1063,19 +1085,19 @@ def test_comment_web_and_editor(code_env: CodeEnv, monkeypatch) -> None:
     add_pull(code_env)
     web = code_env.invoke("pr", "comment", "7", "-R", "acme/widget", "--web")
 
-    monkeypatch.setattr(gitlocal, "edit_text", lambda initial, *, filename: initial + " edited")
+    code_env.interactive()
+    monkeypatch.setattr(gitlocal, "edit_text", lambda initial, *, filename: initial + "Written")
     code_env.resolve("acme/widget")
     add_pull(code_env, html_url=None)
     code_env.add(
         "POST",
         f"{PULLS}/7/comments",
         status=201,
-        match_json={"body": "Draft edited"},
+        match_json={"body": "Written"},
         json=_comment(),
     )
-    edited = code_env.invoke("pr", "comment", "7", "-R", "acme/widget", "-b", "Draft", "-e")
+    edited = code_env.invoke("pr", "comment", "7", "-R", "acme/widget", "-e")
 
-    code_env.interactive()
     monkeypatch.setattr(gitlocal, "edit_text", lambda initial, *, filename: "")
     code_env.resolve("acme/widget")
     add_pull(code_env)
@@ -1084,7 +1106,7 @@ def test_comment_web_and_editor(code_env: CodeEnv, monkeypatch) -> None:
     assert web.stdout.strip().endswith("/pull/7")
     assert edited.exit_code == 0, edited.output
     assert edited.stdout == ""
-    assert blank.exit_code == 2 and "cannot be blank" in blank.stderr
+    assert blank.exit_code == 2 and "The comment is empty; nothing was sent." in blank.stderr
 
 
 # ── edit ─────────────────────────────────────────────────────────────────────
@@ -1200,7 +1222,7 @@ def test_edit_removes_the_milestone_and_prints_json(code_env: CodeEnv) -> None:
     ("args", "message"),
     [
         ([], "Specify at least one change"),
-        (["-m", "v1", "--remove-milestone"], "Specify only one of --milestone"),
+        (["-m", "v1", "--remove-milestone"], "Pass either --milestone or --remove-milestone"),
         (["-t", "  "], "The title cannot be blank"),
     ],
 )
@@ -1334,7 +1356,7 @@ def test_checks_watch_options_need_watch(code_env: CodeEnv, args: list[str]) -> 
     result = code_env.invoke("pr", "checks", "7", *args)
 
     assert result.exit_code == 2
-    assert "without `--watch` flag" in result.stderr
+    assert "works only with --watch." in result.stderr
 
 
 # ── update-branch, revert, lock, unlock ──────────────────────────────────────
@@ -1431,7 +1453,10 @@ def test_lock_refuses_unknown_reasons(code_env: CodeEnv) -> None:
     result = code_env.invoke("pr", "lock", "7", "-r", "boring")
 
     assert result.exit_code == 2
-    assert "{off_topic|resolved|spam|too_heated}" in result.stderr
+    assert (
+        'Invalid value "boring" for --reason: use off_topic, resolved, spam, or too_heated.'
+        in result.stderr
+    )
 
 
 # ── status ───────────────────────────────────────────────────────────────────

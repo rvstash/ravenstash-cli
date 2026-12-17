@@ -126,7 +126,7 @@ def gpg_key_list(json_fields: str | None = fields.json_option()) -> None:
         output.note("No GPG keys in your account. Add one with `rvs gpg-key add`.")
         return
     output.table(
-        ["Key ID", "ID", "Emails", "Algorithm", "Added", "Expires"],
+        ["KEY ID", "ID", "EMAILS", "ALGORITHM", "ADDED", "EXPIRES"],
         [
             [
                 str(key.get("key_id") or ""),

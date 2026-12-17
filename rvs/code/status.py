@@ -6,13 +6,17 @@ context on a branch, tag, or commit, with the combined state. The JSON fields
 follow gh's names for a status context.
 """
 
-import re
-
 import typer
 
 from .. import output
 from . import fields, gitlocal
-from .cli import CodeTyper, account_option, profile_option, repo_option
+from .cli import (
+    CodeTyper,
+    account_option,
+    choice,
+    profile_option,
+    repo_option,
+)
 from .errors import UsageError, code_command
 from .fields import key, person, upper
 from .meta import FEATURE_STATUSES
@@ -25,8 +29,6 @@ app = CodeTyper(
 )
 
 STATES = ("pending", "success", "failure", "error")
-_FULL_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
-_ABBREVIATED_RE = re.compile(r"^[0-9a-fA-F]{4,63}$")
 
 COMMIT_STATUS_FIELDS = fields.field_set(
     "commit-status",
@@ -45,12 +47,9 @@ COMMIT_STATUS_FIELDS = fields.field_set(
 def _full_sha(value: str) -> str:
     """A full commit ID: given as one, or resolved by git in the current checkout."""
     candidate = value.strip()
-    if _FULL_SHA_RE.match(candidate):
-        return candidate.lower()
-    if not candidate.startswith("-") and gitlocal.checkout_root() is not None:
-        full = gitlocal.resolve_commit(candidate)
-        if full:
-            return full
+    full = gitlocal.full_commit(candidate)
+    if full:
+        return full
     raise UsageError(
         f"{candidate} is not a full commit ID, and git cannot find it here.",
         hint="Pass the commit's full ID (40 or 64 hexadecimal digits).",
@@ -62,7 +61,7 @@ def _ref(value: str) -> str:
     candidate = value.strip()
     if not candidate:
         raise UsageError("REF cannot be empty.")
-    if (candidate == "HEAD" or _ABBREVIATED_RE.match(candidate)) and (
+    if (candidate == "HEAD" or gitlocal.is_hex_prefix(candidate)) and (
         gitlocal.checkout_root() is not None
     ):
         full = gitlocal.resolve_commit(candidate)
@@ -94,11 +93,7 @@ def set_status(
     profile: str | None = profile_option(),
 ) -> None:
     """Set the status of one context on a commit."""
-    if state not in STATES:
-        raise UsageError(
-            f'invalid argument "{state}" for "-s, --state" flag: valid values are '
-            "{pending|success|failure|error}"
-        )
+    choice(state, "--state", STATES)
     if not context.strip():
         raise UsageError("--context cannot be empty.")
     full = _full_sha(sha)

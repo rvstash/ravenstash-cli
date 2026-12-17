@@ -8,7 +8,10 @@ import typer
 
 from .. import config as cfg_mod
 from .. import output
-from .cli import CodeTyper
+from .cli import (
+    CodeTyper,
+    choice,
+)
 from .errors import UsageError, code_command
 
 
@@ -46,13 +49,7 @@ def config_set(
 ) -> None:
     """Update a configuration key: `rvs code config set git_protocol ssh`."""
     _check_key(key)
-    if value not in cfg_mod.GIT_PROTOCOLS:
-        raise UsageError(
-            f'Failed to set "{key}" to "{value}": valid values are '
-            + ", ".join(f"'{item}'" for item in cfg_mod.GIT_PROTOCOLS)
-            + ".",
-            details={"values": list(cfg_mod.GIT_PROTOCOLS)},
-        )
+    choice(value, key, cfg_mod.GIT_PROTOCOLS)
     cfg_mod.set_git_protocol(value)
     if output.is_json():
         output.value(value, key=key)

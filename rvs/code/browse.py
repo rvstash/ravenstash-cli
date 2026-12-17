@@ -17,12 +17,10 @@ from .. import output
 from ..client import ApiError
 from . import cli, gitlocal
 from .cli import account_option, implicit_value, profile_option, repo_option
-from .errors import CodeError, UsageError, code_command
+from .errors import INVALID_RESPONSE, NOT_FOUND, CodeError, UsageError, code_command
 from .selectors import RepoContext, select_repository
 
 
-_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
-_SHORT_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
 _LINE_RE = re.compile(r"^(?P<path>.*):(?P<line>[1-9][0-9]*)$")
 # ``--commit`` alone means the last commit of the checkout, as gh's does.
 LAST_COMMIT = "last"
@@ -32,19 +30,29 @@ def _open_url(url: str) -> bool:
     return webbrowser.open(url)
 
 
-def web_address(repository: dict[str, Any]) -> str:
-    url = repository.get("html_url")
+def web_address(item: dict[str, Any], *views: str | int, what: str = "this Git repository") -> str:
+    """The server's ``html_url`` of *item*, with *views* appended as path segments.
+
+    *item* is a Git repository, pull request, issue, or release object; *views*
+    name a page of a Git repository, such as ``issues``, ``new``. rvs never builds
+    the address itself: one the server did not send is an unexpected answer.
+    """
+    url = item.get("html_url")
     if not isinstance(url, str) or not url.startswith(("https://", "http://")):
         raise CodeError(
-            "The server did not send this Git repository's web address.",
-            code="InvalidResponse",
+            f"The server did not send the web address of {what}.",
+            code=INVALID_RESPONSE,
             hint="Run `rvs update`, or open it from the web app.",
         )
-    return url.rstrip("/")
+    return "/".join([url.rstrip("/"), *(quote(str(view), safe="") for view in views)])
 
 
 def show_web(url: str, *, no_browser: bool = False) -> None:
-    """Print *url*; open it in the browser when stdin is a terminal and not *no_browser*."""
+    """Print *url*; open it in the browser when stdin is a terminal and not *no_browser*.
+
+    Every ``--web`` option and `rvs code browse` end here, so the address is
+    always on stdout for scripts, and a browser never starts without a terminal.
+    """
     output.value(url, key="url")
     if no_browser or output.is_json() or not cli.stdin_is_terminal():
         return
@@ -87,7 +95,7 @@ def _path_kind(ctx: RepoContext, path: str, revision: str) -> str:
         if exc.status_code == 404:
             raise CodeError(
                 f"No file or folder {path} at {revision} in {ctx.full_name}.",
-                code="NotFound",
+                code=NOT_FOUND,
             ) from exc
         raise
     return "tree" if contents.get("type") == "dir" else "blob"
@@ -99,10 +107,10 @@ def _commit(value: str) -> str:
         if head is None:
             raise UsageError("--commit without a SHA needs a checkout with at least one commit.")
         return head
-    resolved = gitlocal.resolve_commit(value) if gitlocal.checkout_root() else None
+    resolved = gitlocal.full_commit(value)
     if resolved:
         return resolved
-    if _SHORT_COMMIT_RE.match(value):
+    if gitlocal.is_hex_prefix(value):
         return value.lower()
     raise UsageError(f'"{value}" is not a commit.')
 
@@ -112,7 +120,7 @@ def browse_url(
 ) -> str:
     """The web address of *target* (a path, ``path:line``, or full commit SHA)."""
     base = web_address(ctx.repository)
-    if target is not None and _COMMIT_RE.match(target) and commit is None and branch is None:
+    if target is not None and gitlocal.is_object_id(target) and commit is None and branch is None:
         return f"{base}/commit/{target.lower()}"
     revision = _commit(commit) if commit is not None else None
     if target is None:
@@ -149,9 +157,7 @@ def browse(
     branch: str | None = typer.Option(None, "--branch", "-b", help="Show the path on this branch."),
     commit: str | None = typer.Option(
         None,
-        implicit_value(
-            "--commit", LAST_COMMIT, takes_next=lambda word: bool(_SHORT_COMMIT_RE.match(word))
-        ),
+        implicit_value("--commit", LAST_COMMIT, takes_next=gitlocal.is_hex_prefix),
         "-c",
         metavar="[SHA]",
         help="Show this commit (default: the checkout's last commit).",

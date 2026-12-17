@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "rvs code issue comment --json fields",
+  "title": "rvs code issue comment and pr comment --json fields",
   "type": "object",
   "properties": {
     "author": {

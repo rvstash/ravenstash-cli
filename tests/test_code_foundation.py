@@ -248,7 +248,7 @@ def test_bare_json_lists_the_fields_and_exits_2() -> None:
     as_json = _run("show", "--json", root_json=True)
     envelope = json.loads(as_json.stderr)
     assert as_json.exit_code == 2
-    assert envelope["code"] == "ValidationFailed"
+    assert envelope["code"] == "UsageInvalid"
     assert "nameWithOwner" in envelope["details"]["fields"]
 
 
@@ -297,14 +297,14 @@ def test_errors_use_the_envelope_with_code_and_hint() -> None:
     assert json.loads(usage.stderr) == {
         "level": "error",
         "message": "bad usage",
-        "code": "ValidationFailed",
+        "code": "UsageInvalid",
         "hint": "try again",
     }
     assert not_found.exit_code == 1
     envelope = json.loads(not_found.stderr)
     assert envelope["code"] == "NotFound"
     assert envelope["http_status"] == 404
-    assert envelope["hint"] is None
+    assert "hint" not in envelope
     assert beta.exit_code == 1
     assert "Error: Code is in private beta." in beta.stderr
     assert "Request access: https://ravenstash.com/code/" in beta.stderr
@@ -324,11 +324,17 @@ def test_click_usage_errors_use_the_envelope_under_root_json() -> None:
     assert plain.exit_code == 2
     assert "No such option" in plain.stderr
     assert as_json.exit_code == 2
-    envelope = json.loads(as_json.stderr)
-    assert envelope["code"] == "ValidationFailed"
-    assert "--help" in envelope["hint"]
+    assert json.loads(as_json.stderr) == {
+        "level": "error",
+        "message": "No such option: --nope. Run `root demo show --help` for usage.",
+        "code": "UsageInvalid",
+    }
     assert unknown_command.exit_code == 2
-    assert json.loads(unknown_command.stderr)["code"] == "ValidationFailed"
+    assert json.loads(unknown_command.stderr) == {
+        "level": "error",
+        "message": "No such command 'nope'. Run `root demo --help` for usage.",
+        "code": "UsageInvalid",
+    }
 
 
 def test_passthrough_takes_everything_after_the_double_dash() -> None:
@@ -344,10 +350,34 @@ def test_passthrough_takes_everything_after_the_double_dash() -> None:
 def test_confirmation_needs_yes_without_a_terminal(code_env: CodeEnv) -> None:
     confirm("Delete?", yes=True)
     confirm_typed_name("acme/widget", action="delete", yes=True)
-    with pytest.raises(UsageError, match="--yes"):
-        confirm("Delete?", yes=False)
-    with pytest.raises(UsageError, match="pass --yes"):
+    with pytest.raises(CodeError) as plain:
+        confirm("Delete?", yes=False, what="Deleting a label")
+    with pytest.raises(CodeError) as typed:
         confirm_typed_name("acme/widget", action="delete", yes=False)
+
+    # Exit status 1, as gh does: the command line is valid, the confirmation is missing.
+    for raised in (plain.value, typed.value):
+        assert not isinstance(raised, UsageError)
+        assert (raised.code, raised.exit_code) == ("ConfirmationRequired", 1)
+    assert plain.value.message == (
+        "Deleting a label needs confirmation; pass --yes to confirm without a terminal."
+    )
+    assert typed.value.message == "To delete acme/widget without a terminal, pass --yes."
+
+
+def test_a_missing_confirmation_under_root_json(code_env: CodeEnv) -> None:
+    code_env.interactive()
+    code_env.resolve("acme/widget")
+
+    result = code_env.invoke("repo", "delete", "acme/widget", root_json=True)
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr) == {
+        "level": "error",
+        "message": "To delete acme/widget without a terminal, pass --yes.",
+        "code": "ConfirmationRequired",
+    }
+    assert code_env.requests("DELETE") == []
 
 
 def test_confirmation_in_a_terminal(code_env: CodeEnv, monkeypatch) -> None:
@@ -453,7 +483,7 @@ def test_every_field_set_has_a_matching_schema_snapshot() -> None:
     import rvs.code.commands  # noqa: F401
 
     snapshots = {path.name.removesuffix(".schema.json") for path in SCHEMA_DIR.glob("*.json")}
-    assert set(fields.REGISTRY) <= snapshots
+    assert set(fields.REGISTRY) == snapshots
     for name, fieldset in fields.REGISTRY.items():
         schema = load_schema(name)
         assert schema["additionalProperties"] is False, name
@@ -549,3 +579,61 @@ def test_list_items_follows_cursors_up_to_the_limit(code_env: CodeEnv) -> None:
 
     assert [item["name"] for item in items] == ["r0", "r1", "r2"]
     assert paging.DEFAULT_LIMIT == 30
+
+
+# ── Options shared by every command ──────────────────────────────────────────
+
+
+def _code_commands() -> list[tuple[str, Any]]:
+    from typer.core import TyperGroup
+    from typer.main import get_command
+
+    found: list[tuple[str, Any]] = []
+
+    def walk(command: Any, path: str) -> None:
+        if isinstance(command, TyperGroup):
+            context = command.make_context(path, [], resilient_parsing=True)
+            for name in command.list_commands(context):
+                walk(command.get_command(context, name), f"{path} {name}")
+        else:
+            found.append((path, command))
+
+    root = get_command(rvs_app)
+    assert isinstance(root, TyperGroup)
+    context = root.make_context("rvs", [], resilient_parsing=True)
+    walk(root.get_command(context, "code"), "code")
+    return found
+
+
+def test_every_command_that_takes_a_git_repository_takes_account_and_profile() -> None:
+    commands = _code_commands()
+    assert len(commands) > 50
+    for path, command in commands:
+        options = {opt for param in command.params for opt in param.opts}
+        if "--repo" in options:
+            assert {"--account", "--profile"} <= options, path
+        # No short form: gh uses -p for other options, such as `release create --prerelease`.
+        for param in command.params:
+            if "--profile" in param.opts:
+                assert [*param.opts, *param.secondary_opts] == ["--profile"], path
+
+
+def test_choices_and_exclusive_options_share_their_messages() -> None:
+    from rvs.code.cli import alternatives, choice, only_one
+
+    assert alternatives(["a"]) == "a"
+    assert alternatives(["a", "b"]) == "a or b"
+    assert alternatives(["completed", "not planned"]) == 'completed or "not planned"'
+    assert alternatives(["a", "b", "c"]) == "a, b, or c"
+    assert choice("b", "--x", ("a", "b")) == "b"
+    with pytest.raises(UsageError) as invalid:
+        choice("z", "--x", ("a", "b"))
+    assert invalid.value.message == 'Invalid value "z" for --x: use a or b.'
+    assert invalid.value.exit_code == 2
+    assert invalid.value.details == {"option": "--x", "values": ["a", "b"]}
+
+    only_one(("--a", True), ("--b", False))
+    with pytest.raises(UsageError, match=r"^Pass either --a or --c, not both\.$"):
+        only_one(("--a", True), ("--b", False), ("--c", True))
+    with pytest.raises(UsageError, match=r"^Pass only one of --a, --b, and --c\.$"):
+        only_one(("--a", True), ("--b", True), ("--c", True))

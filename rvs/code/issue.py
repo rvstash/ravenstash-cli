@@ -8,8 +8,17 @@ import typer
 from .. import output
 from ..client import ApiError
 from . import discussion, errors, fields, meta, paging
-from .cli import CodeTyper, account_option, interactive, repo_option, yes_option
-from .cli import confirm as confirm_prompt
+from .browse import show_web, web_address
+from .cli import (
+    CodeTyper,
+    account_option,
+    choice,
+    interactive,
+    invalid_choice,
+    profile_option,
+    repo_option,
+    yes_option,
+)
 from .discussion import People, ThreadRef, fuzzy_ago, print_line
 from .errors import CodeError, UsageError, code_command
 from .gitlocal import edit_text
@@ -46,55 +55,6 @@ REACTIONS = {
 # ── Fields ───────────────────────────────────────────────────────────────────
 
 
-def _assignee(person: Any) -> dict[str, Any] | None:
-    mapped = fields.person(person)
-    if mapped is None:
-        return None
-    return {"id": mapped["id"], "login": mapped["login"], "name": mapped["name"]}
-
-
-def label_object(label: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "color": label.get("color"),
-        "description": label.get("description") or "",
-        "id": label.get("id"),
-        "name": label.get("name"),
-    }
-
-
-def _milestone(item: dict[str, Any]) -> dict[str, Any] | None:
-    milestone = item.get("milestone")
-    if not isinstance(milestone, dict):
-        return None
-    return {
-        "dueOn": milestone.get("due_on"),
-        "number": milestone.get("number"),
-        "state": fields.upper(milestone.get("state")),
-        "title": milestone.get("title"),
-    }
-
-
-COMMENT_FIELDS = fields.field_set(
-    "issue-comment",
-    {
-        "author": lambda c: fields.person(c.get("author")),
-        "body": lambda c: c.get("body") or "",
-        "createdAt": fields.key("created_at"),
-        "id": fields.key("id"),
-        "includesCreatedEdit": lambda c: c.get("edited_at") is not None,
-        "isMinimized": lambda c: bool(c.get("hidden")),
-    },
-)
-
-
-def _comments(item: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        COMMENT_FIELDS.project(comment)
-        for comment in item.get("_comments") or []
-        if not comment.get("deleted")
-    ]
-
-
 def _reaction_groups(item: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         {
@@ -108,15 +68,15 @@ def _reaction_groups(item: dict[str, Any]) -> list[dict[str, Any]]:
 ISSUE_FIELDS = fields.field_set(
     "issue",
     {
-        "assignees": lambda i: [_assignee(person) for person in i.get("assignees") or []],
+        "assignees": lambda i: fields.assignees(i.get("assignees")),
         "author": lambda i: fields.person(i.get("author")),
         "body": lambda i: i.get("body") or "",
         "closed": lambda i: i.get("state") == "closed",
         "closedAt": fields.key("closed_at"),
-        "comments": _comments,
+        "comments": lambda i: fields.comments(i.get("_comments")),
         "createdAt": fields.key("created_at"),
-        "labels": lambda i: [label_object(label) for label in i.get("labels") or []],
-        "milestone": _milestone,
+        "labels": lambda i: fields.labels(i.get("labels")),
+        "milestone": lambda i: fields.milestone(i.get("milestone")),
         "number": fields.key("number"),
         "reactionGroups": _reaction_groups,
         "state": lambda i: fields.upper(i.get("state")),
@@ -146,9 +106,9 @@ def complete(
 ) -> list[dict[str, Any]]:
     """Read what listings leave out, for the JSON fields that print it.
 
-    Listings carry no text, web address, comments, or reactions: the text comes
-    from each issue, the address from the Git repository's (``issues/<n>``),
-    and comments and reactions from their own routes.
+    Listings carry no text, comments, or reactions: the text comes from each
+    issue, and comments and reactions from their own routes. A listing's web
+    address is used as is; without one, it is the Git repository's ``issues/<n>``.
     """
     completed = []
     for item in items:
@@ -157,8 +117,8 @@ def complete(
             item = {**item, **context.client.get(context.path("issues", number)).json()}
         else:
             item = dict(item)
-        if "url" in needed and "html_url" not in item:
-            item["html_url"] = discussion.web_view(context.repository, "issues", number)
+        if "url" in needed and not item.get("html_url") and context.repository.get("html_url"):
+            item["html_url"] = web_address(context.repository, "issues", number)
         if "comments" in needed:
             item["_comments"] = (
                 _read_comments(context, number) if item.get("comments_count") else []
@@ -172,9 +132,14 @@ def complete(
 # ── Shared ───────────────────────────────────────────────────────────────────
 
 
-def _select(issue: str, repo: str | None, account: str | None) -> tuple[ThreadRef, RepoContext]:
+def _select(
+    issue: str, repo: str | None, account: str | None, profile: str | None
+) -> tuple[ThreadRef, RepoContext]:
     ref = discussion.parse_thread_ref(issue)
-    return ref, discussion.select_thread_repository(ref, repo, account=account, feature=FEATURE)
+    context = discussion.select_thread_repository(
+        ref, repo, account=account, profile=profile, feature=FEATURE
+    )
+    return ref, context
 
 
 def _get(context: RepoContext, number: int) -> dict[str, Any]:
@@ -223,16 +188,7 @@ def _skipped_notes(issue: dict[str, Any]) -> None:
         skipped = issue.get(key) or []
         if skipped:
             output.warn(f"The template's {noun} were left out: {', '.join(map(str, skipped))}.")
-    _mentions_note(issue)
-
-
-def _mentions_note(item: dict[str, Any]) -> None:
-    unnotified = item.get("mentions_not_notified") or []
-    if unnotified:
-        output.warn(
-            "Not notified (they cannot read the Git repository): "
-            + ", ".join(f"@{handle}" for handle in unnotified)
-        )
+    discussion.mentions_note(issue)
 
 
 # ── create ───────────────────────────────────────────────────────────────────
@@ -300,6 +256,7 @@ def issue_create(
     web: bool = typer.Option(False, "--web", "-w", help="Open the browser to create an issue."),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Create a new issue.
 
@@ -315,13 +272,13 @@ def issue_create(
                 hint="Pass them without --web to create the issue here.",
             )
     text = discussion.body_text(body, body_file)
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     if web:
-        url = discussion.web_view(context.repository, "issues", "new")
-        if url and template:
+        url = web_address(context.repository, "issues", "new")
+        if template:
             entry = _find_template(_templates(context), template)
             url = f"{url}?template={quote(str(entry['file_name']), safe='')}"
-        discussion.open_in_browser(url, what="the new issue page")
+        show_web(url)
         return
     selection = fields.JsonSelection(ISSUE_FIELDS)
     chosen = _find_template(_templates(context), template) if template else None
@@ -411,22 +368,20 @@ def issue_list(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """List issues in a Git repository, newest first. Logins take "@me"."""
     selection = fields.selection(json_fields, ISSUE_FIELDS)
-    if state not in STATES:
-        raise UsageError(f'Invalid state "{state}": use open, closed, or all.')
+    choice(state, "--state", STATES)
     if milestone and no_milestone:
         raise UsageError("Pass either --milestone or --no-milestone, not both.")
     label_names = discussion.split_values(labels)
     filtered = bool(label_names or assignee or author or mention or milestone or no_milestone)
     if web and filtered:
         raise UsageError("--web opens the issues page without filters.")
-    context = select_repository(repo, account=account, feature=FEATURE)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     if web:
-        discussion.open_in_browser(
-            discussion.web_view(context.repository, "issues"), what="the issues page"
-        )
+        show_web(web_address(context.repository, "issues"))
         return
     people = People(context)
     params: dict[str, Any] = {
@@ -510,13 +465,14 @@ def issue_view(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Display the title, body, and other information about an issue."""
     selection = fields.selection(json_fields, ISSUE_FIELDS)
-    ref, context = _select(issue, repo, account)
+    ref, context = _select(issue, repo, account, profile)
     item = _get(context, ref.number)
     if web:
-        discussion.open_in_browser(item.get("html_url"), what=f"issue #{ref.number}")
+        show_web(web_address(item, what=f"issue #{ref.number}"))
         return
     if selection.active:
         selection.emit(complete(context, [item], discussion.needed_fields(selection))[0])
@@ -526,23 +482,6 @@ def issue_view(
 
 
 # ── comment ──────────────────────────────────────────────────────────────────
-
-
-def _last_own_comment(context: RepoContext, number: int) -> dict[str, Any]:
-    handle = People(context).me()
-    path = context.path("issues", number, "comments")
-    own = [
-        comment
-        for comment in paging.list_items(context.client, path, limit=None)
-        if not comment.get("deleted") and discussion.is_me(comment.get("author"), handle)
-    ]
-    if not own:
-        raise CodeError(
-            f"You have no comment on issue #{number}.",
-            code="NoCommentFound",
-            hint="Leave out --edit-last to add a new comment.",
-        )
-    return own[-1]
 
 
 @app.command("comment")
@@ -568,60 +507,41 @@ def issue_comment(
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Add a comment to an issue, or edit or delete your last one.
 
     Without a terminal, --body or --body-file is required.
     """
-    sources = [
-        name
-        for name, given in (
-            ("--body", body is not None),
-            ("--body-file", body_file is not None),
-            ("--editor", editor),
-            ("--web", web),
-            ("--delete-last", delete_last),
-        )
-        if given
-    ]
-    if len(sources) > 1:
-        raise UsageError(f"Pass only one of {', '.join(sources)}.")
-    if edit_last and (web or delete_last):
-        raise UsageError("--edit-last does not go with --web or --delete-last.")
-    ref, context = _select(issue, repo, account)
+    discussion.check_comment_options(
+        body=body,
+        body_file=body_file,
+        editor=editor,
+        web=web,
+        edit_last=edit_last,
+        delete_last=delete_last,
+    )
+    ref, context = _select(issue, repo, account, profile)
     item = _get(context, ref.number)
+    what = f"issue {context.full_name}#{ref.number}"
+    path = context.path("issues", ref.number, "comments")
     if web:
-        discussion.open_in_browser(item.get("html_url"), what=f"issue #{ref.number}")
+        show_web(web_address(item, what=f"issue #{ref.number}"))
         return
     if delete_last:
-        comment = _last_own_comment(context, ref.number)
-        confirm_prompt(
-            f"Delete your last comment on {_label(context, item)}?",
-            yes=yes,
-            what="Deleting a comment",
-        )
-        context.client.delete(context.path("comments", comment["id"]))
-        output.success(f"Deleted your last comment on {_label(context, item)}")
+        discussion.delete_last_comment(context, path, what=what, yes=yes)
         return
-    text = discussion.body_text(body, body_file)
-    existing = _last_own_comment(context, ref.number) if edit_last else None
-    if text is None:
-        if not interactive():
-            raise UsageError("Without a terminal, pass --body or --body-file.")
-        text = edit_text(str(existing.get("body") or "") if existing else "")
-    if not text.strip():
-        raise UsageError("The comment is empty; nothing was sent.")
-    if existing is not None:
-        comment = context.client.patch(
-            context.path("comments", existing["id"]), json={"body": text}
-        ).json()
-    else:
-        comment = context.client.post(
-            context.path("issues", ref.number, "comments"), json={"body": text}
-        ).json()
-    _mentions_note(comment)
+    comment = discussion.write_comment(
+        context,
+        path,
+        what=what,
+        body=body,
+        body_file=body_file,
+        edit_last=edit_last,
+        filename="ISSUE_COMMENT.md",
+    )
     if output.is_json():
-        fields.print_json(COMMENT_FIELDS.project(comment))
+        fields.print_json(fields.COMMENT_FIELDS.project(comment))
         return
     output.value(str(item.get("html_url") or f"#{ref.number}"), key="url")
 
@@ -639,14 +559,15 @@ def issue_close(
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Close an issue."""
     state_reason = None
     if reason is not None:
         state_reason = CLOSE_REASONS.get(reason.strip().casefold())
         if state_reason is None:
-            raise UsageError(f'Invalid reason "{reason}": use completed or "not planned".')
-    ref, context = _select(issue, repo, account)
+            invalid_choice(reason, "--reason", ("completed", "not planned"))
+    ref, context = _select(issue, repo, account, profile)
     item = _get(context, ref.number)
     if item.get("state") == "closed":
         output.warn(f"Issue {_label(context, item)} is already closed")
@@ -667,9 +588,10 @@ def issue_reopen(
     comment: str | None = typer.Option(None, "--comment", "-c", help="Add a reopening comment."),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Reopen an issue."""
-    ref, context = _select(issue, repo, account)
+    ref, context = _select(issue, repo, account, profile)
     item = _get(context, ref.number)
     if item.get("state") == "open":
         output.warn(f"Issue {_label(context, item)} is already open")
@@ -714,6 +636,7 @@ def issue_edit(
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Edit one or more issues."""
     text = discussion.body_text(body, body_file)
@@ -731,7 +654,9 @@ def issue_edit(
     if changes_text and len(issues) > 1:
         raise UsageError("--title and --body change one issue at a time.")
     refs = [discussion.parse_thread_ref(value) for value in issues]
-    context = discussion.select_thread_repository(refs[0], repo, account=account, feature=FEATURE)
+    context = discussion.select_thread_repository(
+        refs[0], repo, account=account, profile=profile, feature=FEATURE
+    )
     for ref in refs[1:]:
         discussion.ensure_thread_of(ref, context)
     thread: dict[str, Any] = {}
@@ -779,11 +704,12 @@ def issue_lock(
     ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Lock an issue's conversation: only people with triage access can comment."""
-    if reason is not None and reason not in LOCK_REASONS:
-        raise UsageError(f'Invalid reason "{reason}": use {", ".join(LOCK_REASONS)}.')
-    ref, context = _select(issue, repo, account)
+    if reason is not None:
+        choice(reason, "--reason", LOCK_REASONS)
+    ref, context = _select(issue, repo, account, profile)
     item = _get(context, ref.number)
     current = (item.get("lock") or {}).get("reason")
     if item.get("locked") and (reason is None or reason == current):
@@ -802,9 +728,10 @@ def issue_unlock(
     issue: str = typer.Argument(..., metavar=ISSUE_ARGUMENT_METAVAR, help="Issue number or URL."),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Unlock an issue's conversation."""
-    ref, context = _select(issue, repo, account)
+    ref, context = _select(issue, repo, account, profile)
     item = _get(context, ref.number)
     if not item.get("locked"):
         output.warn(f"Issue {_label(context, item)} is already unlocked")
@@ -828,11 +755,12 @@ def issue_status(
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
+    profile: str | None = profile_option(),
 ) -> None:
     """Show the open issues assigned to you, mentioning you, and opened by you."""
     selection = fields.selection(json_fields, ISSUE_FIELDS)
-    context = select_repository(repo, account=account, feature=FEATURE)
-    principal = People(context).principal(discussion.ME)
+    context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
+    principal = People(context).my_principal()
     sections: dict[str, list[dict[str, Any]]] = {}
     for key, param, _title, _empty in STATUS_SECTIONS:
         sections[key] = paging.list_items(

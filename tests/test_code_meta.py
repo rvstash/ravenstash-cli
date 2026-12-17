@@ -6,7 +6,7 @@ import pytest
 from code_support import API_URL, CODE_META
 from rvs import config as cfg_mod
 from rvs.client import ApiRouteRetiredError
-from rvs.code import errors, meta
+from rvs.code import errors, hostconfig, meta
 
 
 if TYPE_CHECKING:
@@ -139,3 +139,18 @@ def test_hosts_match_scheme_host_and_port(code_env: CodeEnv) -> None:
     assert production.realm_for("https", "git.rvsta.sh", 443) == "internal"
     assert production.realm_for("https", "git.ravenstash.com", None) == "global"
     assert production.realm_for("http", "git.rvsta.sh", None) is None
+    assert production.realm_for("https", "GIT.RVSTA.SH.", None) == "internal"
+
+
+def test_hosts_are_named_and_matched_as_the_credential_helper_does() -> None:
+    hosts = ("https://git.rvsta.sh", "https://git.ravenstash.com", "http://localhost:6021")
+
+    assert hostconfig.display_hosts(hosts) == (
+        "git.rvsta.sh, git.ravenstash.com and localhost:6021"
+    )
+    assert hostconfig.display_hosts(hosts[:1]) == "git.rvsta.sh"
+    assert hostconfig.matching_host("https://GIT.rvsta.sh/", hosts) == hosts[0]
+    assert hostconfig.matching_host("localhost:6021", hosts) == hosts[2]
+    assert hostconfig.matching_host("localhost", hosts) == hosts[2]
+    assert hostconfig.matching_host("localhost:6022", hosts) is None
+    assert hostconfig.matching_host("https://git.rvsta.sh/acme", hosts) is None

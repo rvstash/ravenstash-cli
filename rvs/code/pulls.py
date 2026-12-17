@@ -9,16 +9,13 @@ JSON fields are gh's (``number``, ``headRefName``, ``statusCheckRollup``...):
 - :data:`PULL_VIEW_FIELDS` add the fields `pr view` reads from other routes
   (files, commits, reviews, comments, checks), fetched only when asked for.
 
-People are named by handle (or ``@me``) and sent as the ``principal_id`` the
-Git repository's people search gives; milestones are named by title.
+People, milestones, and text input work as for issues (:mod:`.discussion`).
 """
 
 import re
-import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ..api import platform_path
 from ..client import ApiError
 from . import errors, fields, gitlocal
 from .client import repository_path
@@ -26,10 +23,12 @@ from .errors import CodeError, UsageError
 from .fields import key, person, upper
 from .meta import FEATURE_PULLS
 from .paging import list_items
+from .repositories import add_fork_details
 from .selectors import RepoContext, ResolvedRepository, select_repository
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
 
@@ -44,30 +43,6 @@ _MERGEABLE = {
 }
 _REVIEW_STATES = {"approved": "APPROVED", "changes_requested": "CHANGES_REQUESTED"}
 _CHECK_BUCKETS = {"success": "pass", "failure": "fail", "error": "fail", "pending": "pending"}
-
-
-def people(values: object) -> list[dict[str, Any]]:
-    items = values if isinstance(values, list) else []
-    return [found for value in items if (found := person(value)) is not None]
-
-
-def label(value: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "color": value.get("color"),
-        "description": value.get("description") or "",
-        "id": value.get("id"),
-        "name": value.get("name"),
-    }
-
-
-def milestone(value: object) -> dict[str, Any] | None:
-    if not isinstance(value, dict):
-        return None
-    return {
-        "dueOn": value.get("due_on"),
-        "number": value.get("number"),
-        "title": value.get("title"),
-    }
 
 
 def mergeable(value: object) -> object:
@@ -132,16 +107,6 @@ def review(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def comment(value: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "author": person(value.get("author")),
-        "body": value.get("body") or "",
-        "createdAt": value.get("created_at"),
-        "id": value.get("id"),
-        "isMinimized": bool(value.get("hidden")),
-    }
-
-
 def _commit(value: dict[str, Any]) -> dict[str, Any]:
     message = str(value.get("message") or "")
     _, _, rest = message.partition("\n")
@@ -199,7 +164,7 @@ def _files(pr: dict[str, Any]) -> list[dict[str, Any]]:
 
 PULL_FIELD_EXTRACTORS: dict[str, fields.Extractor] = {
     "activeLockReason": _lock_reason,
-    "assignees": lambda r: people(r.get("assignees")),
+    "assignees": lambda r: fields.assignees(r.get("assignees")),
     "author": lambda r: person(r.get("author")),
     "autoMergeRequest": _auto_merge,
     "baseRefName": key("base_ref"),
@@ -214,17 +179,17 @@ PULL_FIELD_EXTRACTORS: dict[str, fields.Extractor] = {
     "headRepositoryOwner": _head_repository_owner,
     "isCrossRepository": lambda r: r.get("head_repository_ref") is not None,
     "isDraft": lambda r: bool(r.get("is_draft")),
-    "labels": lambda r: [label(item) for item in r.get("labels") or []],
+    "labels": lambda r: fields.labels(r.get("labels")),
     "locked": lambda r: bool(r.get("locked")),
     "maintainerCanModify": lambda r: bool(r.get("maintainer_can_modify")),
     "mergeCommit": lambda r: {"oid": r["merge_commit_oid"]} if r.get("merge_commit_oid") else None,
     "mergeable": lambda r: mergeable(r.get("mergeable")),
     "mergedAt": key("merged_at"),
     "mergedBy": lambda r: person(r.get("merged_by")),
-    "milestone": lambda r: milestone(r.get("milestone")),
+    "milestone": lambda r: fields.milestone(r.get("milestone")),
     "number": key("number"),
     "reviewDecision": lambda r: upper(r.get("review_decision")) or "",
-    "reviewRequests": lambda r: people(r.get("requested_reviewers")),
+    "reviewRequests": lambda r: fields.people(r.get("requested_reviewers")),
     "state": lambda r: upper(r.get("state")),
     "title": key("title"),
     "updatedAt": key("updated_at"),
@@ -232,6 +197,7 @@ PULL_FIELD_EXTRACTORS: dict[str, fields.Extractor] = {
 }
 
 # Fields a listing's summary object carries; the others need the pull request itself.
+# ``url`` is the summary's ``html_url`` when the server sends one (see `summary_has`).
 SUMMARY_FIELDS = frozenset(
     {
         "assignees",
@@ -257,11 +223,20 @@ SUMMARY_FIELDS = frozenset(
 
 PULL_FIELDS = fields.field_set("pull-request", PULL_FIELD_EXTRACTORS)
 
+
+def summary_has(item: dict[str, Any], names: Iterable[str]) -> bool:
+    """Whether a listing's summary *item* carries every field of *names*."""
+    missing = set(names) - SUMMARY_FIELDS
+    if item.get("html_url"):
+        missing.discard("url")
+    return not missing
+
+
 # `pr view` only: each group of fields is read from one more route when asked for.
 _VIEW_EXTRACTORS: dict[str, fields.Extractor] = {
     "additions": lambda r: sum(int(f.get("additions") or 0) for f in _files(r)),
     "changedFiles": lambda r: len(_files(r)),
-    "comments": lambda r: [comment(c) for c in r.get("_comments") or [] if not c.get("deleted")],
+    "comments": lambda r: fields.comments(r.get("_comments")),
     "commits": lambda r: [_commit(c) for c in r.get("_commits") or []],
     "deletions": lambda r: sum(int(f.get("deletions") or 0) for f in _files(r)),
     "files": lambda r: [
@@ -291,10 +266,6 @@ _VIEW_SOURCES: dict[str, tuple[str, ...]] = {
 REVIEW_FIELDS = fields.field_set(
     "pull-request-review",
     {name: (lambda n: lambda r: review(r)[n])(name) for name in review({})},
-)
-COMMENT_FIELDS = fields.field_set(
-    "pull-request-comment",
-    {name: (lambda n: lambda r: comment(r)[n])(name) for name in comment({})},
 )
 CHECK_FIELDS = fields.field_set(
     "pull-request-check",
@@ -427,7 +398,7 @@ def fetch_pull(context: RepoContext, number: int) -> dict[str, Any]:
 
 def parent_context(context: RepoContext) -> RepoContext | None:
     """The fork's parent, when the selected Git repository is a fork."""
-    parent = context.repository.get("parent")
+    parent = add_fork_details(context.client, context.repository).get("parent")
     if not context.repository.get("is_fork") or not isinstance(parent, dict):
         return None
     ref = parent.get("ref")
@@ -505,106 +476,6 @@ def select_pull(
     return PullTarget(*found)
 
 
-# ── People and milestones ────────────────────────────────────────────────────
-
-
-class People:
-    """Handles (or ``@me``) to the ``principal_id`` Code takes, for one Git repository."""
-
-    def __init__(self, context: RepoContext) -> None:
-        self.context = context
-        self._ids: dict[str, str] = {}
-        self._me: str | None = None
-
-    def my_handle(self) -> str:
-        if self._me is None:
-            identity = self.context.client.get(platform_path("me")).json()
-            user = identity.get("user") if isinstance(identity, dict) else None
-            handle = user.get("handle") if isinstance(user, dict) else None
-            if not handle:
-                raise CodeError(
-                    "@me needs a signed-in person; this credential has no personal handle.",
-                    code="PersonRequired",
-                    hint="Name the person by handle instead.",
-                )
-            self._me = str(handle)
-        return self._me
-
-    def principal_id(self, login: str) -> str:
-        name = self.my_handle() if login.strip() == "@me" else login.strip().lstrip("@")
-        folded = name.casefold()
-        if folded in self._ids:
-            return self._ids[folded]
-        if not name:
-            raise UsageError("A person's handle cannot be empty.")
-        matches = list_items(
-            self.context.client, self.context.path("people"), {"q": name}, limit=100
-        )
-        for item in matches:
-            if str(item.get("handle") or "").casefold() == folded:
-                self._ids[folded] = str(item["principal_id"])
-                return self._ids[folded]
-        raise CodeError(
-            f"No one with the handle {name} can read {self.context.full_name}.",
-            code=errors.NOT_FOUND,
-            hint="Reviewers and assignees are people who can read the Git repository.",
-            details={"handle": name},
-        )
-
-    def principal_ids(self, logins: list[str]) -> list[str]:
-        return list(dict.fromkeys(self.principal_id(login) for login in logins))
-
-    def my_principal_id(self) -> str:
-        return self.principal_id("@me")
-
-
-def split_values(values: list[str] | None) -> list[str]:
-    """Repeated and comma-separated option values, trimmed, in order, without repeats."""
-    found: list[str] = []
-    for value in values or []:
-        found.extend(part.strip() for part in value.split(",") if part.strip())
-    return list(dict.fromkeys(found))
-
-
-def milestone_number(context: RepoContext, title: str) -> int:
-    """The number of the milestone titled *title* (case-insensitive)."""
-    wanted = title.strip().casefold()
-    milestones = list_items(
-        context.client, context.path("milestones"), {"state": "all"}, limit=None
-    )
-    for item in milestones:
-        if str(item.get("title", "")).casefold() == wanted:
-            return int(item["number"])
-    raise CodeError(
-        f'No milestone "{title}" in {context.full_name}.',
-        code=errors.NOT_FOUND,
-        hint="Milestones are named by title.",
-    )
-
-
-# ── Text input ───────────────────────────────────────────────────────────────
-
-
-def read_body_file(path: str) -> str:
-    """``-F/--body-file``: a file's text, or standard input for ``-``."""
-    if path == "-":
-        return sys.stdin.read()
-    try:
-        with open(path, encoding="utf-8") as handle:
-            return handle.read()
-    except OSError as exc:
-        raise UsageError(f"Could not read {path}: {exc.strerror or exc}") from exc
-
-
-def body_text(body: str | None, body_file: str | None) -> str | None:
-    """The text of ``-b/--body`` or ``-F/--body-file``; both together are a usage error."""
-    if body is not None and body_file is not None:
-        raise UsageError("Specify only one of --body or --body-file.")
-    if body_file is not None:
-        return read_body_file(body_file)
-    return body
-
-
 # ── Human output ─────────────────────────────────────────────────────────────
 
 
@@ -613,11 +484,6 @@ def state_word(pull: dict[str, Any]) -> str:
     if state == "open" and pull.get("is_draft"):
         return "Draft"
     return {"open": "Open", "closed": "Closed", "merged": "Merged"}.get(state, state.title())
-
-
-def login(value: object) -> str:
-    found = person(value)
-    return str(found["login"]) if found else "ghost"
 
 
 def checks_summary(rollup: object) -> str | None:

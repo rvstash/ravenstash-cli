@@ -12,21 +12,30 @@ if TYPE_CHECKING:
     from code_support import CodeEnv
 
 
-def test_remotes_in_git_order_with_push_urls(code_env: CodeEnv) -> None:
+def test_remotes_as_configured_in_order_with_push_urls(code_env: CodeEnv) -> None:
     path = code_env.checkout(
-        {"origin": "https://git.rvsta.sh/acme/widget.git", "upstream": "git@git.rvsta.sh:a/b.git"}
+        {
+            "upstream": "git@git.rvsta.sh:a/b.git",
+            "origin": "https://git.rvsta.sh/acme/widget.git",
+            "my.fork": "https://git.rvsta.sh/me/widget.git",
+        }
     )
     code_env.git(
         "remote", "set-url", "--push", "origin", "https://git.rvsta.sh/me/widget.git", cwd=path
     )
+    # A mirror rewrite changes what git fetches from, not the Git repository the remote names.
+    code_env.git("config", "url.file:///mirror/.insteadOf", "https://git.rvsta.sh/", cwd=path)
 
     found = gitlocal.remotes(path)
 
     assert found == [
+        gitlocal.Remote("upstream", "git@git.rvsta.sh:a/b.git", "git@git.rvsta.sh:a/b.git"),
         gitlocal.Remote(
             "origin", "https://git.rvsta.sh/acme/widget.git", "https://git.rvsta.sh/me/widget.git"
         ),
-        gitlocal.Remote("upstream", "git@git.rvsta.sh:a/b.git", "git@git.rvsta.sh:a/b.git"),
+        gitlocal.Remote(
+            "my.fork", "https://git.rvsta.sh/me/widget.git", "https://git.rvsta.sh/me/widget.git"
+        ),
     ]
     assert gitlocal.checkout_root(path) == path.resolve()
 
@@ -36,6 +45,28 @@ def test_outside_a_checkout_there_is_nothing(code_env: CodeEnv) -> None:
     assert gitlocal.checkout_root(code_env.work) is None
     assert gitlocal.current_branch(code_env.work) is None
     assert gitlocal.head_commit(code_env.work) is None
+    assert gitlocal.full_commit("abc1234", code_env.work) is None
+    # A full object ID needs no checkout.
+    assert gitlocal.full_commit("A" * 40, code_env.work) == "a" * 40
+
+
+@pytest.mark.parametrize(
+    ("value", "object_id", "hex_prefix"),
+    [
+        ("a" * 40, True, True),
+        ("B" * 64, True, True),
+        ("abc1", False, True),
+        ("abc", False, False),
+        ("a" * 41, False, True),
+        ("a" * 65, False, False),
+        ("g" * 40, False, False),
+        ("a" * 40 + "\n", False, False),
+        ("", False, False),
+    ],
+)
+def test_object_id_shapes(value: str, *, object_id: bool, hex_prefix: bool) -> None:
+    assert gitlocal.is_object_id(value) is object_id
+    assert gitlocal.is_hex_prefix(value) is hex_prefix
 
 
 def test_branch_upstream_and_commits(code_env: CodeEnv) -> None:
@@ -52,6 +83,9 @@ def test_branch_upstream_and_commits(code_env: CodeEnv) -> None:
     assert gitlocal.resolve_commit(head[:8], path) == head
     assert gitlocal.resolve_commit("no-such-branch", path) is None
     assert gitlocal.resolve_commit("--all", path) is None
+    assert gitlocal.full_commit(head[:8], path) == head
+    assert gitlocal.full_commit("main", path) == head
+    assert gitlocal.full_commit("--all", path) is None
     assert gitlocal.config_value("remote.origin.url", path) == bare.as_uri()
     code_env.git("checkout", "-q", "--detach", cwd=path)
     assert gitlocal.current_branch(path) is None
@@ -96,9 +130,12 @@ def test_rvs_credential_helper_detection(code_env: CodeEnv) -> None:
 
     assert gitlocal.rvs_helper_configured("https://git.rvsta.sh") is True
     assert gitlocal.rvs_helper_configured("https://git.ravenstash.com") is False
-    assert gitlocal.credential_helper("https://git.rvsta.sh/") == (
-        "/usr/local/bin/rvs git-credential-rvs"
-    )
+
+    # A helper entry that clears it in the checkout wins, as git reads them.
+    checkout = code_env.work / "checkout"
+    code_env.git("init", "-q", str(checkout))
+    code_env.git("config", "credential.helper", "", cwd=checkout)
+    assert gitlocal.rvs_helper_configured("https://git.rvsta.sh", checkout) is False
 
 
 def test_git_versions(code_env: CodeEnv) -> None:

@@ -9,6 +9,7 @@ import pytest
 from code_support import REPO_REF, WEB_HOST, CodeEnv, error, git_repository, page, validate_output
 from rvs.code import discussion, release_files
 from rvs.code import release as release_mod
+from rvs.code.cli import flag
 
 
 if TYPE_CHECKING:
@@ -641,7 +642,6 @@ def test_edit_needs_a_change(code_env: CodeEnv) -> None:
 
 def test_gh_boolean_values_after_a_double_dash_are_left_alone() -> None:
     import typer
-    from rvs.code.cli import ClickUsageError
     from typer.main import get_command
 
     group: Any = get_command(release_mod.app)
@@ -649,10 +649,28 @@ def test_gh_boolean_values_after_a_double_dash_are_left_alone() -> None:
     ctx = typer.Context(command)
     command.parse_args(ctx, ["--draft=FALSE", "--", "--draft=true"])
     assert ctx.params["tag"] == "--draft=true"
-    assert ctx.params["draft"] is False
+    assert flag(ctx.params["draft"], "--draft") is False
 
-    with pytest.raises(ClickUsageError):
-        command.parse_args(typer.Context(command), ["v1", "--prerelease=yes"])
+
+def test_gh_boolean_values_other_than_true_or_false_are_refused(code_env: CodeEnv) -> None:
+    result = code_env.invoke("release", "edit", "v1", "--prerelease=maybe", root_json=True)
+
+    assert result.exit_code == 2
+    assert json.loads(result.stderr)["message"] == (
+        'Invalid value "maybe" for --prerelease: use true or false.'
+    )
+
+
+def test_a_plain_flag_of_the_same_name_keeps_working() -> None:
+    # `release edit --draft` takes =false; `release create --draft` is a plain flag.
+    import typer
+    from typer.main import get_command
+
+    group: Any = get_command(release_mod.app)
+    command = group.commands["create"]
+    ctx = typer.Context(command)
+    command.parse_args(ctx, ["v1", "--draft"])
+    assert ctx.params["draft"] is True
 
 
 # ── delete ───────────────────────────────────────────────────────────────────
@@ -662,7 +680,7 @@ def test_delete_confirms_and_keeps_the_tag(code_env: CodeEnv) -> None:
     resolved(code_env)
     by_tag(code_env, release())
     refused = code_env.invoke("release", "delete", "v1.0", "-R", "acme/widget")
-    assert refused.exit_code == 2
+    assert refused.exit_code == 1
 
     code_env.interactive()
     resolved(code_env)
@@ -674,6 +692,29 @@ def test_delete_confirms_and_keeps_the_tag(code_env: CodeEnv) -> None:
     assert "Delete release v1.0 in acme/widget?" in result.stderr
     assert "Deleted release v1.0" in result.stdout
     assert "The v1.0 tag stays in the Git repository." in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("overrides", "kept"),
+    [
+        ({"draft": True, "tag": {"name": "v1.0", "exists": False}}, False),
+        ({"draft": True, "tag": {"name": "v1.0", "exists": True}}, True),
+        ({"draft": True, "tag": None}, False),
+        ({"draft": False, "tag": None}, True),
+    ],
+    ids=["unpublished draft", "draft on an existing tag", "old server draft", "old server"],
+)
+def test_delete_mentions_the_tag_only_when_it_exists(
+    code_env: CodeEnv, overrides: dict[str, Any], kept: bool
+) -> None:
+    resolved(code_env)
+    by_tag(code_env, {**release(), **overrides})
+    code_env.add("DELETE", f"{BASE}/releases/rl_1", status=204)
+
+    result = code_env.invoke("release", "delete", "v1.0", "-R", "acme/widget", "--yes")
+
+    assert result.exit_code == 0, result.stderr
+    assert ("The v1.0 tag stays in the Git repository." in result.stderr) is kept
 
 
 def test_delete_with_yes_and_a_conflict(code_env: CodeEnv) -> None:
@@ -1060,7 +1101,7 @@ def test_delete_asset_confirms(code_env: CodeEnv) -> None:
         code_env.invoke(
             "release", "delete-asset", "v1.0", "tool.tar.gz", "-R", "acme/widget"
         ).exit_code
-        == 2
+        == 1
     )
 
     code_env.interactive()

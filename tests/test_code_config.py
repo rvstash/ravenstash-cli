@@ -72,7 +72,7 @@ def test_a_release_without_the_key_falls_back_to_https(code_env: CodeEnv) -> Non
     [
         (("get", "editor"), 'Unknown configuration key "editor".'),
         (("set", "editor", "vim"), 'Unknown configuration key "editor".'),
-        (("set", "git_protocol", "ftp"), "valid values are 'https', 'ssh'"),
+        (("set", "git_protocol", "ftp"), 'Invalid value "ftp" for git_protocol: use https or ssh.'),
     ],
 )
 def test_unknown_keys_and_values_are_usage_errors(
@@ -87,9 +87,9 @@ def test_unknown_keys_and_values_are_usage_errors(
     as_json = code_env.invoke("config", *args, root_json=True)
     envelope = json.loads(as_json.stderr)
     assert as_json.exit_code == 2
-    assert envelope["code"] == "ValidationFailed"
+    assert envelope["code"] == "UsageInvalid"
     assert envelope["level"] == "error"
-    assert "hint" in envelope
+    assert envelope["message"] == message
 
 
 def test_hand_edited_invalid_git_protocol_is_a_config_error(

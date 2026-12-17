@@ -33,7 +33,7 @@ from code_support import (
     page,
     validate_output,
 )
-from rvs.code import gitlocal, pulls
+from rvs.code import browse, discussion, fields, gitlocal, pulls
 
 
 if TYPE_CHECKING:
@@ -170,6 +170,7 @@ def test_a_fork_checkout_finds_the_pull_request_in_its_parent(code_env: CodeEnv)
     )
     parent = git_repository(namespace="upstream", ref=PARENT_REF)
     code_env.resolve("acme/widget", repository=fork, params={"realm": "internal"})
+    code_env.detail(fork)
     for state in ("open", "all"):
         code_env.add(
             "GET", PULLS, params={"head": "feature", "state": state, "limit": 1}, json=page([])
@@ -317,7 +318,7 @@ def test_list_refuses_an_unknown_state_before_any_request(code_env: CodeEnv) -> 
     result = code_env.invoke("pr", "list", "-R", "acme/widget", "-s", "draft")
 
     assert result.exit_code == 2
-    assert "valid values are {open|closed|merged|all}" in result.stderr
+    assert 'Invalid value "draft" for --state: use open, closed, merged, or all.' in result.stderr
     assert not code_env.requests()
 
 
@@ -344,6 +345,27 @@ def test_list_json_from_summaries_needs_one_request(code_env: CodeEnv) -> None:
     assert len(code_env.requests("GET", f"{PULLS}/7")) == 0
 
 
+def test_list_json_takes_web_addresses_from_the_summaries(code_env: CodeEnv) -> None:
+    code_env.resolve("acme/widget")
+    # The server sends each summary's web address; an older one may leave it out.
+    code_env.add(
+        "GET",
+        PULLS,
+        params={"state": "open", "limit": 30},
+        json=page([pull_summary(8), pull_summary(7, html_url=None)]),
+    )
+    add_pull(code_env)
+
+    result = code_env.invoke("pr", "list", "-R", "acme/widget", "--json", "number,url")
+
+    assert json.loads(result.stdout) == [
+        {"number": 8, "url": f"{WEB_HOST}/code/in/acme/widget/pull/8"},
+        {"number": 7, "url": f"{WEB_HOST}/code/in/acme/widget/pull/7"},
+    ]
+    assert not code_env.requests("GET", f"{PULLS}/8")
+    assert len(code_env.requests("GET", f"{PULLS}/7")) == 1
+
+
 def test_list_json_reads_each_pull_request_for_detail_fields(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
     code_env.add("GET", PULLS, params={"state": "open", "limit": 30}, json=page([pull_summary()]))
@@ -367,7 +389,7 @@ def test_list_root_json_prints_whole_objects(code_env: CodeEnv) -> None:
     assert data[0]["headRepository"] == {"id": REPO_REF, "name": "widget"}
     assert data[0]["headRepositoryOwner"] == {"id": "in_abcdefgh", "login": "acme"}
     assert data[0]["mergeable"] == "MERGEABLE"
-    assert data[0]["milestone"] == {"dueOn": None, "number": 1, "title": "v1"}
+    assert data[0]["milestone"] == {"dueOn": None, "number": 1, "state": "OPEN", "title": "v1"}
 
 
 def test_list_bare_json_lists_fields_and_unknown_fields_fail(code_env: CodeEnv) -> None:
@@ -512,7 +534,7 @@ def test_view_web_prints_the_address_without_a_terminal(code_env: CodeEnv) -> No
 
 def test_view_web_opens_the_browser_in_a_terminal(code_env: CodeEnv, monkeypatch) -> None:
     opened: list[str] = []
-    monkeypatch.setattr("webbrowser.open", opened.append)
+    monkeypatch.setattr(browse, "_open_url", lambda url: opened.append(url) or True)
     code_env.interactive()
     code_env.resolve("acme/widget")
     add_pull(code_env)
@@ -521,7 +543,7 @@ def test_view_web_opens_the_browser_in_a_terminal(code_env: CodeEnv, monkeypatch
 
     assert result.exit_code == 0, result.output
     assert opened == [f"{WEB_HOST}/code/in/acme/widget/pull/7"]
-    assert "Opening" in result.stderr
+    assert result.stdout.strip() == f"{WEB_HOST}/code/in/acme/widget/pull/7"
 
 
 def test_view_web_without_an_address_fails(code_env: CodeEnv) -> None:
@@ -531,7 +553,7 @@ def test_view_web_without_an_address_fails(code_env: CodeEnv) -> None:
     result = code_env.invoke("pr", "view", "7", "-R", "acme/widget", "--web")
 
     assert result.exit_code == 1
-    assert "did not return a web address" in result.stderr
+    assert "did not send the web address of pull request acme/widget#7" in result.stderr
 
 
 def _view_routes(code_env: CodeEnv) -> None:
@@ -780,11 +802,14 @@ def test_field_mappings_for_sparse_objects() -> None:
     assert pulls.mergeable(None) == "UNKNOWN"
     assert pulls.mergeable("timeout") == "UNKNOWN"
     assert pulls.mergeable("new_value") == "NEW_VALUE"
-    assert pulls.milestone(None) is None
-    assert pulls.people(None) == []
+    assert fields.milestone(None) is None
+    assert fields.people(None) == []
+    assert fields.assignees([None, {"handle": "ada", "principal_id": "p"}]) == [
+        {"id": "p", "login": "ada", "name": None}
+    ]
     assert pulls.check_bucket("expected") == "pending"
     assert pulls.head_label({"head_ref": "x", "head_repository_ref": FORK_REF}) == "x"
-    assert pulls.login(None) == "ghost"
+    assert discussion.login(None) == "ghost"
     deleted = {"head_repository_ref": FORK_REF, "head_repository": fork_head(deleted=True)}
     projected = pulls.PULL_FIELDS.project(deleted, ("headRepository", "headRepositoryOwner"))
     assert projected == {"headRepository": None, "headRepositoryOwner": None}
@@ -803,16 +828,16 @@ def test_create_without_a_terminal_needs_title_and_body(code_env: CodeEnv) -> No
     result = code_env.invoke("pr", "create", "-t", "Only a title")
 
     assert result.exit_code == 2
-    assert "must provide `--title` and `--body`" in result.stderr
+    assert "Without a terminal, pass --title and --body" in result.stderr
     assert not code_env.requests()
 
 
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["--fill", "--fill-first"], "mutually exclusive"),
-        (["-T", "x.md", "-b", "body"], "`--template` is not supported"),
-        (["-b", "a", "-F", "f.md"], "Specify only one of --body or --body-file"),
+        (["--fill", "--fill-first"], "Pass either --fill or --fill-first, not both."),
+        (["-T", "x.md", "-b", "body"], "--template cannot be combined with --body"),
+        (["-b", "a", "-F", "f.md"], "Pass either --body or --body-file, not both"),
     ],
 )
 def test_create_usage_errors(code_env: CodeEnv, args: list[str], message: str) -> None:
@@ -858,8 +883,15 @@ def test_create_with_an_explicit_head_needs_no_checkout(code_env: CodeEnv) -> No
 def test_create_head_namespace_finds_the_fork(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
     fork = git_repository(namespace="lunar", ref=FORK_REF)
-    code_env.add("GET", f"{REPO_PATH}/forks", json=page([git_repository(namespace="other")], "c2"))
-    code_env.add("GET", f"{REPO_PATH}/forks", params={"cursor": "c2"}, json=page([fork]))
+    code_env.add(
+        "GET",
+        f"{REPO_PATH}/forks",
+        params={"limit": 100},
+        json=page([git_repository(namespace="other")], "c2"),
+    )
+    code_env.add(
+        "GET", f"{REPO_PATH}/forks", params={"cursor": "c2", "limit": 100}, json=page([fork])
+    )
     code_env.add(
         "POST",
         PULLS,
@@ -877,14 +909,14 @@ def test_create_head_namespace_finds_the_fork(code_env: CodeEnv) -> None:
 
 def test_create_head_namespace_without_a_fork_or_with_several(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
-    code_env.add("GET", f"{REPO_PATH}/forks", json=page([]))
+    code_env.add("GET", f"{REPO_PATH}/forks", params={"limit": 100}, json=page([]))
     missing = code_env.invoke(
         "pr", "create", "-R", "acme/widget", "-t", "T", "-b", "B", "-H", "lunar:x"
     )
 
     code_env.resolve("acme/widget")
     two = [git_repository("a", "lunar"), git_repository("b", "lunar")]
-    code_env.add("GET", f"{REPO_PATH}/forks", json=page(two))
+    code_env.add("GET", f"{REPO_PATH}/forks", params={"limit": 100}, json=page(two))
     several = code_env.invoke(
         "pr", "create", "-R", "acme/widget", "-t", "T", "-b", "B", "-H", "lunar:x"
     )
@@ -1057,6 +1089,8 @@ def test_create_in_a_fork_goes_to_the_parent(code_env: CodeEnv) -> None:
         parent={"name": "widget", "namespace_name": "acme", "realm": "internal", "ref": PARENT_REF},
     )
     code_env.resolve("lunar/widget", repository=fork, params={"realm": "internal"})
+    # resolve sends no parent: it is read from the fork itself.
+    code_env.detail(fork)
     parent = git_repository(ref=PARENT_REF, default_branch="trunk")
     code_env.add("GET", f"/v0/code/repositories/{PARENT_REF}", json=parent)
     code_env.add(
@@ -1240,6 +1274,15 @@ def test_create_reports_metadata_failures_with_the_address(code_env: CodeEnv) ->
     assert "Unknown label nope." in result.stderr
     assert "was created without its labels" in result.stderr and "/pull/12" in result.stderr
 
+    code_env.resolve("acme/widget")
+    code_env.add("POST", PULLS, status=201, json=pull_request(13, html_url=None))
+    code_env.add("PATCH", f"{REPO_PATH}/threads/13", status=422, json=error("X", "Nope."))
+    nameless = code_env.invoke(
+        "pr", "create", "-R", "acme/widget", "-t", "T", "-b", "B", "-H", "f", "-l", "nope"
+    )
+    assert "milestone: acme/widget#13" in nameless.stderr
+    assert "None" not in nameless.stderr
+
 
 def test_create_existing_pull_request_points_to_it(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
@@ -1410,4 +1453,4 @@ def test_create_reports_an_unreadable_body_file(code_env: CodeEnv) -> None:
     result = code_env.invoke("pr", "create", "-t", "T", "-F", "missing.md")
 
     assert result.exit_code == 2
-    assert "Could not read missing.md" in result.stderr
+    assert "Could not read the body file missing.md" in result.stderr

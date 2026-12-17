@@ -4,16 +4,16 @@ A deploy key is an SSH key with access to one Git repository. gh's ``key``
 field is absent: the server never returns a key's public part.
 """
 
-import sys
 from pathlib import Path
 
 import typer
 
 from .. import output
 from .cli import CodeTyper, account_option, profile_option, repo_option
-from .errors import UsageError, code_command
+from .errors import code_command
 from .fields import JsonSelection, field_set, json_option, key, person
 from .fields import selection as json_selection
+from .keyfiles import default_title, parse_ssh_public_key, read_key_input
 from .meta import FEATURE_DEPLOY_KEYS
 from .paging import list_items
 from .selectors import select_repository
@@ -73,28 +73,10 @@ def deploy_key_list(
 
 
 def _read_public_key(key_file: str) -> tuple[str, str]:
-    """The public key text and its default title (the key's comment, else the file name)."""
-    if key_file == "-":
-        text, default_title = sys.stdin.read(), "deploy key"
-    else:
-        path = Path(key_file)
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise UsageError(f"Cannot read {key_file}: {exc.strerror or exc}") from exc
-        except UnicodeDecodeError as exc:
-            raise UsageError(f"{key_file} is not a text public key.") from exc
-        default_title = path.stem
-    text = text.strip()
-    if "PRIVATE KEY" in text:
-        raise UsageError(
-            f"{key_file} holds a private key.", hint="Pass the public key, such as id_ed25519.pub."
-        )
-    if not text:
-        raise UsageError(f"{key_file} is empty.")
-    parts = text.split()
-    title = " ".join(parts[2:]) if len(parts) > 2 else default_title
-    return text, title
+    """The public key line and its default title: the key's comment, else the file name."""
+    key = parse_ssh_public_key(read_key_input(key_file, what="public key"))
+    fallback = "deploy key" if key_file == "-" else Path(key_file).stem
+    return key.line, default_title(key.comment, fallback)
 
 
 @app.command("add")
@@ -114,13 +96,13 @@ def deploy_key_add(
     profile: str | None = profile_option(),
 ) -> None:
     """Add a deploy key to a Git repository."""
-    public_key, default_title = _read_public_key(key_file)
+    public_key, key_title = _read_public_key(key_file)
     ctx = select_repository(repo, account=account, profile=profile, feature=FEATURE_DEPLOY_KEYS)
     created = ctx.client.post(
         ctx.path("deploy-keys"),
         json={
             "public_key": public_key,
-            "title": (title or default_title)[:100],
+            "title": title if title is not None else key_title,
             "read_only": not allow_write,
         },
     ).json()

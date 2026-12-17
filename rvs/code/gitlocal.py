@@ -24,6 +24,7 @@ from ..subprocesses import (
     exit_like,
     spawn_and_wait,
 )
+from . import credential_config
 from .errors import GIT_FAILED, GIT_NOT_FOUND, CodeError, UsageError
 
 
@@ -33,6 +34,8 @@ if TYPE_CHECKING:
 
 GitProtocol = Literal["https", "ssh"]
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+_OBJECT_ID_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+_HEX_PREFIX_RE = re.compile(r"[0-9a-fA-F]{4,64}")
 
 
 def git_available() -> bool:
@@ -110,27 +113,33 @@ def checkout_root(cwd: str | Path | None = None) -> Path | None:
 
 @dataclass(frozen=True)
 class Remote:
+    """A remote as configured: ``remote.<name>.url``, and ``pushurl`` or else the URL."""
+
     name: str
     fetch_url: str
     push_url: str
 
 
 def remotes(cwd: str | Path | None = None) -> list[Remote] | None:
-    """Return the checkout's remotes in git's order, or ``None`` outside a checkout."""
+    """Return the checkout's remotes in configuration order, or ``None`` outside a checkout.
+
+    The URLs are the configured ones, before any ``url.<base>.insteadOf``
+    rewrite: they name the Git repository the remote was added for even when
+    git fetches it from a mirror.
+    """
     if checkout_root(cwd) is None:
         return None
-    listing = git_output(["remote", "-v"], cwd=cwd) or ""
+    listing = git_output(["config", "--get-regexp", r"^remote\..+\.(url|pushurl)$"], cwd=cwd)
     fetch: dict[str, str] = {}
     push: dict[str, str] = {}
-    for line in listing.splitlines():
-        parts = line.split()
-        if len(parts) < 3:
+    for line in (listing or "").splitlines():
+        setting, _, url = line.partition(" ")
+        section, _, key = setting.rpartition(".")
+        name = section.removeprefix("remote.")
+        url = url.strip()
+        if not name or not url:
             continue
-        name, url, kind = parts[0], parts[1], parts[2]
-        if kind == "(fetch)":
-            fetch.setdefault(name, url)
-        elif kind == "(push)":
-            push.setdefault(name, url)
+        (fetch if key == "url" else push).setdefault(name, url)
     return [Remote(name, url, push.get(name, url)) for name, url in fetch.items()]
 
 
@@ -155,6 +164,25 @@ def resolve_commit(revision: str, cwd: str | Path | None = None) -> str | None:
     return git_output(["rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], cwd=cwd)
 
 
+def is_object_id(value: str) -> bool:
+    """Whether *value* is a full object ID (SHA-1 or SHA-256)."""
+    return _OBJECT_ID_RE.fullmatch(value) is not None
+
+
+def is_hex_prefix(value: str) -> bool:
+    """Whether *value* could be an object ID, full or abbreviated (4 to 64 hex digits)."""
+    return _HEX_PREFIX_RE.fullmatch(value) is not None
+
+
+def full_commit(value: str, cwd: str | Path | None = None) -> str | None:
+    """A full object ID: *value* itself when it is one, else git's reading of it in a checkout."""
+    if is_object_id(value):
+        return value.lower()
+    if checkout_root(cwd) is None:
+        return None
+    return resolve_commit(value, cwd)
+
+
 def head_commit(cwd: str | Path | None = None) -> str | None:
     return resolve_commit("HEAD", cwd)
 
@@ -163,17 +191,19 @@ def config_value(key: str, cwd: str | Path | None = None) -> str | None:
     return git_output(["config", "--get", key], cwd=cwd)
 
 
-def credential_helper(url: str, cwd: str | Path | None = None) -> str | None:
-    """Return the credential helper git would use last for *url* (``None`` when none)."""
-    return git_output(["config", "--get-urlmatch", "credential.helper", url], cwd=cwd) or None
-
-
 def rvs_helper_configured(base_url: str, cwd: str | Path | None = None) -> bool:
-    """Whether `rvs auth setup-git` configured the rvs Git credential helper for a Git host."""
+    """Whether git runs the rvs Git credential helper for a Git host, from *cwd*.
+
+    The same reading of git's helper entries as `rvs auth setup-git`'s warnings
+    and the Claude Code hook's advice (:mod:`.credential_config`).
+    """
     if not git_available():
         return False
-    helper = credential_helper(f"{base_url}/", cwd)
-    return helper is not None and "git-credential-rvs" in helper
+    entries = credential_config.helper_entries(str(cwd) if cwd is not None else None)
+    if entries is None:
+        return False
+    helpers = credential_config.effective_helpers(entries, base_url)
+    return credential_config.rvs_helper_active(helpers)
 
 
 def git_version() -> tuple[int, int, int] | None:

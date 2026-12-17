@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from .. import output
 from . import gitlocal
 from .errors import CodeError, UsageError
-from .selectors import RepoSelector, parse_url, stable_path
+from .selectors import RepoSelector, remote_selectors, stable_path
 
 
 if TYPE_CHECKING:
@@ -32,35 +32,12 @@ class CodeRemote:
     selector: RepoSelector
 
 
-def configured_remote_urls(cwd: str | Path | None = None) -> dict[str, str]:
-    """Each remote's ``remote.<name>.url`` as configured, in config order."""
-    listing = gitlocal.git_output(["config", "--get-regexp", r"^remote\..*\.url$"], cwd=cwd)
-    urls: dict[str, str] = {}
-    for line in (listing or "").splitlines():
-        setting, _, url = line.partition(" ")
-        name = setting[len("remote.") : -len(".url")]
-        if name and url:
-            urls.setdefault(name, url.strip())
-    return urls
-
-
 def code_remotes(hosts: GitHosts, cwd: str | Path | None = None) -> list[CodeRemote]:
     """The checkout's remotes on a Ravenstash Git host, ``origin`` first."""
-    candidates: dict[str, list[str]] = {}
-    for name, url in configured_remote_urls(cwd).items():
-        candidates.setdefault(name, []).append(url)
-    for remote in gitlocal.remotes(cwd) or []:
-        candidates.setdefault(remote.name, []).append(remote.fetch_url)
-    found: list[CodeRemote] = []
-    for name, urls in candidates.items():
-        for url in urls:
-            try:
-                selector = parse_url(url, hosts)
-            except UsageError:
-                continue
-            if selector is not None:
-                found.append(CodeRemote(name, url, selector))
-                break
+    found = [
+        CodeRemote(remote.name, remote.fetch_url, selector)
+        for remote, selector in remote_selectors(gitlocal.remotes(cwd) or [], hosts)
+    ]
     found.sort(key=lambda remote: remote.name != "origin")
     return found
 

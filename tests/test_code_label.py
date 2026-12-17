@@ -95,7 +95,10 @@ def test_list_without_labels(code_env: CodeEnv) -> None:
 
 @pytest.mark.parametrize(
     ("args", "message"),
-    [(["--sort", "color"], 'Invalid sort "color"'), (["--order", "up"], 'Invalid order "up"')],
+    [
+        (["--sort", "color"], 'Invalid value "color" for --sort: use created or name.'),
+        (["--order", "up"], 'Invalid value "up" for --order: use asc or desc.'),
+    ],
 )
 def test_list_usage_errors(code_env: CodeEnv, args: list[str], message: str) -> None:
     result = code_env.invoke("label", "list", *args)
@@ -221,7 +224,7 @@ def test_create_refuses_a_bad_color(code_env: CodeEnv) -> None:
     result = code_env.invoke("label", "create", "x", "-c", "red")
 
     assert result.exit_code == 2
-    assert 'Invalid color "red"' in result.stderr
+    assert 'Invalid value "red" for --color' in result.stderr
 
 
 # ── edit / delete ────────────────────────────────────────────────────────────
@@ -277,7 +280,7 @@ def test_delete_asks_in_a_terminal_and_needs_yes_without_one(code_env: CodeEnv) 
     resolved(code_env)
     by_name(code_env, "bug", [label("bug")])
     refused = code_env.invoke("label", "delete", "bug", "-R", "acme/widget")
-    assert refused.exit_code == 2
+    assert refused.exit_code == 1
     assert "--yes" in refused.stderr
 
     code_env.interactive()

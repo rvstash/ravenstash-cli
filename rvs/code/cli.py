@@ -1,26 +1,26 @@
 """Typer classes and options shared by every `rvs code` command group.
 
-Create each group with :class:`CodeTyper`; its commands then accept a bare
-``--json`` (which lists the fields), and click's usage errors use the error
-envelope under root ``--json``. A command that passes arguments to git after
-``--`` uses ``cls=PassthroughCommand`` and reads them with :func:`passthrough`.
+Create each group with :class:`CodeTyper`. Its groups are
+:class:`~rvs.groups.ProductGroup`: called without a command, a group prints its
+help and exits 0, and click's usage errors print the ``UsageInvalid`` JSON error
+under root ``--json``. Its commands accept a bare ``--json`` (which lists the
+fields). A command that passes arguments to git after ``--`` uses
+``cls=PassthroughCommand`` and reads them with :func:`passthrough`.
 """
 
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import typer
-
-# Typer vendors its own click; its usage errors are not ``click.UsageError``.
-from typer._click.exceptions import UsageError as ClickUsageError
-from typer.core import TyperCommand, TyperGroup
+from typer.core import TyperCommand
 
 from .. import output
-from .errors import UsageError, report
+from ..groups import CONFIRMATION_REQUIRED, ProductGroup
+from .errors import CodeError, UsageError
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 
 # The value a bare ``--json`` gets; ``fields.selection`` turns it into the field list.
@@ -78,6 +78,9 @@ def _implicit_values(command: TyperCommand) -> dict[str, tuple[str, Callable[[st
     """The implicit values of *command*'s options, under every name of each option."""
     found: dict[str, tuple[str, Callable[[str], bool]]] = {}
     for param in command.params:
+        if getattr(param, "is_flag", False):
+            # A plain on/off flag of the same name, such as `pr create --draft`.
+            continue
         names = list(getattr(param, "opts", ()))
         spec = next((_IMPLICIT_VALUES[name] for name in names if name in _IMPLICIT_VALUES), None)
         if spec is not None:
@@ -108,16 +111,35 @@ def flag(value: str | None, name: str) -> bool | None:
     raise UsageError(f'Invalid value "{value}" for {name}: use true or false.')
 
 
-def _report_usage(ctx: typer.Context, exc: ClickUsageError) -> None:
-    """Under root ``--json``, print click's usage errors as the error envelope (exit 2)."""
-    if not output.is_json():
-        return
-    report(
-        UsageError(
-            exc.format_message(),
-            hint=f"Run `{ctx.command_path} --help` for usage.",
-        )
+def alternatives(values: Sequence[str]) -> str:
+    """``a``, ``a or b``, or ``a, b, or c``; a value with a space is quoted."""
+    words = [f'"{value}"' if " " in value else value for value in values]
+    if len(words) < 3:
+        return " or ".join(words)
+    return ", ".join(words[:-1]) + f", or {words[-1]}"
+
+
+def choice(value: str, option: str, values: Sequence[str]) -> str:
+    """*value* when it is one of *values*; otherwise a usage error that names *option*."""
+    if value in values:
+        return value
+    invalid_choice(value, option, values)
+
+
+def invalid_choice(value: str, option: str, values: Sequence[str]) -> NoReturn:
+    raise UsageError(
+        f'Invalid value "{value}" for {option}: use {alternatives(values)}.',
+        details={"option": option, "values": list(values)},
     )
+
+
+def only_one(*options: tuple[str, bool]) -> None:
+    """Refuse more than one of the given ``(option, given)`` pairs (exit 2)."""
+    given = [name for name, present in options if present]
+    if len(given) == 2:
+        raise UsageError(f"Pass either {given[0]} or {given[1]}, not both.")
+    if len(given) > 2:
+        raise UsageError(f"Pass only one of {', '.join(given[:-1])}, and {given[-1]}.")
 
 
 class CodeCommand(TyperCommand):
@@ -125,11 +147,7 @@ class CodeCommand(TyperCommand):
         names = _implicit_values(self)
         if names:
             args = implicit_value_arguments(args, names)
-        try:
-            return super().parse_args(ctx, args)
-        except ClickUsageError as exc:
-            _report_usage(ctx, exc)
-            raise
+        return super().parse_args(ctx, args)
 
 
 class PassthroughCommand(CodeCommand):
@@ -143,22 +161,6 @@ class PassthroughCommand(CodeCommand):
         return super().parse_args(ctx, args)
 
 
-class CodeGroup(TyperGroup):
-    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
-        try:
-            return super().parse_args(ctx, args)
-        except ClickUsageError as exc:
-            _report_usage(ctx, exc)
-            raise
-
-    def resolve_command(self, ctx: typer.Context, args: list[str]) -> Any:
-        try:
-            return super().resolve_command(ctx, args)
-        except ClickUsageError as exc:
-            _report_usage(ctx, exc)
-            raise
-
-
 def passthrough(ctx: typer.Context) -> list[str]:
     """Return the arguments given after ``--`` to a :class:`PassthroughCommand`."""
     return list(ctx.meta.get(_PASSTHROUGH_KEY, []))
@@ -168,7 +170,7 @@ class CodeTyper(typer.Typer):
     """A Typer app whose commands are :class:`CodeCommand` unless ``cls`` says otherwise."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        kwargs.setdefault("cls", CodeGroup)
+        kwargs.setdefault("cls", ProductGroup)
         kwargs.setdefault("no_args_is_help", True)
         super().__init__(*args, **kwargs)
 
@@ -227,12 +229,26 @@ def interactive() -> bool:
     return stdin_is_terminal() and not output.is_json()
 
 
-def confirm(question: str, *, yes: bool, what: str = "This change") -> None:
-    """Ask y/N in a terminal; without one, ``--yes`` is required (exit 2 otherwise)."""
+def should_ask(*, yes: bool, refusal: str) -> bool:
+    """Whether to ask for a confirmation: not with ``--yes``, and only in a terminal.
+
+    Without a terminal (or with root ``--json``) and without ``--yes``, the command
+    fails with ``ConfirmationRequired`` and exit status 1, as gh does; *refusal*
+    is the message, and it names ``--yes``. Every confirmation of `rvs code` goes
+    through here, by way of :func:`confirm` or :func:`confirm_typed_name`.
+    """
     if yes:
-        return
+        return False
     if not interactive():
-        raise UsageError(f"{what} needs confirmation; pass --yes to confirm without a terminal.")
+        raise CodeError(refusal, code=CONFIRMATION_REQUIRED)
+    return True
+
+
+def confirm(question: str, *, yes: bool, what: str = "This change") -> None:
+    """Ask y/N in a terminal; without one, ``--yes`` is required (see :func:`should_ask`)."""
+    refusal = f"{what} needs confirmation; pass --yes to confirm without a terminal."
+    if not should_ask(yes=yes, refusal=refusal):
+        return
     if not typer.confirm(output.plain(question), default=False, err=True):
         raise typer.Exit(1)
 
@@ -240,12 +256,10 @@ def confirm(question: str, *, yes: bool, what: str = "This change") -> None:
 def confirm_typed_name(name: str, *, action: str, yes: bool) -> None:
     """Ask the person to type *name* before a dangerous change; ``--yes`` skips it.
 
-    Without a terminal, ``--yes`` is required (exit 2 otherwise).
+    Without a terminal, ``--yes`` is required (see :func:`should_ask`).
     """
-    if yes:
+    if not should_ask(yes=yes, refusal=f"To {action} {name} without a terminal, pass --yes."):
         return
-    if not interactive():
-        raise UsageError(f"To {action} {name} without a terminal, pass --yes.")
     typed = typer.prompt(f"Type {output.plain(name)} to confirm", default="", err=True)
     if typed.strip() != name:
         output.error("The name did not match; nothing was changed.")

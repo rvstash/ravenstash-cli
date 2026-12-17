@@ -15,7 +15,7 @@ from code_support import (
     page,
     validate_output,
 )
-from rvs.code import discussion
+from rvs.code import browse, discussion, gitlocal
 from rvs.code import issue as issue_mod
 
 
@@ -57,6 +57,7 @@ def summary(number: int = 12, **overrides: Any) -> dict[str, Any]:
         "comments_count": 0,
         "locked": False,
         "hidden": False,
+        "html_url": f"{WEB}/issues/{number}",
         "created_at": "2026-12-15T12:00:00Z",
         "updated_at": "2026-12-16T12:00:00Z",
         "closed_at": None,
@@ -200,7 +201,7 @@ def test_create_without_a_terminal_needs_title_and_body(code_env: CodeEnv) -> No
 
     assert result.exit_code == 2
     envelope = json.loads(result.stderr)
-    assert envelope["code"] == "ValidationFailed"
+    assert envelope["code"] == "UsageInvalid"
     assert "--title and --body" in envelope["message"]
 
 
@@ -379,7 +380,7 @@ def test_create_refuses_an_unknown_template(code_env: CodeEnv) -> None:
 
 def test_create_web_prints_the_new_issue_page(code_env: CodeEnv, monkeypatch) -> None:
     opened: list[str] = []
-    monkeypatch.setattr(discussion, "_launch", opened.append)
+    monkeypatch.setattr(browse, "_open_url", lambda url: opened.append(url) or True)
     resolved(code_env)
     code_env.add("GET", f"{BASE}/issue-templates", json=TEMPLATES)
 
@@ -544,7 +545,7 @@ def test_list_with_no_issues_says_so(code_env: CodeEnv) -> None:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["-s", "merged"], 'Invalid state "merged"'),
+        (["-s", "merged"], 'Invalid value "merged" for --state: use open, closed, or all.'),
         (["-m", "v1", "--no-milestone"], "either --milestone or --no-milestone"),
         (["--web", "-l", "bug"], "without filters"),
         (["--json", "isPinned"], 'Unknown JSON field: "isPinned"'),
@@ -565,25 +566,43 @@ def test_list_bare_json_lists_the_fields(code_env: CodeEnv) -> None:
         assert f"  {name}" in result.stderr
 
 
-def test_list_json_builds_urls_without_reading_each_issue(code_env: CodeEnv) -> None:
+def test_list_json_takes_urls_from_the_listing_without_reading_each_issue(
+    code_env: CodeEnv,
+) -> None:
     resolved(code_env)
+    sent = "https://code.example.test/acme/widget/issues/12"
+    # An older server may leave a listing's address out: it is the Git repository's issues/<n>.
     code_env.add(
-        "GET", f"{BASE}/issues", params={"state": "open", "limit": 30}, json=page([summary()])
+        "GET",
+        f"{BASE}/issues",
+        params={"state": "open", "limit": 30},
+        json=page([summary(12, html_url=sent), summary(9, html_url=None)]),
     )
 
     result = code_env.invoke("issue", "list", "-R", "acme/widget", "--json", "number,url,labels")
 
     assert result.exit_code == 0, result.stderr
     data = validate_output(result.stdout, "issue", array=True, partial=True)
+    labels = [{"color": "d73a4a", "description": "bug things", "id": "lb_bug", "name": "bug"}]
     assert data == [
-        {
-            "number": 12,
-            "url": f"{WEB}/issues/12",
-            "labels": [
-                {"color": "d73a4a", "description": "bug things", "id": "lb_bug", "name": "bug"}
-            ],
-        }
+        {"number": 12, "url": sent, "labels": labels},
+        {"number": 9, "url": f"{WEB}/issues/9", "labels": labels},
     ]
+
+
+def test_list_json_url_is_null_without_any_web_address(code_env: CodeEnv) -> None:
+    code_env.resolve("acme/widget", repository=git_repository(html_url=None))
+    code_env.add(
+        "GET",
+        f"{BASE}/issues",
+        params={"state": "open", "limit": 30},
+        json=page([summary(12, html_url=None)]),
+    )
+
+    result = code_env.invoke("issue", "list", "-R", "acme/widget", "--json", "number,url")
+
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout) == [{"number": 12, "url": None}]
 
 
 def test_list_root_json_completes_body_comments_and_reactions(code_env: CodeEnv) -> None:
@@ -664,7 +683,7 @@ def test_web_view_without_an_address_fails(code_env: CodeEnv) -> None:
     result = code_env.invoke("issue", "list", "-R", "acme/widget", "--web", root_json=True)
 
     assert result.exit_code == 1
-    assert json.loads(result.stderr)["code"] == "NoWebAddress"
+    assert json.loads(result.stderr)["code"] == "InvalidResponse"
 
 
 # ── view ─────────────────────────────────────────────────────────────────────
@@ -811,7 +830,7 @@ def test_view_of_a_missing_issue_names_pull_requests(code_env: CodeEnv) -> None:
 
 def test_view_web_opens_the_issue(code_env: CodeEnv, monkeypatch) -> None:
     opened: list[str] = []
-    monkeypatch.setattr(discussion, "_launch", opened.append)
+    monkeypatch.setattr(browse, "_open_url", lambda url: opened.append(url) or True)
     code_env.interactive()
     resolved(code_env)
     code_env.add("GET", f"{BASE}/issues/12", json=detail())
@@ -820,7 +839,7 @@ def test_view_web_opens_the_issue(code_env: CodeEnv, monkeypatch) -> None:
 
     assert result.exit_code == 0
     assert opened == [f"{WEB}/issues/12"]
-    assert "Opening" in result.stderr
+    assert result.stdout.strip() == f"{WEB}/issues/12"
 
 
 def test_view_from_the_checkout_remote(code_env: CodeEnv) -> None:
@@ -864,7 +883,7 @@ def test_comment_root_json_prints_the_comment(code_env: CodeEnv) -> None:
     )
 
     assert result.exit_code == 0, result.stderr
-    assert validate_output(result.stdout, "issue-comment")["id"] == "c1"
+    assert validate_output(result.stdout, "comment")["id"] == "c1"
 
 
 def test_comment_edit_last_changes_your_own_last_comment(code_env: CodeEnv, monkeypatch) -> None:
@@ -885,7 +904,7 @@ def test_comment_edit_last_changes_your_own_last_comment(code_env: CodeEnv, monk
             ]
         ),
     )
-    monkeypatch.setattr(issue_mod, "edit_text", lambda initial, **_: initial + " and new")
+    monkeypatch.setattr(gitlocal, "edit_text", lambda initial, **_: initial + " and new")
     code_env.add(
         "PATCH", f"{BASE}/comments/c2", match_json={"body": "old and new"}, json=comment("c2")
     )
@@ -911,7 +930,9 @@ def test_comment_edit_last_without_an_own_comment(code_env: CodeEnv) -> None:
     )
 
     assert result.exit_code == 1
-    assert json.loads(result.stderr)["code"] == "NoCommentFound"
+    envelope = json.loads(result.stderr)
+    assert envelope["code"] == "NotFound"
+    assert envelope["message"] == "You have no comment on issue acme/widget#12."
 
 
 def test_comment_delete_last_needs_confirmation(code_env: CodeEnv) -> None:
@@ -922,7 +943,7 @@ def test_comment_delete_last_needs_confirmation(code_env: CodeEnv) -> None:
 
     refused = code_env.invoke("issue", "comment", "12", "-R", "acme/widget", "--delete-last")
 
-    assert refused.exit_code == 2
+    assert refused.exit_code == 1
     assert "--yes" in refused.stderr
 
     resolved(code_env)
@@ -934,14 +955,14 @@ def test_comment_delete_last_needs_confirmation(code_env: CodeEnv) -> None:
     result = code_env.invoke("issue", "comment", "12", "-R", "acme/widget", "--delete-last", "-y")
 
     assert result.exit_code == 0, result.stderr
-    assert "Deleted your last comment on acme/widget#12 (Issue 12)" in result.stdout
+    assert "Deleted your last comment on issue acme/widget#12" in result.stdout
 
 
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["-b", "x", "--web"], "Pass only one of --body, --web"),
-        (["--edit-last", "--web"], "--edit-last does not go with"),
+        (["-b", "x", "--web"], "Pass either --body or --web, not both."),
+        (["--edit-last", "--web"], "--edit-last cannot be combined with"),
     ],
 )
 def test_comment_usage_errors(code_env: CodeEnv, args: list[str], message: str) -> None:
@@ -954,16 +975,15 @@ def test_comment_usage_errors(code_env: CodeEnv, args: list[str], message: str) 
 def test_comment_needs_a_body_without_a_terminal_and_refuses_an_empty_one(
     code_env: CodeEnv, monkeypatch
 ) -> None:
-    resolved(code_env)
-    code_env.add("GET", f"{BASE}/issues/12", json=detail())
     result = code_env.invoke("issue", "comment", "12", "-R", "acme/widget")
     assert result.exit_code == 2
-    assert "pass --body or --body-file" in result.stderr
+    assert "Without a terminal, pass --body or --body-file." in result.stderr
+    assert not code_env.requests()
 
     resolved(code_env)
     code_env.interactive()
     code_env.add("GET", f"{BASE}/issues/12", json=detail())
-    monkeypatch.setattr(issue_mod, "edit_text", lambda initial, **_: "  \n")
+    monkeypatch.setattr(gitlocal, "edit_text", lambda initial, **_: "  \n")
     result = code_env.invoke("issue", "comment", "12", "-R", "acme/widget", "-e")
     assert result.exit_code == 2
     assert "The comment is empty" in result.stderr

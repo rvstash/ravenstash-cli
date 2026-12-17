@@ -250,6 +250,34 @@ def test_the_fast_path_imports_only_the_standard_library(
     assert not {"typer", "rich", "click", "httpx2"} & top_level
 
 
+def test_a_refused_git_token_is_explained_without_loading_terminal_output() -> None:
+    script = textwrap.dedent(
+        """
+        import sys
+        from rvs.client import ApiError
+        from rvs.code import git_credential
+        refusal = ApiError(
+            403,
+            {
+                "code": "CodeBetaAccessRequired",
+                "message": "No access.",
+                "request_access_url": "https://ravenstash.com/code/",
+            },
+        )
+        print(git_credential._api_failure(refusal, "default", "default"))
+        print(" ".join(sorted({name.split(".")[0] for name in sys.modules})))
+        """
+    )
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("RVS_")}
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, check=True, env=environment
+    )
+
+    line, modules = result.stdout.decode().splitlines()
+    assert line == "No access. Request access: https://ravenstash.com/code/"
+    assert not {"typer", "rich", "click"} & set(modules.split())
+
+
 # ── Git hosts of the profile ─────────────────────────────────────────────────
 
 

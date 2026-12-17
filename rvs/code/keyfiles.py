@@ -1,4 +1,4 @@
-"""Reading and checking public key files for `rvs ssh-key add` and `rvs gpg-key add`.
+"""Reading and checking public key files: `rvs ssh-key add`, `rvs gpg-key add`, and deploy keys.
 
 A private key never leaves the machine: input that holds one is refused before
 any request, with a hint to pass the public key instead.
@@ -117,9 +117,9 @@ def parse_ssh_public_key(data: bytes) -> SshPublicKey:
     return SshPublicKey(lines[0], match["type"], comment, ssh_fingerprint(blob))
 
 
-def default_title(comment: str | None) -> str:
-    """The key comment, else this computer's host name, cut to the server's length."""
-    title = comment or socket.gethostname() or "SSH key"
+def default_title(comment: str | None, fallback: str | None = None) -> str:
+    """The key comment, else *fallback*, else this computer's host name, cut to the server's length."""
+    title = comment or fallback or socket.gethostname() or "SSH key"
     return title[:TITLE_MAX_LENGTH]
 
 

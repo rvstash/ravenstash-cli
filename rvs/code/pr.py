@@ -5,10 +5,8 @@ acts on the current branch's pull request. Human output follows gh's; root
 ``--json`` prints whole objects and ``--json FIELDS`` gh's fields.
 """
 
-import re
 import sys
 import time
-import webbrowser
 from typing import Any
 
 import typer
@@ -16,34 +14,46 @@ import typer
 from .. import output
 from ..client import ApiError
 from . import errors, fields, gitlocal, meta, pr_git, pulls
+from .browse import show_web, web_address
 from .cli import (
     CodeTyper,
     account_option,
+    choice,
     interactive,
+    only_one,
     profile_option,
     repo_option,
+    yes_option,
 )
 from .client import repository_path
+from .discussion import (
+    People,
+    body_text,
+    check_comment_options,
+    delete_last_comment,
+    find_milestone,
+    login,
+    mentions_note,
+    print_line,
+    split_values,
+    write_comment,
+)
 from .errors import CodeError, UsageError, code_command
 from .meta import FEATURE_PULLS
-from .paging import limit_option, list_items
+from .paging import filtered_items, limit_option, list_items
 from .pulls import (
     CHECK_FIELDS,
-    COMMENT_FIELDS,
     FILE_FIELDS,
     MERGE_FIELDS,
     PULL_FIELDS,
     PULL_VIEW_FIELDS,
     REVIEW_FIELDS,
-    SUMMARY_FIELDS,
-    People,
     PullTarget,
-    body_text,
     decorate,
     emit_pull,
     fetch_pull,
     select_pull,
-    split_values,
+    summary_has,
 )
 from .selectors import RepoContext, resolve_selector, select_repository
 
@@ -66,8 +76,6 @@ _METHOD_LABELS = {
     "rebase": "Rebase and merge",
     "fast_forward": "Fast-forward",
 }
-_FULL_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
-_HEX_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
 EXIT_CHECKS_PENDING = 8
 
 
@@ -83,16 +91,12 @@ def _target(
     return select_pull(value, repo, account=account, profile=profile)
 
 
-def _print(line: str = "") -> None:
-    output.console.print(output.plain(line), markup=False, highlight=False, soft_wrap=True)
-
-
 def _print_url(pull: dict[str, Any], context: RepoContext) -> None:
     """gh prints a pull request's address after a change; root ``--json`` prints the object."""
     if output.is_json():
         emit_pull(pull, context)
     elif pull.get("html_url"):
-        _print(str(pull["html_url"]))
+        print_line(str(pull["html_url"]))
 
 
 def _done(message: str, pull: dict[str, Any], context: RepoContext) -> None:
@@ -111,25 +115,6 @@ def _already(message: str, pull: dict[str, Any], context: RepoContext) -> None:
 
 def _title(pull: dict[str, Any]) -> str:
     return str(pull.get("title") or "")
-
-
-def _mentions(item: dict[str, Any]) -> None:
-    handles = [str(handle) for handle in item.get("mentions_not_notified") or []]
-    if handles:
-        output.warn(
-            "Not notified (they cannot read the Git repository): " + ", ".join(handles) + "."
-        )
-
-
-def _open_web(url: object) -> None:
-    """Open a web address the server gave, in a terminal; otherwise print it."""
-    if not isinstance(url, str) or not url:
-        raise CodeError("Ravenstash did not return a web address for it.", code="NoWebAddress")
-    if interactive():
-        output.note(f"Opening {url} in your browser.")
-        webbrowser.open(url)
-    else:
-        output.value(url, key="url")
 
 
 def _choose(options: list[str], message: str) -> int:
@@ -155,20 +140,14 @@ def _patch(target: PullTarget, body: dict[str, Any]) -> dict[str, Any]:
 
 def _fork_head(context: RepoContext, namespace: str, branch: str) -> str:
     """``NAMESPACE:BRANCH``: the fork of *context* in *namespace*, as ``ns/repo:branch``."""
-    found: list[dict[str, Any]] = []
-    cursor: str | None = None
-    for _ in range(100):
-        page = context.client.get(
-            context.path("forks"), params={"cursor": cursor} if cursor else None
-        ).json()
-        found.extend(
-            item
-            for item in page.get("items") or []
-            if str(item.get("namespace", {}).get("name", "")).casefold() == namespace.casefold()
-        )
-        cursor = page.get("next_cursor")
-        if not cursor:
-            break
+    found = filtered_items(
+        context.client,
+        context.path("forks"),
+        limit=None,
+        keep=lambda item: (
+            str(item.get("namespace", {}).get("name", "")).casefold() == namespace.casefold()
+        ),
+    )
     if not found:
         raise CodeError(
             f"No fork of {context.full_name} in namespace {namespace}.",
@@ -310,16 +289,15 @@ def create(
 ) -> None:
     """Create a pull request from a pushed branch; rvs never pushes."""
     text = body_text(body, body_file)
-    if sum((fill, fill_first, fill_verbose)) > 1:
-        raise UsageError("`--fill`, `--fill-first`, and `--fill-verbose` are mutually exclusive.")
+    only_one(("--fill", fill), ("--fill-first", fill_first), ("--fill-verbose", fill_verbose))
     filling = fill or fill_first or fill_verbose
     if template is not None and text is not None:
-        raise UsageError("`--template` is not supported when using `--body` or `--body-file`.")
+        raise UsageError("--template cannot be combined with --body or --body-file.")
     prompting = interactive()
     if not prompting and not filling and (title is None or (text is None and template is None)):
         raise UsageError(
-            "must provide `--title` and `--body` (or `--fill`, `--fill-first`, or "
-            "`--fill-verbose`) when not running interactively"
+            "Without a terminal, pass --title and --body (or --body-file), or --fill, "
+            "--fill-first, or --fill-verbose."
         )
     origin = select_repository(repo, feature=FEATURE_PULLS, account=account, profile=profile)
     context = origin
@@ -378,10 +356,10 @@ def create(
         raise UsageError("The title cannot be blank.")
 
     people = People(context)
-    reviewer_ids = people.principal_ids(split_values(reviewers))
-    assignee_ids = people.principal_ids(split_values(assignees))
+    reviewer_ids = people.principals(reviewers)
+    assignee_ids = people.principals(assignees)
     label_names = split_values(labels)
-    milestone_number = pulls.milestone_number(context, milestone) if milestone else None
+    milestone_number = find_milestone(context, milestone)["number"] if milestone else None
 
     payload: dict[str, Any] = {"title": title, "head": head_value, "body": text or ""}
     if base:
@@ -404,7 +382,7 @@ def create(
             fields.print_json({"dryRun": True, "repository": context.full_name, **payload})
         else:
             for line in _create_payload_lines(payload, extras):
-                _print(line)
+                print_line(line)
         return
     if prompting and not typer.confirm("Submit this pull request?", default=True, err=True):
         raise typer.Exit(1)
@@ -421,7 +399,7 @@ def create(
         if failure.code == "PullRequestExists" and number is not None:
             failure.hint = f"See it with `rvs code pr view {number} -R {context.full_name}`."
         raise failure from exc
-    _mentions(created)
+    mentions_note(created)
     thread: dict[str, Any] = {}
     if label_names:
         thread["labels_add"] = label_names
@@ -438,9 +416,9 @@ def create(
             translated = errors.translate(exc)
             if translated is None:
                 raise
+            where = created.get("html_url") or f"{context.full_name}#{created['number']}"
             translated.hint = (
-                f"The pull request was created without its labels, assignees, or milestone: "
-                f"{created.get('html_url')}"
+                f"The pull request was created without its labels, assignees, or milestone: {where}"
             )
             raise translated from exc
         created = {**created, **{k: meta_after[k] for k in ("labels", "assignees", "milestone")}}
@@ -451,10 +429,11 @@ def create(
 
 
 def _details(context: RepoContext, items: list[dict[str, Any]], names: tuple[str, ...]) -> list:
-    """The summaries of a listing, or each pull request itself when a field needs it."""
-    if set(names) <= SUMMARY_FIELDS:
-        return items
-    return [fetch_pull(context, int(item["number"])) for item in items]
+    """The summaries of a listing; a pull request is read only when its summary lacks a field."""
+    return [
+        item if summary_has(item, names) else fetch_pull(context, int(item["number"]))
+        for item in items
+    ]
 
 
 @app.command("list")
@@ -479,11 +458,7 @@ def list_pulls(
     profile: str | None = profile_option(),
 ) -> None:
     """List pull requests of a Git repository, newest first."""
-    if state not in _STATES:
-        raise UsageError(
-            f'invalid argument "{state}" for "-s, --state" flag: valid values are '
-            "{open|closed|merged|all}"
-        )
+    choice(state, "--state", _STATES)
     selection = fields.selection(json_fields, PULL_FIELDS)
     context = select_repository(repo, feature=FEATURE_PULLS, account=account, profile=profile)
     label_names = split_values(labels)
@@ -491,7 +466,7 @@ def list_pulls(
         "state": state,
         "base": base,
         "head": head,
-        "author": People(context).principal_id(author) if author else None,
+        "author": People(context).principal(author) if author else None,
         "labels": ",".join(label_names) or None,
         "draft": "true" if draft else None,
     }
@@ -510,8 +485,8 @@ def list_pulls(
         return
     if output.console.is_terminal:
         noun = "" if state == "all" else f"{state} "
-        _print(f"Showing {len(items)} {noun}pull requests in {context.full_name}")
-        _print()
+        print_line(f"Showing {len(items)} {noun}pull requests in {context.full_name}")
+        print_line()
     output.table(
         ["ID", "TITLE", "BRANCH", "CREATED AT"],
         [
@@ -545,7 +520,7 @@ def _view_lines(target: PullTarget, pull: dict[str, Any]) -> list[str]:
     lines = [
         f"{_title(pull)} {target.label}",
         (
-            f"{pulls.state_word(pull)} • {pulls.login(pull.get('author'))} {verb} {count} "
+            f"{pulls.state_word(pull)} • {login(pull.get('author'))} {verb} {count} "
             f"commit{'s' if count != 1 else ''} into {pull.get('base_ref')} from "
             f"{pulls.head_label(pull)} • {output.utc_time(pull.get('created_at')) or ''}"
         ).rstrip(" •"),
@@ -561,8 +536,8 @@ def _view_lines(target: PullTarget, pull: dict[str, Any]) -> list[str]:
     if summary:
         lines.append(" • ".join(summary))
     rows = {
-        "Reviewers": ", ".join(pulls.login(item) for item in pull.get("requested_reviewers") or []),
-        "Assignees": ", ".join(pulls.login(item) for item in pull.get("assignees") or []),
+        "Reviewers": ", ".join(login(item) for item in pull.get("requested_reviewers") or []),
+        "Assignees": ", ".join(login(item) for item in pull.get("assignees") or []),
         "Labels": ", ".join(str(item.get("name")) for item in pull.get("labels") or []),
         "Milestone": str((pull.get("milestone") or {}).get("title") or ""),
     }
@@ -570,7 +545,7 @@ def _view_lines(target: PullTarget, pull: dict[str, Any]) -> list[str]:
     auto = pull.get("auto_merge")
     if isinstance(auto, dict):
         lines.append(
-            f"Auto-merge: enabled by {pulls.login(auto.get('enabled_by'))}, using "
+            f"Auto-merge: enabled by {login(auto.get('enabled_by'))}, using "
             f"{_METHOD_LABELS.get(str(auto.get('method')), str(auto.get('method'))).lower()}"
         )
     if pull.get("locked"):
@@ -584,7 +559,7 @@ def _conversation(target: PullTarget) -> list[str]:
     for item in list_items(client, target.path("comments"), limit=None):
         if item.get("deleted"):
             continue
-        heading = f"{pulls.login(item.get('author'))} • {output.utc_time(item.get('created_at'))}"
+        heading = f"{login(item.get('author'))} • {output.utc_time(item.get('created_at'))}"
         entries.append((str(item.get("created_at") or ""), heading, str(item.get("body") or "")))
     verbs = {
         "APPROVED": "approved",
@@ -594,7 +569,7 @@ def _conversation(target: PullTarget) -> list[str]:
     for item in list_items(client, target.path("reviews"), limit=None):
         when = item.get("submitted_at") or item.get("created_at")
         verb = verbs.get(str(pulls.review_state(item)), "reviewed")
-        heading = f"{pulls.login(item.get('author'))} {verb} • {output.utc_time(when)}"
+        heading = f"{login(item.get('author'))} {verb} • {output.utc_time(when)}"
         entries.append((str(when or ""), heading, str(item.get("body") or "")))
     lines: list[str] = []
     for _, heading, text in sorted(entries, key=lambda entry: entry[0]):
@@ -619,7 +594,7 @@ def view(
     selection = fields.selection(json_fields, PULL_VIEW_FIELDS)
     target = _target(value, repo, account, profile)
     if web:
-        _open_web(target.pull.get("html_url"))
+        show_web(web_address(target.pull, what=f"pull request {target.label}"))
         return
     pull = target.decorated()
     if selection.active:
@@ -637,7 +612,7 @@ def view(
     if pull.get("html_url"):
         lines.append(f"View this pull request on Ravenstash: {pull['html_url']}")
     for line in lines:
-        _print(line)
+        print_line(line)
 
 
 # ── checkout ─────────────────────────────────────────────────────────────────
@@ -796,12 +771,8 @@ def diff(
     profile: str | None = profile_option(),
 ) -> None:
     """Show a pull request's changes, from local commits when git has them."""
-    if color not in {"always", "never", "auto"}:
-        raise UsageError(
-            f'invalid argument "{color}" for "--color" flag: valid values are {{always|never|auto}}'
-        )
-    if name_only and patch:
-        raise UsageError("Specify only one of --name-only or --patch.")
+    choice(color, "--color", ("always", "never", "auto"))
+    only_one(("--name-only", name_only), ("--patch", patch))
     target = _target(value, repo, account, profile)
     pull = target.pull
     if output.is_json():
@@ -875,17 +846,14 @@ def review(
         )
         if on
     ]
-    if len(chosen) > 1:
-        raise UsageError("need exactly one of --approve, --request-changes, or --comment")
+    only_one(("--approve", approve), ("--request-changes", request_changes), ("--comment", comment))
     text = body_text(body, body_file)
     prompting = interactive()
     if not chosen and not prompting:
-        raise UsageError(
-            "--approve, --request-changes, or --comment required when not running interactively"
-        )
+        raise UsageError("Without a terminal, pass --approve, --request-changes, or --comment.")
     needs_body = {"comment": "comment", "request_changes": "request-changes"}
     if chosen and chosen[0] in needs_body and not (text or "").strip() and not prompting:
-        raise UsageError(f"body cannot be blank for {needs_body[chosen[0]]} review")
+        raise UsageError(f"--{needs_body[chosen[0]]} needs a body: pass --body or --body-file.")
     target = _target(value, repo, account, profile)
     if chosen:
         event = chosen[0]
@@ -897,11 +865,11 @@ def review(
     if event in needs_body and not (text or "").strip():
         text = gitlocal.edit_text("", filename="PULL_REQUEST_REVIEW.md")
         if not text.strip():
-            raise UsageError(f"body cannot be blank for {needs_body[event]} review")
+            raise UsageError("The review is empty; nothing was sent.")
     created = target.context.client.post(
         target.path("reviews"), json={"event": event, "body": text or ""}
     ).json()
-    _mentions(created)
+    mentions_note(created)
     if output.is_json():
         fields.JsonSelection(REVIEW_FIELDS).emit(created)
     else:
@@ -914,14 +882,11 @@ def review(
 def _expand_head(value: str, pull: dict[str, Any]) -> str:
     """``--match-head-commit``: a full object ID, expanded locally or from the head."""
     candidate = value.strip()
-    if _FULL_SHA_RE.match(candidate):
-        return candidate.lower()
-    if gitlocal.checkout_root() is not None:
-        full = gitlocal.resolve_commit(candidate)
-        if full:
-            return full
+    full = gitlocal.full_commit(candidate)
+    if full:
+        return full
     head = str(pull.get("head_oid") or "")
-    if _HEX_RE.match(candidate) and head.startswith(candidate.lower()):
+    if gitlocal.is_hex_prefix(candidate) and head.startswith(candidate.lower()):
         return head
     raise UsageError(
         f"--match-head-commit {candidate} is not a commit git can find here.",
@@ -1026,10 +991,8 @@ def merge(
         for method, on in (("merge", merge_commit), ("squash", squash), ("rebase", rebase))
         if on
     ]
-    if len(methods) > 1:
-        raise UsageError("only one of --merge, --rebase, or --squash can be enabled")
-    if sum((auto, disable_auto, admin)) > 1:
-        raise UsageError("specify only one of `--auto`, `--disable-auto`, or `--admin`")
+    only_one(("--merge", merge_commit), ("--squash", squash), ("--rebase", rebase))
+    only_one(("--auto", auto), ("--disable-auto", disable_auto), ("--admin", admin))
     if reason is not None and not admin:
         raise UsageError("--reason is used with --admin only.")
     if admin:
@@ -1041,14 +1004,14 @@ def merge(
             )
     if auto and delete_branch:
         raise UsageError(
-            "--delete-branch cannot be used with --auto; delete the branch after the merge."
+            "--delete-branch cannot be combined with --auto; delete the branch after the merge."
         )
     message = body_text(body, body_file)
     if disable_auto and (methods or delete_branch or message is not None or subject is not None):
         raise UsageError("--disable-auto takes no merge options.")
     prompting = interactive()
     if not methods and not disable_auto and not prompting:
-        raise UsageError("--merge, --rebase, or --squash required when not running interactively")
+        raise UsageError("Without a terminal, pass --merge, --squash, or --rebase.")
     target = _target(value, repo, account, profile)
     client = target.context.client
     if disable_auto:
@@ -1225,58 +1188,54 @@ def comment(
     body_file: str | None = typer.Option(
         None, "--body-file", "-F", help='Read body text from file (use "-" for standard input).'
     ),
-    edit_last: bool = typer.Option(
-        False, "--edit-last", help="Edit your last comment instead of adding one."
-    ),
     editor: bool = typer.Option(
         False, "--editor", "-e", help="Write the body in your text editor."
     ),
+    edit_last: bool = typer.Option(
+        False, "--edit-last", help="Edit your last comment instead of adding one."
+    ),
+    delete_last: bool = typer.Option(
+        False, "--delete-last", help="Delete your last comment on the pull request."
+    ),
+    yes: bool = yes_option("Skip the confirmation prompt of --delete-last."),
     web: bool = typer.Option(False, "--web", "-w", help="Open the pull request in the browser."),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Add a comment to a pull request's conversation, or edit your last one."""
-    text = body_text(body, body_file)
-    if web and (text is not None or editor or edit_last):
-        raise UsageError(
-            "--web cannot be combined with --body, --body-file, --editor, or --edit-last."
-        )
-    prompting = interactive()
-    if not web and text is None and not prompting:
-        raise UsageError("--body or --body-file required when not running interactively")
+    """Add a comment to a pull request's conversation, or edit or delete your last one.
+
+    Without a terminal, --body or --body-file is required.
+    """
+    check_comment_options(
+        body=body,
+        body_file=body_file,
+        editor=editor,
+        web=web,
+        edit_last=edit_last,
+        delete_last=delete_last,
+    )
     target = _target(value, repo, account, profile)
+    what = f"pull request {target.label}"
     if web:
-        _open_web(target.pull.get("html_url"))
+        show_web(web_address(target.pull, what=what))
         return
-    if text is None or editor:
-        text = gitlocal.edit_text(text or "", filename="PULL_REQUEST_COMMENT.md")
-    if not text.strip():
-        raise UsageError("The comment body cannot be blank.")
-    client = target.context.client
-    if edit_last:
-        me = People(target.context).my_principal_id()
-        mine = [
-            item
-            for item in list_items(client, target.path("comments"), limit=None)
-            if (item.get("author") or {}).get("principal_id") == me and not item.get("deleted")
-        ]
-        if not mine:
-            raise CodeError(
-                f"No comments of yours on pull request {target.label}.",
-                code=errors.NOT_FOUND,
-                hint="Add one without --edit-last.",
-            )
-        saved = client.patch(
-            target.context.path("comments", str(mine[-1]["id"])), json={"body": text}
-        ).json()
-    else:
-        saved = client.post(target.path("comments"), json={"body": text}).json()
-    _mentions(saved)
+    if delete_last:
+        delete_last_comment(target.context, target.path("comments"), what=what, yes=yes)
+        return
+    saved = write_comment(
+        target.context,
+        target.path("comments"),
+        what=what,
+        body=body,
+        body_file=body_file,
+        edit_last=edit_last,
+        filename="PULL_REQUEST_COMMENT.md",
+    )
     if output.is_json():
-        fields.JsonSelection(COMMENT_FIELDS).emit(saved)
+        fields.print_json(fields.COMMENT_FIELDS.project(saved))
     elif target.pull.get("html_url"):
-        _print(str(target.pull["html_url"]))
+        print_line(str(target.pull["html_url"]))
 
 
 # ── edit ─────────────────────────────────────────────────────────────────────
@@ -1321,7 +1280,7 @@ def edit(
     """Edit a pull request's title, body, base, labels, assignees, reviewers, or milestone."""
     text = body_text(body, body_file)
     if milestone is not None and remove_milestone:
-        raise UsageError("Specify only one of --milestone or --remove-milestone.")
+        raise UsageError("Pass either --milestone or --remove-milestone, not both.")
     changes = (title, text, base, milestone)
     lists = (add_label, remove_label, add_assignee, remove_assignee, add_reviewer, remove_reviewer)
     if all(item is None for item in changes) and not any(lists) and not remove_milestone:
@@ -1339,13 +1298,13 @@ def edit(
             thread[name] = split_values(values)
     for name, values in (("assignees_add", add_assignee), ("assignees_remove", remove_assignee)):
         if split_values(values):
-            thread[name] = people.principal_ids(split_values(values))
+            thread[name] = people.principals(values)
     if milestone is not None:
-        thread["milestone"] = pulls.milestone_number(context, milestone)
+        thread["milestone"] = find_milestone(context, milestone)["number"]
     if remove_milestone:
         thread["milestone"] = None
-    add_ids = people.principal_ids(split_values(add_reviewer))
-    remove_ids = people.principal_ids(split_values(remove_reviewer))
+    add_ids = people.principals(add_reviewer)
+    remove_ids = people.principals(remove_reviewer)
     pull = target.pull
     patch = {
         key: change
@@ -1355,7 +1314,7 @@ def edit(
     client = context.client
     if patch:
         pull = _patch(target, patch)
-        _mentions(pull)
+        mentions_note(pull)
     if thread:
         meta_after = client.patch(context.path("threads", target.number), json=thread).json()
         pull = {**pull, **{k: meta_after[k] for k in ("labels", "assignees", "milestone")}}
@@ -1388,12 +1347,12 @@ def _print_checks(entries: list[dict[str, Any]]) -> None:
         heading = "Some checks are still pending"
     else:
         heading = "All checks were successful"
-    _print(heading)
-    _print(
+    print_line(heading)
+    print_line(
         f"{counts['fail']} failing, {counts['pass']} successful, 0 skipped, and "
         f"{counts['pending']} pending checks"
     )
-    _print()
+    print_line()
     order = {"fail": 0, "pending": 1, "pass": 2}
     rows = sorted(
         entries, key=lambda e: (order[pulls.check_bucket(e.get("state"))], str(e.get("context")))
@@ -1436,9 +1395,9 @@ def checks(
 ) -> None:
     """Show the commit statuses of a pull request's head: exit 1 failing, 8 pending."""
     if fail_fast and not watch:
-        raise UsageError("cannot use `--fail-fast` flag without `--watch` flag")
+        raise UsageError("--fail-fast works only with --watch.")
     if interval is not None and not watch:
-        raise UsageError("cannot use `--interval` flag without `--watch` flag")
+        raise UsageError("--interval works only with --watch.")
     selection = fields.selection(json_fields, CHECK_FIELDS)
     target = _target(value, repo, account, profile)
     delay = interval or 10
@@ -1559,11 +1518,8 @@ def lock(
     profile: str | None = profile_option(),
 ) -> None:
     """Lock a pull request's conversation: only people with triage access can comment."""
-    if reason is not None and reason not in _LOCK_REASONS:
-        raise UsageError(
-            f'invalid argument "{reason}" for "-r, --reason" flag: valid values are '
-            "{off_topic|resolved|spam|too_heated}"
-        )
+    if reason is not None:
+        choice(reason, "--reason", _LOCK_REASONS)
     target = _target(value, repo, account, profile)
     locked = target.context.client.put(
         target.context.path("threads", target.number, "lock"),
@@ -1629,16 +1585,16 @@ def _status_line(pull: dict[str, Any], conflicts: bool) -> str:
 
 
 def _status_section(title: str, items: list[dict[str, Any]], empty: str, conflicts: bool) -> None:
-    _print()
-    _print(title)
+    print_line()
+    print_line(title)
     if not items:
-        _print(f"  {empty}")
+        print_line(f"  {empty}")
         return
     for pull in items:
-        _print(f"  #{pull.get('number')}  {_title(pull)} [{pull.get('head_ref')}]")
+        print_line(f"  #{pull.get('number')}  {_title(pull)} [{pull.get('head_ref')}]")
         line = _status_line(pull, conflicts)
         if line:
-            _print(line)
+            print_line(line)
 
 
 @app.command("status")
@@ -1662,7 +1618,7 @@ def status(
         found = pulls.branch_pull(context, branch, fork_aware=not repo)
         if found is not None:
             current_context, current = found
-    me = People(context).my_principal_id()
+    me = People(context).my_principal()
     client = context.client
     mine = list_items(
         client, context.path("pulls"), {"state": "open", "author": me}, limit=_STATUS_LIMIT
@@ -1670,10 +1626,11 @@ def status(
     candidates = list_items(
         client, context.path("pulls"), {"state": "open", "reviewer": me}, limit=_STATUS_LIMIT
     )
-    names = selection.fields or tuple(PULL_FIELDS.names())
-    need_detail = not selection.active or not set(names) <= SUMMARY_FIELDS
-    if need_detail:
-        mine = [fetch_pull(context, int(item["number"])) for item in mine]
+    # Without --json, each line shows the review decision, which summaries leave out.
+    needed = ("reviewDecision",)
+    if selection.active:
+        needed = selection.fields or tuple(PULL_FIELDS.names())
+    mine = _details(context, mine, needed)
     review = [
         pull
         for pull in (fetch_pull(context, int(item["number"])) for item in candidates)
@@ -1693,19 +1650,21 @@ def status(
             }
         )
         return
-    _print(f"Relevant pull requests in {context.full_name}")
-    _print()
-    _print("Current branch")
+    print_line(f"Relevant pull requests in {context.full_name}")
+    print_line()
+    print_line("Current branch")
     if branch is None:
-        _print("  There is no current branch")
+        print_line("  There is no current branch")
     elif current is None:
-        _print(f"  There is no pull request associated with [{branch}]")
+        print_line(f"  There is no pull request associated with [{branch}]")
     else:
         prefix = "" if current_context.ref == context.ref else f"{current_context.full_name}"
-        _print(f"  {prefix}#{current.get('number')}  {_title(current)} [{current.get('head_ref')}]")
+        print_line(
+            f"  {prefix}#{current.get('number')}  {_title(current)} [{current.get('head_ref')}]"
+        )
         line = _status_line(current, conflict_status)
         if line:
-            _print(line)
+            print_line(line)
     _status_section("Created by you", mine, "You have no open pull requests", conflict_status)
     _status_section(
         "Requesting a code review from you",

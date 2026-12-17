@@ -12,9 +12,14 @@ import typer
 from .. import output
 from ..api import platform_path, segment
 from . import fields
-from .cli import CodeTyper, confirm, yes_option
+from .cli import (
+    CodeTyper,
+    choice,
+    confirm,
+    yes_option,
+)
 from .client import code_client
-from .errors import CodeError, UsageError, code_command
+from .errors import CodeError, code_command
 from .keyfiles import default_title, parse_ssh_public_key, read_key_input
 from .paging import list_items
 
@@ -80,11 +85,7 @@ def ssh_key_add(
     Private keys are refused before anything is sent. Prints the SHA-256
     fingerprint computed here and the one Ravenstash computed.
     """
-    if usage not in USAGES:
-        raise UsageError(
-            f'Invalid value for --type: "{usage}"; valid values are {", ".join(USAGES)}.',
-            details={"values": list(USAGES)},
-        )
+    choice(usage, "--type", USAGES)
     selection = fields.selection(None, SSH_KEY_FIELDS)
     public_key = parse_ssh_public_key(read_key_input(key_file, what="public key"))
     payload = {
@@ -126,7 +127,7 @@ def ssh_key_list(json_fields: str | None = fields.json_option()) -> None:
         output.note("No SSH keys in your account. Add one with `rvs ssh-key add`.")
         return
     output.table(
-        ["Title", "ID", "Fingerprint", "Type", "Usage", "Added", "Last used"],
+        ["TITLE", "ID", "FINGERPRINT", "TYPE", "USAGE", "ADDED", "LAST USED"],
         [
             [
                 str(key.get("title") or ""),

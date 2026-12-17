@@ -97,6 +97,7 @@ SUMMARY_KEYS = (
     "head_ref",
     "head_repository_ref",
     "hidden",
+    "html_url",
     "is_draft",
     "labels",
     "locked",
@@ -111,7 +112,7 @@ SUMMARY_KEYS = (
 
 
 def pull_summary(number: int = 7, **overrides: Any) -> dict[str, Any]:
-    """A pull request as listings send it (no body, URL, or review fields)."""
+    """A pull request as listings send it (no body or review fields)."""
     full = pull_request(number, **overrides)
     return {name: full[name] for name in SUMMARY_KEYS}
 
