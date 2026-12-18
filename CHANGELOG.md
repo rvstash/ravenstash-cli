@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-18
+
+Detailed release notes: [Ravenstash CLI 0.24.0](docs/releases/0.24.0.md).
+
 ### Added
 
 - `rvs art native init [uv|npm|pnpm]` pins a project to one Ravenstash repository or mirror, so everyone who installs it downloads through the same target. It writes the tool's own project configuration, with no credential: a `ravenstash` index with `default = true` in `uv.toml` or `pyproject.toml` (plus `publish-url` for a repository), or `registry=` in the project `.npmrc`. It then moves the lockfile once: `uv lock` through the target, listing any version that changes, or the registry addresses of `package-lock.json` and `npm-shrinkwrap.json`, keeping their integrity hashes and leaving packages of a scope that has its own registry. In a uv workspace it pins the workspace root. It shows every change and asks before writing; without a terminal it needs `--yes` with `--target` or a saved selection. Without `--target` it offers the repositories the project already uses, your selection, and a personal account's default mirror. `--dry-run` writes nothing, `--replace` replaces a default registry or index that is not Ravenstash, and a failed `uv lock` puts every file back. Running it again keeps the pin unless `--target` names another.
@@ -236,7 +240,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.23.1...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.24.0
 [0.23.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.23.1
 [0.23.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.23.0
 [0.22.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.22.0
