@@ -1,5 +1,7 @@
 """Export formats of `rvs secrets export`: golden files and byte-exact round trips."""
 
+import base64
+import dataclasses
 import json
 import os
 import random
@@ -19,6 +21,7 @@ GOLDEN = json.loads(
 )
 CANARIES: list[tuple[str, str]] = [(key, value) for key, value in GOLDEN["canaries"]]
 POSIX_CANARIES = [(key, value) for key, value in CANARIES if formats.is_posix_name(key)]
+PLANTED = "planted-value-6b1f0c4e"
 SH = shutil.which("sh") if os.name != "nt" else None
 needs_sh = pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 
@@ -441,3 +444,148 @@ def test_github_env_admits_allowed_names_and_skips_invalid_ones() -> None:
         "node_options": "--max-old-space-size=64"
     }
     assert (encoded.count, encoded.skipped) == (1, 1)
+
+
+# ── kubernetes ────────────────────────────────────────────────────────────────
+
+
+KUBERNETES_TARGET = formats.KubernetesTarget(**GOLDEN["kubernetes_target"])
+
+
+def kubernetes_values(data: bytes) -> dict[str, str]:
+    """The decoded ``data`` of a manifest, as the API server stores it."""
+    manifest = yaml.safe_load(data)
+    return {
+        key: base64.b64decode(value, validate=True).decode("utf-8")
+        for key, value in manifest["data"].items()
+    }
+
+
+def test_kubernetes_matches_its_golden_file() -> None:
+    encoded = formats.encode_kubernetes(CANARIES, KUBERNETES_TARGET)
+
+    assert encoded.data == GOLDEN["kubernetes"].encode("utf-8")
+    assert (encoded.count, encoded.skipped, encoded.warnings) == (len(CANARIES), 0, [])
+
+
+def test_kubernetes_describes_one_opaque_secret() -> None:
+    manifest = yaml.safe_load(formats.encode_kubernetes(CANARIES, KUBERNETES_TARGET).data)
+
+    assert {key: manifest[key] for key in ("apiVersion", "kind", "type")} == {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "type": "Opaque",
+    }
+    assert manifest["metadata"] == {
+        "name": "payments-api-env",
+        "namespace": "payments",
+        "labels": {"app.kubernetes.io/managed-by": "rvs"},
+        "annotations": {
+            "ravenstash.com/secrets-project": "sp_k7qf2m9d",
+            "ravenstash.com/secrets-environment": "se_4nhx8r2w",
+            # Every visited environment, in ref order.
+            "ravenstash.com/secrets-revision": "se_4nhx8r2w=7,se_6pjt3v5c=3",
+        },
+    }
+    assert list(manifest["data"]) == [key for key, _value in formats.sorted_pairs(CANARIES)]
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_kubernetes_reads_back_byte_for_byte(seed: int) -> None:
+    pairs = CANARIES + random_values(seed)
+
+    data = formats.encode_kubernetes(pairs, KUBERNETES_TARGET).data
+
+    assert kubernetes_values(data) == dict(pairs)
+
+
+def test_kubernetes_quotes_names_that_yaml_would_read_as_other_types() -> None:
+    target = dataclasses.replace(KUBERNETES_TARGET, name="true", namespace="123")
+    pairs = [("null", "1"), ("No", "2"), ("y", "3"), ("_1e3", "4")]
+
+    manifest = yaml.safe_load(formats.encode_kubernetes(pairs, target).data)
+
+    assert (manifest["metadata"]["name"], manifest["metadata"]["namespace"]) == ("true", "123")
+    assert set(manifest["data"]) == {"null", "No", "y", "_1e3"}
+
+
+def test_kubernetes_leaves_the_namespace_out_unless_given() -> None:
+    target = dataclasses.replace(KUBERNETES_TARGET, namespace=None)
+
+    data = formats.encode_kubernetes([("A", "1")], target).data
+
+    assert b"namespace" not in data
+    assert "namespace" not in yaml.safe_load(data)["metadata"]
+
+
+def test_an_empty_kubernetes_secret_has_empty_data() -> None:
+    data = formats.encode_kubernetes([], KUBERNETES_TARGET).data
+
+    assert data.endswith(b"type: Opaque\ndata: {}\n")
+    assert yaml.safe_load(data)["data"] == {}
+
+
+def test_kubernetes_keeps_names_run_refuses_and_warns_once() -> None:
+    pairs = [("NODE_OPTIONS", "--x"), ("LD_PRELOAD", "/x.so"), ("OK", "v")]
+
+    encoded = formats.encode_kubernetes(pairs, KUBERNETES_TARGET)
+
+    assert kubernetes_values(encoded.data) == dict(pairs)
+    assert encoded.warnings == [
+        "These keys are refused by rvs secrets run because they can load code or redirect "
+        "tools: LD_PRELOAD, NODE_OPTIONS. Whatever loads this file into a process environment "
+        "applies them."
+    ]
+
+
+def test_kubernetes_refuses_keys_over_253_characters_by_name_only() -> None:
+    longest = "K" * 253
+    too_long = "L" * 254
+    assert set(
+        kubernetes_values(formats.encode_kubernetes([(longest, "v")], KUBERNETES_TARGET).data)
+    ) == {longest}
+
+    with pytest.raises(SecretsError) as raised:
+        formats.encode_kubernetes([(too_long, PLANTED), ("OK", "v")], KUBERNETES_TARGET)
+
+    assert (raised.value.code, raised.value.exit_code) == ("FormatRefused", 1)
+    assert raised.value.details == {"keys": [too_long]}
+    assert too_long in str(raised.value)
+    assert PLANTED not in str(raised.value)
+
+
+def test_kubernetes_refuses_a_manifest_over_one_mebibyte() -> None:
+    # Base64 turns 3 bytes into 4: 12 values of 65,536 bytes take about 1,048,700 bytes.
+    pairs = [(f"BIG_{index:02d}", PLANTED[0] * 65_536) for index in range(12)]
+    assert len(formats.encode_kubernetes(pairs[:11], KUBERNETES_TARGET).data) < 1_048_576
+
+    with pytest.raises(SecretsError) as raised:
+        formats.encode_kubernetes(pairs, KUBERNETES_TARGET)
+
+    assert (raised.value.code, raised.value.exit_code) == ("FormatRefused", 1)
+    assert "at most 1,048,576 bytes in one Secret" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "subdomain", "label"),
+    [
+        ("payments-api-env", True, True),
+        ("a", True, True),
+        ("0", True, True),
+        ("api.v2", True, False),
+        ("a" * 63, True, True),
+        ("a" * 64, True, False),
+        ("a" * 253, True, False),
+        ("a" * 254, False, False),
+        ("Payments", False, False),
+        ("-api", False, False),
+        ("api-", False, False),
+        ("api..v2", False, False),
+        (".api", False, False),
+        ("api_env", False, False),
+        ("", False, False),
+    ],
+)
+def test_kubernetes_object_names(name: str, subdomain: bool, label: bool) -> None:
+    assert formats.is_dns1123_subdomain(name) is subdomain
+    assert formats.is_dns1123_label(name) is label

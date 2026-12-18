@@ -370,6 +370,7 @@ def test_set_json_names_the_change_set_never_the_value(token: FakeSecretsApi) ->
                 "result": "create",
                 "before_version": None,
                 "after_version": 1,
+                "after_kind": "literal",
             }
         ],
     }
@@ -986,7 +987,8 @@ def test_a_refused_preview_item_stops_before_the_question(
         assert "Nothing was changed; the preview refused these items:" in answer.stderr
         assert f"A at /: {reason}" in answer.stderr
     assert "[y/N]" not in answer.stderr
-    assert len(token.secrets_requests()) == 1
+    looked_up = 1 if result == "missing" and command in {"delete", "rollback"} else 0
+    assert len(token.secrets_requests()) == 1 + looked_up
 
 
 @pytest.mark.parametrize(
@@ -1005,7 +1007,9 @@ def test_a_refused_preview_item_has_its_code_in_json(
     error = stderr_json(answer)
     assert error["code"] == code
     assert error["details"]["keys"] == ["A"]
-    assert len(token.secrets_requests()) == 1
+    # A missing own key is looked up once more: an include may deliver it.
+    looked_up = ["/v0/secrets/describe"] if result == "missing" and command != "revert" else []
+    assert paths(token) == [paths(token)[0], *looked_up]
 
 
 def test_a_refused_import_preview_item_has_its_code_in_json(
@@ -1188,7 +1192,6 @@ def test_import_reads_standard_input_with_a_format(token: FakeSecretsApi) -> Non
         (["-", "--format", "dotenv"], "ConfirmationRequired", 1),
         (["secrets.env", "--format", "toml"], "UsageInvalid", 2),
         (["secrets.env", "--on-conflict", "merge"], "UsageInvalid", 2),
-        (["secrets.env", "--references", "template"], "UsageInvalid", 2),
         (["secrets.env", "--references", "other"], "UsageInvalid", 2),
         (["secrets.env", "--message", "m" * 501], "UsageInvalid", 2),
         (["missing.env", "--yes"], "InputInvalid", 1),

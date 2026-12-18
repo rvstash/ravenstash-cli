@@ -180,6 +180,68 @@ def linked_entry(context: ErrorContext, link: Link, resolved: dict) -> dict:
     return entry
 
 
+class ProjectNames:
+    """A project's ``resolve`` answer, requested at most once and only when needed.
+
+    Messages about templates and includes name environments by slug, and the
+    API names them by reference, so the answer maps one to the other.
+    """
+
+    def __init__(self, api: SecretsApi, project: str) -> None:
+        self.api = api
+        self.project = project
+        self._answer: dict[str, Any] | None = None
+
+    def answer(self) -> dict[str, Any]:
+        """The ``resolve`` answer; a refusal is raised."""
+        if self._answer is None:
+            self._answer = self.api.resolve(self.project)
+        return self._answer
+
+    def environment(self, ref: str) -> dict[str, Any]:
+        """Environment *ref* as ``resolve`` describes it; empty when it cannot be learned."""
+        import httpx2 as httpx
+
+        from ..client import ApiError
+
+        try:
+            answer = self.answer()
+        except ApiError, SecretsError, httpx.TransportError:
+            return {}
+        entry = find_environment(answer, ref)
+        return environment_of(entry) if entry is not None else {}
+
+    def slug(self, ref: str) -> str | None:
+        """The slug of environment *ref*, or ``None`` when it cannot be learned."""
+        slug = self.environment(ref).get("slug")
+        return slug if isinstance(slug, str) and slug else None
+
+    def label(self, ref: object) -> str:
+        """The slug of environment *ref*, else the reference itself."""
+        if not isinstance(ref, str) or not ref:
+            return "?"
+        return self.slug(ref) or ref
+
+    def composition_enabled(self) -> bool:
+        """Whether the server accepts templates and includes; an absent flag means no."""
+        return self.answer().get("composition_enabled") is True
+
+
+def project_names(context: ErrorContext, api: SecretsApi, selection: Selection) -> ProjectNames:
+    """The selected project's names, which the error copy uses too."""
+    names = ProjectNames(api, selection.project)
+    context.environment_slug = names.slug
+    return names
+
+
+def require_composition(names: ProjectNames) -> None:
+    """Stop with ``CompositionNotEnabled`` before sending a template or an include change."""
+    from .errors import composition_not_enabled
+
+    if not names.composition_enabled():
+        raise composition_not_enabled()
+
+
 # ── connecting ────────────────────────────────────────────────────────────────
 
 
@@ -264,4 +326,5 @@ def open_selection(
         account_ref=account_ref,
         trust_entry=selection.trust_entry,
     )
+    project_names(context, api, selection)
     return selection, api, credential

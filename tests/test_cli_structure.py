@@ -10,6 +10,7 @@ import typer
 from click import Context, unstyle
 from rvs import config as cfg_mod
 from rvs.cli import LAZY_COMMANDS, LazyCommand, app
+from rvs.secrets import SECRETS_COMMANDS_HIDDEN
 from typer.core import TyperGroup
 from typer.main import get_command
 from typer.testing import CliRunner
@@ -55,6 +56,7 @@ def test_root_help_exposes_clean_public_command_surface() -> None:
         "runtime",
         "art",
         "code",
+        "secrets",
     ):
         assert command in result.output
 
@@ -72,6 +74,7 @@ def test_root_help_groups_commands_by_ecosystem() -> None:
         ("Helm tools", ("helm",)),
         ("Artifact management", ("art",)),
         ("Git hosting", ("code",)),
+        ("Secrets management", ("secrets",)),
         (
             "Account and configuration",
             ("account", "auth", "gpg-key", "profile", "ssh-key", "status"),
@@ -101,37 +104,25 @@ def test_root_help_groups_commands_by_ecosystem() -> None:
     assert visible_commands == ordered_commands
 
 
-def test_secrets_group_is_registered_but_hidden() -> None:
+def test_secrets_is_visible_in_the_secrets_management_panel() -> None:
     root_command = get_command(app)
     assert isinstance(root_command, TyperGroup)
-    context = Context(root_command)
-    command = root_command.get_command(context, "secrets")
+    command = root_command.get_command(Context(root_command), "secrets")
 
+    assert SECRETS_COMMANDS_HIDDEN is False
     assert command is not None
-    assert getattr(command, "hidden", False) is True
+    assert getattr(command, "hidden", True) is False
     assert getattr(command, "rich_help_panel", None) == "Secrets management"
     help_output = unstyle(runner.invoke(app, ["--help"]).output)
-    assert "secrets" not in help_output.lower()
-    assert "Secrets management" not in help_output
+    # The panel sits between Git hosting and the account panel.
+    assert (
+        help_output.index("Git hosting")
+        < help_output.index("Secrets management")
+        < help_output.index("Account and configuration")
+    )
     group_help = runner.invoke(app, ["secrets", "--help"])
     assert group_help.exit_code == 0
     assert "init" in unstyle(group_help.output)
-
-
-def test_secrets_panel_sits_between_artifacts_and_account() -> None:
-    from rvs import cli
-
-    order = cli._HELP_PANEL_ORDER
-    assert (
-        order[cli.ARTIFACT_MANAGEMENT_PANEL]
-        < order[cli.SECRETS_MANAGEMENT_PANEL]
-        < order[cli.ACCOUNT_CONFIGURATION_PANEL]
-        < order[cli.SETUP_MAINTENANCE_PANEL]
-    )
-    root_command = get_command(app)
-    assert isinstance(root_command, TyperGroup)
-    names = root_command.list_commands(Context(root_command))
-    assert names.index("art") < names.index("secrets") < names.index("account")
 
 
 # Every command of the secrets group, by subgroup.
@@ -142,6 +133,7 @@ SECRETS_COMMANDS = {
         "list",
         "get",
         "export",
+        "example-env",
         "run",
         "set",
         "delete",
@@ -152,11 +144,13 @@ SECRETS_COMMANDS = {
         "project",
         "environment",
         "folder",
+        "include",
     ),
     ("change",): ("list", "show", "revert"),
+    ("include",): ("list", "add", "remove", "move"),
     ("project",): ("list", "show", "create"),
     ("environment",): ("list", "create"),
-    ("folder",): ("list", "create", "delete"),
+    ("folder",): ("list", "create", "rename", "delete"),
 }
 
 
@@ -171,24 +165,29 @@ def test_secrets_group_lists_every_command(group: tuple[str, ...]) -> None:
         assert runner.invoke(app, ["secrets", *group, name, "--help"]).exit_code == 0
 
 
-@pytest.mark.parametrize("name", ["secret", "sec", "secrts", "secretz", "env", "vault"])
+@pytest.mark.parametrize("name", ["secret", "sec", "env", "vault"])
 def test_secrets_group_has_no_aliases(name: str) -> None:
     root_command = get_command(app)
     assert isinstance(root_command, TyperGroup)
 
     assert root_command.get_command(Context(root_command), name) is None
     for arguments in ([name], [name, "--help"]):
-        result = runner.invoke(app, arguments)
-        assert result.exit_code == 2
-        # A typo suggestion would name the hidden group.
-        assert "secrets" not in result.output
+        assert runner.invoke(app, arguments).exit_code == 2
 
 
-def test_typo_suggestions_still_name_visible_commands() -> None:
-    result = runner.invoke(app, ["statu"])
+def test_typo_suggestions_never_name_a_hidden_group() -> None:
+    result = runner.invoke(app, ["integratio"])
 
     assert result.exit_code == 2
-    assert "Did you mean 'status'?" in unstyle(result.output)
+    assert "Did you mean" not in unstyle(result.output)
+
+
+@pytest.mark.parametrize(("typed", "suggested"), [("statu", "status"), ("secrts", "secrets")])
+def test_typo_suggestions_name_visible_commands(typed: str, suggested: str) -> None:
+    result = runner.invoke(app, [typed])
+
+    assert result.exit_code == 2
+    assert f"Did you mean '{suggested}'?" in unstyle(result.output)
 
 
 def test_context_commands_are_separated_from_auth_help() -> None:

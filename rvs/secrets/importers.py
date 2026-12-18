@@ -69,6 +69,7 @@ class Parsed:
     entries: list[Entry]
     shape: str
     warnings: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
 
 def invalid(
@@ -381,7 +382,9 @@ def parse_json(text: str) -> Parsed:
     if isinstance(document, dict):
         return Parsed(_json_object(document), JSON_OBJECT_SHAPE)
     if isinstance(document, list):
-        return Parsed(_json_array(document), JSON_ARRAY_SHAPE)
+        entries = _json_array(document)
+        notes = [note] if (note := _included_note(document)) is not None else []
+        return Parsed(entries, JSON_ARRAY_SHAPE, notes=notes)
     raise invalid(
         "A JSON import is an object of names and values, or an array of "
         "{key, value, comment} entries.",
@@ -446,6 +449,25 @@ def _hidden_values(names: list[str]) -> SecretsError:
         f"{count} {exported} (the exporting identity could not read them): {shown(names, LISTED_KEYS)}. "
         "Export again with an identity that can read every value.",
         reason="values_hidden",
+    )
+
+
+def _included_note(document: list[Any]) -> str | None:
+    """Entries with an empty ``secretPath`` came from a folder the exported one includes."""
+    included = [
+        _entry_name(element, index)
+        for index, element in enumerate(document, start=1)
+        if isinstance(element, dict) and element.get("secretPath") == ""
+    ]
+    if not included:
+        return None
+    count = len(included)
+    noun = "entry was" if count == 1 else "entries were"
+    pronoun = "it becomes an own key" if count == 1 else "they become own keys"
+    return (
+        f"{count} {noun} delivered by an include in the exported folder "
+        f"({shown(included, LISTED_KEYS)}); {pronoun} of this folder. To share them instead, "
+        "keep them in their own folder and run rvs secrets include add."
     )
 
 

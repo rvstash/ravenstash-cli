@@ -21,6 +21,7 @@ from .installations import Installation, write_receipt
 from .mesh import MESH_COMMANDS_HIDDEN
 from .native import commands as native_commands
 from .oci import commands as oci_commands
+from .secrets import SECRETS_COMMANDS_HIDDEN
 
 
 if TYPE_CHECKING:
@@ -143,9 +144,9 @@ LAZY_COMMANDS = (
     ),
     LazyCommand(
         "secrets",
-        "Manage secrets: projects, environments, folders and values.",
+        "Manage secrets: projects, environments, folders, and values.",
         SECRETS_MANAGEMENT_PANEL,
-        hidden=True,
+        hidden=SECRETS_COMMANDS_HIDDEN,
     ),
     LazyCommand(
         "update",

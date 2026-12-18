@@ -120,6 +120,14 @@ class Selection:
     trust: str | None = None
     trust_entry: TrustEntry | None = field(default=None, compare=False)
 
+    @property
+    def environment_label(self) -> str:
+        """The environment for messages: the link's display name, else the selector."""
+        link = self.link
+        if self.environment_source == LINK and link is not None and link.environment_slug:
+            return link.environment_slug
+        return self.environment
+
 
 def require_selection(
     *,

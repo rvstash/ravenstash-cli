@@ -1,0 +1,32 @@
+[
+  {
+    "id": "0193d0e2-7b6a-7c3e-9f00-000000000011",
+    "key": "DB_HOST",
+    "value": "db.example.test",
+    "comment": "",
+    "type": "shared",
+    "secretPath": "/",
+    "secretValueHidden": false,
+    "tags": []
+  },
+  {
+    "id": "0193d0e2-7b6a-7c3e-9f00-000000000012",
+    "key": "LOG_LEVEL",
+    "value": "info",
+    "comment": "",
+    "type": "shared",
+    "secretPath": "",
+    "secretValueHidden": false,
+    "tags": []
+  },
+  {
+    "id": "0193d0e2-7b6a-7c3e-9f00-000000000013",
+    "key": "LOG_FORMAT",
+    "value": "json",
+    "comment": "",
+    "type": "shared",
+    "secretPath": "",
+    "secretValueHidden": false,
+    "tags": []
+  }
+]

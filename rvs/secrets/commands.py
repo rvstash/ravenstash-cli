@@ -5,10 +5,14 @@ the command that needs it, so `rvs` starts quickly.
 """
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import typer
-from typer.core import TyperCommand
+
+# Typer vendors its own click; its usage errors are not ``click.UsageError``.
+from typer._click.exceptions import NoArgsIsHelpError
+from typer._click.exceptions import UsageError as ClickUsageError
+from typer.core import TyperCommand, TyperGroup
 
 from .context import (
     ask,
@@ -27,24 +31,67 @@ from .context import (
     owner_ref,
     project_label,
 )
-from .errors import ErrorContext, SecretsError, invalid_response, reported
+from .errors import (
+    LINK_INVALID,
+    LINK_NOT_WRITTEN,
+    NOT_FOUND,
+    ErrorContext,
+    SecretsError,
+    invalid_response,
+    reported,
+)
 
 
 if TYPE_CHECKING:
+    import subprocess
     from collections.abc import Callable, Sequence
 
-    from ..subprocesses import ChildStatus
+    from ..subprocesses import ChildStatus, SpawnError
     from . import changes as changes_mod
     from . import importers as importers_mod
     from .api import Bundle, Credential, SecretsApi
+    from .context import ProjectNames
+    from .envpolicy import ChildEnvironment
+    from .formats import Encoded
     from .link import Link
     from .selection import Selection
     from .trust import TrustEntry
 
 
+def _usage_error_json(exc: ClickUsageError) -> None:
+    """Under root ``--json``, print a usage error of Click as the error envelope (exit 2)."""
+    from .. import output
+    from .errors import USAGE_EXIT_CODE, USAGE_INVALID
+
+    if output.is_json() and not isinstance(exc, NoArgsIsHelpError):
+        output.fatal(
+            exc.format_message(), exit_code=USAGE_EXIT_CODE, fields={"code": USAGE_INVALID}
+        )
+
+
+class SecretsGroup(TyperGroup):
+    """The `rvs secrets` group: Click's usage errors of every subcommand follow root ``--json``."""
+
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
+        try:
+            return super().parse_args(ctx, args)
+        except ClickUsageError as exc:
+            _usage_error_json(exc)
+            raise
+
+    def invoke(self, ctx: typer.Context) -> Any:
+        # Subgroups and commands parse their arguments inside this call.
+        try:
+            return super().invoke(ctx)
+        except ClickUsageError as exc:
+            _usage_error_json(exc)
+            raise
+
+
 app = typer.Typer(
     name="secrets",
-    help="Manage secrets: projects, environments, folders and values.",
+    cls=SecretsGroup,
+    help="Manage secrets: projects, environments, folders, and values.",
     no_args_is_help=True,
 )
 
@@ -56,7 +103,8 @@ PATHS_HELP = (
     "Folder, such as /api; repeat for several (at most 20). Default: the linked folder, else /."
 )
 RECURSIVE_HELP = "Include the folders below each path."
-LINK_NOT_WRITTEN = "LinkNotWritten"
+NO_EXPAND_HELP = "Deliver templates as written, without replacing their references."
+NO_INCLUDES_HELP = "Only the folder's own keys, without the keys of the folders it includes."
 
 
 # ── init ──────────────────────────────────────────────────────────────────────
@@ -239,7 +287,7 @@ def _pick_project(api: SecretsApi) -> str:
         raise SecretsError(
             "No projects are visible to this account. Create one in the Ravenstash web app, "
             "or pass --account to choose another account.",
-            code="NotFound",
+            code=NOT_FOUND,
         )
 
     def label(project: dict) -> str:
@@ -284,7 +332,7 @@ def _pick_environment(resolved: dict) -> dict:
         raise SecretsError(
             f"{project_label(resolved)} has no environment a link may select; every one is "
             "restricted. Pass --project and --env on each command instead.",
-            code="NotFound",
+            code=NOT_FOUND,
         )
 
     def render(index: int) -> str:
@@ -396,7 +444,7 @@ def _link_here(
     written = link_mod.read_link_file(directory / link_mod.LINK_FILE_NAME)
     link = link_mod.parse_link(written) if written is not None else None
     if link is None:  # pragma: no cover - the file was just written
-        raise SecretsError("rvs.toml could not be read back.", code="LinkInvalid")
+        raise SecretsError("rvs.toml could not be read back.", code=LINK_INVALID)
     trusted = True
     try:
         trust.record(link, profile=credential.profile, account=owner_ref(resolved))
@@ -425,16 +473,6 @@ def _check_paths(paths: Sequence[str] | None) -> None:
         raise usage_error(f"Pass at most {MAX_BUNDLE_PATHS} --path values.", code=PATH_INVALID)
 
 
-def _environment_label(selection: Selection) -> str:
-    """The environment for messages: the link's display name, else the selector."""
-    from .selection import LINK
-
-    link = selection.link
-    if selection.environment_source == LINK and link is not None and link.environment_slug:
-        return link.environment_slug
-    return selection.environment
-
-
 @app.command("get")
 def get(
     key: str = typer.Argument(..., metavar="KEY", help="Name of the secret."),
@@ -442,6 +480,8 @@ def get(
     version: int | None = typer.Option(
         None, "--version", min=1, help="With --plain: print this earlier version."
     ),
+    no_expand: bool = typer.Option(False, "--no-expand", help=f"With --plain: {NO_EXPAND_HELP}"),
+    no_includes: bool = typer.Option(False, "--no-includes", help=NO_INCLUDES_HELP),
     project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
     environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
     path: str | None = typer.Option(None, "--path", help=PATH_HELP),
@@ -468,6 +508,10 @@ def get(
                 f"--version needs --plain; rvs secrets history {key} lists the versions.",
                 code=USAGE_INVALID,
             )
+        if no_expand and not plain:
+            raise usage_error(
+                "--no-expand needs --plain; without it the value is not read.", code=USAGE_INVALID
+            )
         if plain and output.is_json():
             raise usage_error(
                 "--plain writes raw bytes and cannot be combined with --json; use rvs secrets "
@@ -484,16 +528,28 @@ def get(
             account_ref=account_ref,
         )
         context.key = key
-        context.environment = _environment_label(selection)
+        context.environment = selection.environment_label
         where = f"{context.environment}:{selection.paths[0]}"
         if plain:
-            _print_value(api, selection, context, key=key, version=version, where=where)
+            _print_value(
+                api,
+                selection,
+                context,
+                key=key,
+                version=version,
+                where=where,
+                expand=not no_expand,
+                includes=not no_includes,
+            )
             return
         context.not_found = (
             f"No secret named {key} at {where}. It may be in another folder: "
             "rvs secrets list --recursive."
         )
-        _show_secret(api.describe(secret_body(selection, key)), key)
+        body = secret_body(selection, key)
+        if no_includes:
+            body["includes"] = False
+        _show_secret(api.describe(body), key, context)
 
 
 def _print_value(
@@ -504,13 +560,21 @@ def _print_value(
     key: str,
     version: int | None,
     where: str,
+    expand: bool = True,
+    includes: bool = True,
 ) -> None:
     from .api import secret_body
-    from .errors import NOT_FOUND
     from .writers import stdout_is_terminal, write_stdout
 
     if version is None:
-        bundle = api.read_bundle(selection, client_action="get", recursive=False, keys=[key])
+        bundle = api.read_bundle(
+            selection,
+            client_action="get",
+            recursive=False,
+            keys=[key],
+            includes=includes,
+            expand=expand,
+        )
         matches = [entry for entry in bundle.entries if entry.key.lower() == key.lower()]
         if not matches:
             label = f"{bundle.environment_slug}:{selection.paths[0]}"
@@ -526,7 +590,11 @@ def _print_value(
         context.not_found = (
             f"No version {version} of {key} at {where}. See rvs secrets history {key}."
         )
-        answer = api.version_value({**secret_body(selection, key), "version": version})
+        body = {**secret_body(selection, key), "version": version}
+        if not expand:
+            # An earlier version is always returned as stored; say so explicitly.
+            body["expand"] = False
+        answer = api.version_value(body)
         value = answer.get("value")
         if not isinstance(value, str):
             raise invalid_response()
@@ -536,7 +604,57 @@ def _print_value(
     write_stdout(data)
 
 
-def _show_secret(answer: dict, key: str) -> None:
+def _links_json(links: object, context: ErrorContext) -> list[dict]:
+    """References or dependents as metadata: kind, environment, path, and key."""
+    from .errors import place
+
+    shown: list[dict] = []
+    for link in links if isinstance(links, list) else []:
+        if not isinstance(link, dict):
+            continue
+        ref = link.get("environment_ref")
+        slug = context.environment_slug(ref) if context.environment_slug and ref else None
+        shown.append(
+            {
+                "kind": link.get("kind"),
+                "environment": {"ref": ref, "slug": slug},
+                "path": link.get("path"),
+                "key": link.get("key"),
+                "where": place(context, link),
+            }
+        )
+    return shown
+
+
+def _links_text(links: list[dict], total: object) -> str | None:
+    from .errors import listed
+
+    names = [
+        f"{link['where']} (include)" if link["kind"] == "include" else str(link["where"])
+        for link in links
+        if link["where"]
+    ]
+    return listed(names, total) or None
+
+
+def _source_json(source: object, context: ErrorContext) -> dict | None:
+    found = obj(source)
+    if not found:
+        return None
+    ref = found.get("environment_ref")
+    slug = context.environment_slug(ref) if context.environment_slug and ref else None
+    return {"environment": {"ref": ref, "slug": slug}, "path": found.get("path")}
+
+
+def _include_label(source: dict | None) -> str:
+    if source is None:
+        return "?"
+    environment = source["environment"]
+    return f"{environment['slug'] or environment['ref'] or '?'}:{source['path'] or '/'}"
+
+
+def _show_secret(answer: dict, key: str, context: ErrorContext) -> None:
+    """A secret's metadata: never its value, and never the text of a template."""
     from .. import output
     from .writers import write_json
 
@@ -544,6 +662,10 @@ def _show_secret(answer: dict, key: str) -> None:
     if not isinstance(secret.get("key"), str):
         raise invalid_response()
     actor = obj(secret.get("updated_by"))
+    origin = secret.get("origin") or "own"
+    source = _source_json(secret.get("source"), context) if origin == "include" else None
+    references = _links_json(secret.get("references"), context)
+    used_by = _links_json(secret.get("used_by"), context)
     if output.is_json():
         write_json(
             {
@@ -552,7 +674,12 @@ def _show_secret(answer: dict, key: str) -> None:
                 "masked": True,
                 "kind": secret.get("kind"),
                 "version": secret.get("version"),
-                "origin": secret.get("origin") or "own",
+                "origin": origin,
+                "source": source,
+                "references": [_without_where(link) for link in references],
+                "references_total": secret.get("references_total", len(references)),
+                "used_by": [_without_where(link) for link in used_by],
+                "used_by_total": secret.get("used_by_total", len(used_by)),
                 "comment": secret.get("comment"),
                 "updated_at": secret.get("updated_at"),
                 "updated_by": actor or None,
@@ -564,19 +691,32 @@ def _show_secret(answer: dict, key: str) -> None:
     if updated and isinstance(label, str) and label:
         updated = f"{updated} by {label}"
     comment = secret.get("comment")
+    kind = str(secret.get("kind") or "literal")
     output.kv(
         {
             "Key": secret["key"],
             "Path": str(secret.get("path") or "/"),
-            "Kind": str(secret.get("kind") or "literal"),
+            "Kind": kind,
+            "Origin": f"included from {_include_label(source)}" if origin == "include" else "own",
             "Version": str(secret.get("version") or "-"),
             "Comment": comment if isinstance(comment, str) and comment else None,
             "Updated": updated,
+            "References": _links_text(references, secret.get("references_total")),
+            "Used by": _links_text(used_by, secret.get("used_by_total")),
             "Value": "not shown",
         }
     )
     if secret["key"] != key:
         output.note(f"Stored as {secret['key']}; you typed {key}.")
+    if origin == "include":
+        output.note(
+            f"{secret['key']} is included from {_include_label(source)}; change it there, or "
+            "remove the include."
+        )
+
+
+def _without_where(link: dict) -> dict:
+    return {name: value for name, value in link.items() if name != "where"}
 
 
 # ── export ────────────────────────────────────────────────────────────────────
@@ -655,15 +795,37 @@ def _git_warning(file: Path) -> str | None:
 @app.command("export")
 def export(
     format_name: str = typer.Option(
-        "dotenv", "--format", help="dotenv (default), dotenv-export, json, yaml, or github-env."
+        "dotenv",
+        "--format",
+        help="dotenv (default), dotenv-export, json, yaml, github-env, or kubernetes.",
     ),
     output_file: Path | None = typer.Option(
         None, "--output", "-o", help="Write this file, readable only by you, instead of stdout."
+    ),
+    resource_name: str | None = typer.Option(
+        None,
+        "--resource-name",
+        metavar="NAME",
+        help="kubernetes: the name of the Secret (required).",
+    ),
+    kube_namespace: str | None = typer.Option(
+        None,
+        "--kube-namespace",
+        metavar="NAMESPACE",
+        help="kubernetes: the namespace of the Secret. Default: none in the manifest.",
     ),
     project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
     environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
     paths: list[str] | None = typer.Option(None, "--path", help=PATHS_HELP),
     recursive: bool = typer.Option(False, "--recursive", help=RECURSIVE_HELP),
+    keys: list[str] | None = typer.Option(
+        None,
+        "--key",
+        metavar="KEY",
+        help="Export only this secret; repeat for each (at most 50). Each must exist.",
+    ),
+    no_expand: bool = typer.Option(False, "--no-expand", help=NO_EXPAND_HELP),
+    no_includes: bool = typer.Option(False, "--no-includes", help=NO_INCLUDES_HELP),
     skip_invalid_names: bool = typer.Option(
         False,
         "--skip-invalid-names",
@@ -682,17 +844,18 @@ def export(
         None, "--account-ref", help="Typed account reference.", hidden=True
     ),
 ) -> None:
-    """Write the secrets of an environment as dotenv, JSON, YAML, or into a GitHub job.
+    """Write secrets as dotenv, JSON, YAML, a Kubernetes Secret, or into a GitHub job.
 
     The output holds secret values: keep it out of version control and logs.
     github-env adds the secrets to the environment of the later steps of a
-    GitHub Actions job and masks every value in the job's log.
+    GitHub Actions job and masks every value in the job's log. kubernetes
+    writes a Secret manifest for kubectl apply --server-side.
     """
     import os
 
     from .. import output
     from .errors import FORMAT_REFUSED, USAGE_INVALID, usage_error
-    from .formats import FORMATS, GITHUB_ENV
+    from .formats import FORMATS, GITHUB_ENV, KUBERNETES
 
     context = ErrorContext()
     with reported(context):
@@ -704,6 +867,13 @@ def export(
                 "every key.",
                 code=USAGE_INVALID,
             )
+        if format_name == KUBERNETES:
+            _check_kubernetes_names(resource_name, kube_namespace)
+        elif resource_name is not None or kube_namespace is not None:
+            raise usage_error(
+                "--resource-name and --kube-namespace apply only to --format kubernetes.",
+                code=USAGE_INVALID,
+            )
         if output.is_json() and output_file is None:
             raise usage_error(
                 "With --json, rvs secrets export needs -o FILE: the JSON result describes the "
@@ -711,6 +881,7 @@ def export(
                 code=USAGE_INVALID,
             )
         _check_paths(paths)
+        wanted = _check_keys(keys)
         github_env: Path | None = None
         if format_name == GITHUB_ENV:
             if output_file is not None:
@@ -730,14 +901,108 @@ def export(
             account=account,
             account_ref=account_ref,
         )
-        context.environment = _environment_label(selection)
-        bundle = api.read_bundle(selection, client_action="export", recursive=recursive)
+        context.environment = selection.environment_label
+        bundle = api.read_bundle(
+            selection,
+            client_action="export",
+            recursive=recursive,
+            keys=wanted,
+            includes=not no_includes,
+            expand=not no_expand,
+        )
+        if wanted is not None:
+            _require_keys(bundle, wanted, selection)
         if github_env is not None:
             _export_github_env(
                 bundle, github_env, allowed=allow_env or (), skip_invalid_names=skip_invalid_names
             )
             return
-        _export_file(bundle, format_name, output_file, skip_invalid_names=skip_invalid_names)
+        if format_name == KUBERNETES:
+            assert resource_name is not None
+            encoded = _encode_kubernetes(bundle, resource_name, kube_namespace)
+        else:
+            from .formats import encode
+
+            encoded = encode(format_name, bundle.pairs(), skip_invalid_names=skip_invalid_names)
+        _export_file(bundle, format_name, output_file, encoded)
+
+
+def _check_keys(keys: Sequence[str] | None) -> list[str] | None:
+    """The --key names, each once ignoring case; ``None`` exports every key."""
+    from .api import MAX_BUNDLE_KEYS, check_key
+    from .errors import USAGE_INVALID, usage_error
+
+    if not keys:
+        return None
+    wanted: dict[str, str] = {}
+    for key in keys:
+        wanted.setdefault(check_key(key).lower(), key)
+    if len(wanted) > MAX_BUNDLE_KEYS:
+        raise usage_error(f"Pass at most {MAX_BUNDLE_KEYS} --key values.", code=USAGE_INVALID)
+    return list(wanted.values())
+
+
+def _require_keys(bundle: Bundle, wanted: Sequence[str], selection: Selection) -> None:
+    """Refuse an export that lacks a --key secret, before anything is written."""
+    from .envpolicy import shown
+
+    found = {entry.key.lower() for entry in bundle.entries}
+    missing = [key for key in wanted if key.lower() not in found]
+    if missing:
+        where = f"{bundle.environment_slug or selection.environment}:{', '.join(selection.paths)}"
+        noun = "secret named" if len(missing) == 1 else "secrets named"
+        raise SecretsError(
+            f"No {noun} {shown(missing)} at {where}; nothing was written. They may be in "
+            "another folder: rvs secrets list --recursive.",
+            code=NOT_FOUND,
+            details={"keys": missing},
+        )
+
+
+def _check_kubernetes_names(resource_name: str | None, kube_namespace: str | None) -> None:
+    """``--resource-name`` (required) and ``--kube-namespace`` of a kubernetes export."""
+    from .errors import USAGE_INVALID, usage_error
+    from .formats import is_dns1123_label, is_dns1123_subdomain
+
+    if resource_name is None:
+        raise usage_error(
+            "--format kubernetes needs --resource-name NAME, the name of the Secret.",
+            code=USAGE_INVALID,
+        )
+    if not is_dns1123_subdomain(resource_name):
+        raise usage_error(
+            "--resource-name must be a Kubernetes object name: at most 253 lowercase letters, "
+            "digits, '-' or '.', starting and ending with a letter or digit.",
+            code=USAGE_INVALID,
+        )
+    if kube_namespace is not None and not is_dns1123_label(kube_namespace):
+        raise usage_error(
+            "--kube-namespace must be a Kubernetes namespace name: at most 63 lowercase "
+            "letters, digits or '-', starting and ending with a letter or digit.",
+            code=USAGE_INVALID,
+        )
+
+
+def _encode_kubernetes(bundle: Bundle, name: str, namespace: str | None) -> Encoded:
+    """The Secret manifest of *bundle*; the references come from the bundle answer."""
+    from .formats import KubernetesTarget, encode_kubernetes
+
+    revision = {
+        ref: value
+        for ref, value in bundle.revision.items()
+        if isinstance(value, int) and not isinstance(value, bool)
+    }
+    project_ref, environment_ref = bundle.project_ref, bundle.environment_ref
+    if project_ref is None or environment_ref is None or len(revision) != len(bundle.revision):
+        raise invalid_response("bundle")
+    target = KubernetesTarget(
+        name=name,
+        namespace=namespace,
+        project_ref=project_ref,
+        environment_ref=environment_ref,
+        revision=revision,
+    )
+    return encode_kubernetes(bundle.pairs(), target)
 
 
 def _export_github_env(
@@ -765,14 +1030,12 @@ def _export_github_env(
 
 
 def _export_file(
-    bundle: Bundle, format_name: str, output_file: Path | None, *, skip_invalid_names: bool
+    bundle: Bundle, format_name: str, output_file: Path | None, encoded: Encoded
 ) -> None:
     from .. import output
     from ..subprocesses import terminate_after_cleanup
-    from .formats import encode
     from .writers import stdout_file_mode, write_file, write_json, write_stdout
 
-    encoded = encode(format_name, bundle.pairs(), skip_invalid_names=skip_invalid_names)
     if output_file is None:
         write_stdout(encoded.data)
         for warning in encoded.warnings:
@@ -814,6 +1077,8 @@ def _export_file(
 
 # ── run ───────────────────────────────────────────────────────────────────────
 
+WATCH_INTERVAL_DEFAULT = 10
+WATCH_INTERVAL_MIN = 5
 _RUN_PROGRAM = "rvs_secrets_run_program"
 _RUN_STRAY = "rvs_secrets_run_stray"
 RUN_USAGE = "rvs secrets run [options] -- CMD"
@@ -864,6 +1129,8 @@ def run(
     environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
     paths: list[str] | None = typer.Option(None, "--path", help=PATHS_HELP),
     recursive: bool = typer.Option(False, "--recursive", help=RECURSIVE_HELP),
+    no_expand: bool = typer.Option(False, "--no-expand", help=NO_EXPAND_HELP),
+    no_includes: bool = typer.Option(False, "--no-includes", help=NO_INCLUDES_HELP),
     preserve_env: bool = typer.Option(
         False,
         "--preserve-env",
@@ -874,6 +1141,21 @@ def run(
         "--allow-env",
         metavar="NAME",
         help="Admit a secret whose name run refuses, such as NODE_OPTIONS; repeat for each.",
+    ),
+    watch: bool = typer.Option(
+        False,
+        "--watch",
+        help="Restart the program when its secrets change. Checks revisions, not values.",
+    ),
+    watch_interval: int | None = typer.Option(
+        None,
+        "--watch-interval",
+        metavar="SECONDS",
+        min=WATCH_INTERVAL_MIN,
+        help=(
+            f"With --watch: seconds between checks, at least {WATCH_INTERVAL_MIN}. "
+            f"Default: {WATCH_INTERVAL_DEFAULT}."
+        ),
     ),
     profile: str | None = typer.Option(None, "--profile", "-p"),
     account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
@@ -887,6 +1169,15 @@ def run(
     No shell is involved and values never appear on a command line. The
     program does not receive the credentials rvs signs in with, and it exits
     with its own status.
+
+    With --watch, rvs checks the revisions of the environments the read
+    visited (the selected one, the sources of its includes, and the
+    environments its templates reference) without reading values. After a
+    change it reads the secrets again, which is audited like any read, and
+    restarts the program when its variables differ: SIGTERM, then SIGKILL
+    after 10 seconds; on Windows the program is ended at once. A change
+    elsewhere in those environments costs a read but no restart. When a read
+    fails, the program keeps its values. Ctrl-C or SIGTERM ends the watch.
     """
     from ..subprocesses import exit_like
 
@@ -894,6 +1185,10 @@ def run(
     with reported(context):
         argv = _run_program(ctx)
         _check_paths(paths)
+        if watch_interval is not None and not watch:
+            from .errors import USAGE_INVALID, usage_error
+
+            raise usage_error("--watch-interval needs --watch.", code=USAGE_INVALID)
         selection, api, _credential = open_selection(
             context,
             profile=profile,
@@ -903,46 +1198,159 @@ def run(
             account=account,
             account_ref=account_ref,
         )
-        context.environment = _environment_label(selection)
-        bundle = api.read_bundle(selection, client_action="run", recursive=recursive)
+        context.environment = selection.environment_label
+
+        def read() -> Bundle:
+            return api.read_bundle(
+                selection,
+                client_action="run",
+                recursive=recursive,
+                includes=not no_includes,
+                expand=not no_expand,
+            )
+
+        bundle = read()
         context.environment = bundle.environment_slug or context.environment
-        status = _start(bundle, argv, allowed=allow_env or (), preserve=preserve_env)
+        allowed = allow_env or ()
+        if watch:
+            interval = watch_interval or WATCH_INTERVAL_DEFAULT
+            status = _watch(
+                api,
+                context,
+                bundle,
+                argv,
+                read=read,
+                allowed=allowed,
+                preserve=preserve_env,
+                interval=interval,
+            )
+        else:
+            status = _start(bundle, argv, allowed=allowed, preserve=preserve_env)
     exit_like(status)
+
+
+def _prepare(
+    bundle: Bundle, argv: list[str], *, allowed: Sequence[str], preserve: bool
+) -> ChildEnvironment:
+    """Check the bundle against the policy and build the program's environment."""
+    from . import envpolicy
+
+    return envpolicy.prepare(bundle.pairs(), argv, allowed=allowed, preserve=preserve)
+
+
+def _program_argv(argv: list[str], child: ChildEnvironment) -> list[str]:
+    """The command line to start, after the notes about the environment."""
+    import os
+
+    from .. import output
+    from ..subprocesses import command_not_found, find_program
+    from . import envpolicy
+
+    if os.name == "nt":
+        # Windows would search rvs.exe's directory and the working directory first.
+        program = find_program(argv[0], child.variables)  # type: ignore[arg-type]
+        if program is None:
+            raise command_not_found(argv[0])
+        argv = [program, *argv[1:]]
+    for line in envpolicy.notes(child):
+        output.note(line)
+    return argv
+
+
+def _spawn_failed(exc: SpawnError, child: ChildEnvironment, argv: list[str]) -> SecretsError:
+    import os
+
+    from ..subprocesses import ENVIRONMENT_TOO_LARGE
+    from . import envpolicy
+
+    if exc.code == ENVIRONMENT_TOO_LARGE and os.name != "nt":
+        size = envpolicy.posix_size(child.variables, argv)  # type: ignore[arg-type]
+        limit = envpolicy.argument_limit(envpolicy.arg_max())
+        return envpolicy.too_large(size, limit)
+    return SecretsError(str(exc), code=exc.code, exit_code=exc.exit_code)
 
 
 def _start(
     bundle: Bundle, argv: list[str], *, allowed: Sequence[str], preserve: bool
 ) -> ChildStatus:
     """Check the bundle against the policy, then start the program and wait for it."""
-    import os
+    from ..subprocesses import SpawnError, spawn_and_wait
 
-    from .. import output
-    from ..subprocesses import (
-        ENVIRONMENT_TOO_LARGE,
-        SpawnError,
-        command_not_found,
-        find_program,
-        spawn_and_wait,
-    )
-    from . import envpolicy
-
-    child = envpolicy.prepare(bundle.pairs(), argv, allowed=allowed, preserve=preserve)
+    child = _prepare(bundle, argv, allowed=allowed, preserve=preserve)
     try:
-        if os.name == "nt":
-            # Windows would search rvs.exe's directory and the working directory first.
-            program = find_program(argv[0], child.variables)  # type: ignore[arg-type]
-            if program is None:
-                raise command_not_found(argv[0])
-            argv = [program, *argv[1:]]
-        for line in envpolicy.notes(child):
-            output.note(line)
-        return spawn_and_wait(argv, child.variables)
+        return spawn_and_wait(_program_argv(argv, child), child.variables)
     except SpawnError as exc:
-        if exc.code == ENVIRONMENT_TOO_LARGE and os.name != "nt":
-            size = envpolicy.posix_size(child.variables, argv)  # type: ignore[arg-type]
-            limit = envpolicy.argument_limit(envpolicy.arg_max())
-            raise envpolicy.too_large(size, limit) from None
-        raise SecretsError(str(exc), code=exc.code, exit_code=exc.exit_code) from None
+        raise _spawn_failed(exc, child, argv) from None
+
+
+def _watch(
+    api: SecretsApi,
+    context: ErrorContext,
+    bundle: Bundle,
+    argv: list[str],
+    *,
+    read: Callable[[], Bundle],
+    allowed: Sequence[str],
+    preserve: bool,
+    interval: int,
+) -> ChildStatus:
+    """Start the program, then restart it whenever its secrets change (see `watch`)."""
+    from .. import output
+    from ..subprocesses import SpawnError
+    from .envpolicy import shown
+    from .watch import (
+        Revisions,
+        SecretsWatch,
+        listed_revisions,
+        read_revisions,
+        start_program,
+        supervise,
+    )
+
+    read_at = read_revisions(bundle)
+    project_ref = bundle.project_ref
+    assert project_ref is not None
+    # One metadata read before the program starts: a watch that cannot see
+    # changes stops here instead of running unwatched.
+    resolved = api.resolve(project_ref)
+    listed_revisions(resolved)
+    child = _prepare(bundle, argv, allowed=allowed, preserve=preserve)
+
+    def prepare(changed: Bundle) -> ChildEnvironment:
+        return _prepare(changed, argv, allowed=allowed, preserve=preserve)
+
+    def start(environment: ChildEnvironment) -> subprocess.Popen[bytes]:
+        try:
+            return start_program(_program_argv(argv, environment), environment.variables)
+        except SpawnError as exc:
+            raise _spawn_failed(exc, environment, argv) from None
+
+    def restarting() -> None:
+        output.note(f"The secrets changed; restarting {argv[0]}.")
+
+    watch = SecretsWatch(
+        api=api,
+        project_ref=project_ref,
+        context=context,
+        read=read,
+        prepare=prepare,
+        current=child,
+        revisions=Revisions(read_at),
+        interval=float(interval),
+    )
+    slugs = [_watched_slug(resolved, ref) for ref in read_at]
+    noun = "environment" if len(slugs) == 1 else "environments"
+    output.note(
+        f"Watching the {noun} {shown(slugs)} every {interval} seconds; the program restarts "
+        "when its secrets change."
+    )
+    return supervise(start, child, watch, restarting=restarting)
+
+
+def _watched_slug(resolved: dict, ref: str) -> str:
+    entry = find_environment(resolved, ref)
+    slug = environment_of(entry).get("slug") if entry is not None else None
+    return slug if isinstance(slug, str) and slug else ref
 
 
 # ── writes: set, delete, rollback ─────────────────────────────────────────────
@@ -971,7 +1379,7 @@ def _write_target(
         account=account,
         account_ref=account_ref,
     )
-    context.environment = _environment_label(selection)
+    context.environment = selection.environment_label
     context.path = selection.paths[0]
     return selection, api
 
@@ -1029,6 +1437,12 @@ def set_secret(
     keep_value: bool = typer.Option(
         False, "--keep-value", help="With --comment: change only the comment."
     ),
+    template: bool = typer.Option(
+        False,
+        "--template",
+        help="Store a template: when it is read, the service replaces ${KEY}, ${ENV.KEY} and "
+        "${ENV.FOLDER.KEY} with those secrets.",
+    ),
     create_path: bool = typer.Option(
         False, "--create-path", help="Create the folder and its parents when they are missing."
     ),
@@ -1052,10 +1466,12 @@ def set_secret(
 
     Values are never accepted on the command line. Without --stdin or --file,
     rvs asks for the value with hidden input. Each change makes a new version.
+    A new value without --template is stored as a literal, exactly as written.
     """
-    from . import changes
+    from . import changes, templates
     from .api import check_key
-    from .errors import VALUE_ON_COMMAND_LINE, usage_error
+    from .context import project_names, require_composition
+    from .errors import USAGE_INVALID, VALUE_ON_COMMAND_LINE, usage_error
 
     context = ErrorContext()
     with reported(context):
@@ -1063,6 +1479,11 @@ def set_secret(
             # The message never repeats the arguments: they may be the value.
             raise usage_error(changes.VALUE_ON_COMMAND_LINE_MESSAGE, code=VALUE_ON_COMMAND_LINE)
         check_key(key)
+        if template and keep_value:
+            raise usage_error(
+                "--template stores a new value; it cannot be combined with --keep-value.",
+                code=USAGE_INVALID,
+            )
         changes.check_comment(comment)
         changes.check_message(message)
         changes.check_value_sources(stdin=stdin, file=file, keep_value=keep_value, comment=comment)
@@ -1076,27 +1497,22 @@ def set_secret(
             account_ref=account_ref,
         )
         context.key = key
+        if template:
+            require_composition(project_names(context, api, selection))
         value = None if keep_value else changes.read_value(key, stdin=stdin, file=file)
+        if template and value is not None:
+            templates.check(key, value)
         item: dict[str, object] = {"op": "secret.set", "path": selection.paths[0], "key": key}
         if value is not None:
             item["value"] = value
+        if template:
+            item["kind"] = templates.TEMPLATE
         if comment is not None:
             item["comment"] = comment
         if create_path:
             item["create_path"] = True
         result = _set_with_case_rule(api, selection, context, item, message=message, yes=yes)
         _report_set(result, selection, key=key, comment_only=keep_value)
-
-
-def _stored_key(details: object) -> str | None:
-    if not isinstance(details, dict):
-        return None
-    stored = details.get("stored_key")
-    conflicts = details.get("conflicts")
-    if not isinstance(stored, str) and isinstance(conflicts, list) and conflicts:
-        first = conflicts[0]
-        stored = first.get("stored_key") if isinstance(first, dict) else None
-    return stored if isinstance(stored, str) and stored else None
 
 
 def _set_with_case_rule(
@@ -1115,7 +1531,7 @@ def _set_with_case_rule(
     """
     from ..client import ApiError
     from . import changes
-    from .errors import CANCELLED
+    from .errors import CANCELLED, stored_key
 
     if yes:
         item["allow_case_mismatch"] = True
@@ -1124,7 +1540,7 @@ def _set_with_case_rule(
     except ApiError as exc:
         if exc.code != "KeyCaseConflict" or yes or not interactive():
             raise
-        stored = _stored_key(exc.detail) or "a secret"
+        stored = stored_key(exc.detail) or "a secret"
     place = f"{context.environment}:{selection.paths[0]}"
     if not ask(
         f"A secret named {stored} already exists at {place} (you typed {item['key']}). "
@@ -1142,18 +1558,76 @@ def _report_set(
     from . import changes
     from .writers import write_json
 
-    if output.is_json():
-        write_json(changes.result_json(result, selection))
-        return
     item = result.items[0] if result.items else {}
     stored = item.get("key") if isinstance(item.get("key"), str) else key
+    if output.is_json():
+        write_json(changes.result_json(result, selection))
+        _literal_notice(item, str(stored))
+        return
     verb = {"create": "Created", "unchanged": "Unchanged"}.get(str(item.get("result")), "Updated")
     version = changes.version_of(item)
-    suffix = f" (version {version})" if version is not None else ""
+    details = [f"version {version}"] if version is not None else []
+    if item.get("after_kind") == "template":
+        details.append("template")
+    suffix = f" ({', '.join(details)})" if details else ""
     what = f"the comment of {stored}" if comment_only and verb == "Updated" else stored
     output.success(f"{verb} {what} in {changes.where(selection, result)}{suffix}.")
     if stored != key:
         output.note(f"Stored as {stored}; you typed {key}.")
+    _literal_notice(item, str(stored))
+
+
+def _literal_notice(item: dict, key: str) -> None:
+    """Say so when a new value turned a template into a literal."""
+    from .. import output
+
+    if item.get("before_kind") == "template" and item.get("after_kind") == "literal":
+        output.note(
+            f"{key} was a template; this version is a literal. Pass --template to keep it a "
+            "template."
+        )
+
+
+def _included_only(
+    api: SecretsApi, selection: Selection, context: ErrorContext, key: str
+) -> SecretsError | None:
+    """The refusal for a key the folder only includes: it is changed in its own folder.
+
+    ``history``, ``rollback`` and ``delete`` act on the folder's own keys. When
+    one finds no such key, the description says whether an include delivers it.
+    """
+    import httpx2 as httpx
+
+    from ..client import ApiError
+    from .api import secret_body
+    from .errors import KEY_INCLUDED
+
+    try:
+        answer = api.describe(secret_body(selection, key))
+    except ApiError, SecretsError, httpx.TransportError:
+        return None
+    secret = obj(answer.get("secret"))
+    if secret.get("origin") != "include":
+        return None
+    source = _source_json(secret.get("source"), context)
+    stored = secret.get("key") if isinstance(secret.get("key"), str) else key
+    return SecretsError(
+        f"{stored} is included from {_include_label(source)}; change it there, or remove the "
+        "include.",
+        code=KEY_INCLUDED,
+        details={"keys": [stored], "source": source},
+    )
+
+
+def _refuse_included(
+    api: SecretsApi, selection: Selection, context: ErrorContext, keys: Sequence[str]
+) -> None:
+    """Stop with the include refusal for the first of *keys* an include delivers."""
+    from . import changes
+
+    for key in keys[: changes.LISTED]:
+        if (refusal := _included_only(api, selection, context, key)) is not None:
+            raise refusal
 
 
 @app.command("delete")
@@ -1195,10 +1669,14 @@ def delete(
         )
         if len(names) == 1:
             context.key = names[0]
+        else:
+            context.subject = "These secrets"
         folder = selection.paths[0]
         items = [{"op": "secret.delete", "path": folder, "key": key} for key in names]
         preview = changes.send(api, selection, items, dry_run=True, message=message)
-        changes.stop_on_problems(preview)
+        missing = [str(item.get("key")) for item in preview.with_result("missing")]
+        _refuse_included(api, selection, context, missing)
+        changes.stop_on_problems(preview, context=context)
         deleted = [
             str(item["key"]) for item in preview.items if isinstance(item.get("key"), str)
         ] or names
@@ -1251,7 +1729,6 @@ def rollback(
     from .. import output
     from . import changes
     from .api import check_key
-    from .errors import NOT_FOUND
     from .writers import write_json
 
     context = ErrorContext()
@@ -1273,12 +1750,13 @@ def rollback(
         ]
         preview = changes.send(api, selection, items, dry_run=True, message=message)
         if preview.with_result("missing"):
+            _refuse_included(api, selection, context, [key])
             raise SecretsError(
                 f"{key} has no version {to}. See rvs secrets history {key}.",
                 code=NOT_FOUND,
                 details={"keys": [key]},
             )
-        changes.stop_on_problems(preview)
+        changes.stop_on_problems(preview, context=context)
         item = preview.items[0] if preview.items else {}
         stored = item.get("key") if isinstance(item.get("key"), str) else key
         after = item.get("after_version")
@@ -1337,6 +1815,7 @@ def history(
 ) -> None:
     """List the versions of a secret, newest first. Values are not shown."""
     from .. import output
+    from ..client import ApiError
     from .api import check_key, secret_body
     from .writers import write_json
 
@@ -1358,7 +1837,12 @@ def history(
             f"No secret named {key} at {context.environment}:{folder}. It may be in another "
             "folder: rvs secrets list --recursive."
         )
-        answer = api.versions({**secret_body(selection, key), "limit": limit})
+        try:
+            answer = api.versions({**secret_body(selection, key), "limit": limit})
+        except ApiError as exc:
+            if exc.status_code == 404:
+                _refuse_included(api, selection, context, [key])
+            raise
         versions = answer.get("versions")
         if not isinstance(versions, list) or not all(isinstance(v, dict) for v in versions):
             raise invalid_response()
@@ -1386,10 +1870,12 @@ def history(
         if not versions:
             output.info(f"{key} has no versions at {context.environment}:{folder}.")
             return
+        kinds = any(version.get("kind") == "template" for version in versions)
         rows = [
             [
                 str(version.get("version", "-")),
                 str(version.get("action") or "-"),
+                *([str(version.get("kind") or "-")] if kinds else []),
                 ", ".join(str(field) for field in version.get("fields_written") or []) or "-",
                 str(version.get("change_set_ref") or "-"),
                 _actor_label(version.get("actor")),
@@ -1399,7 +1885,16 @@ def history(
             for version in versions
         ]
         output.table(
-            ["VERSION", "ACTION", "FIELDS", "CHANGE SET", "ACTOR", "CREDENTIAL", "TIME"],
+            [
+                "VERSION",
+                "ACTION",
+                *(["KIND"] if kinds else []),
+                "FIELDS",
+                "CHANGE SET",
+                "ACTOR",
+                "CREDENTIAL",
+                "TIME",
+            ],
             rows,
             title=f"{key} at {context.environment}:{folder}",
         )
@@ -1681,7 +2176,7 @@ def change_revert(
         if message is not None:
             body["message"] = message
         preview = changes.parse_result(api.revert(ref, body))
-        changes.stop_on_problems(preview)
+        changes.stop_on_problems(preview, context=context)
         names = [
             str(item["key"]) if isinstance(item.get("key"), str) else changes.item_target(item)
             for item in preview.items
@@ -1711,6 +2206,7 @@ IMPORT_MESSAGE = "rvs secrets import"
 ON_CONFLICT = ("skip", "overwrite")
 REFERENCES_LITERAL = "literal"
 REFERENCES_TEMPLATE = "template"
+REFERENCES = (REFERENCES_LITERAL, REFERENCES_TEMPLATE)
 
 
 def _read_import(source: str) -> bytes:
@@ -1731,13 +2227,18 @@ def _read_import(source: str) -> bytes:
         raise SecretsError(f"Could not read {source} ({reason}).", code=INPUT_INVALID) from None
 
 
-def _import_item(entry: importers_mod.Entry, folder: str, *, create_path: bool) -> dict:
+def _import_item(
+    entry: importers_mod.Entry, folder: str, *, create_path: bool, references: str | None
+) -> dict:
+    """One ``secret.set``; with ``--references template`` a value holding ``${`` is a template."""
     item: dict[str, object] = {
         "op": "secret.set",
         "path": folder,
         "key": entry.key,
         "value": entry.value,
     }
+    if references == REFERENCES_TEMPLATE and "${" in entry.value:
+        item["kind"] = REFERENCES_TEMPLATE
     if entry.comment is not None:
         item["comment"] = entry.comment
     if create_path:
@@ -1758,6 +2259,7 @@ def _import_preview(
     *,
     title: str,
     on_conflict: str | None,
+    templates: Sequence[str] = (),
 ) -> None:
     """Print what an import would do on standard error, names only."""
     from .. import output
@@ -1782,6 +2284,7 @@ def _import_preview(
         ]
     rows += [
         ("Skip", skipped),
+        ("Stored as templates", list(templates)),
         (
             "Refused",
             changes.problem_lines(preview.with_result(*changes.PROBLEM_RESULTS)),
@@ -1811,7 +2314,10 @@ def import_secrets(
         None, "--on-conflict", help="For keys that already exist: skip or overwrite."
     ),
     references: str | None = typer.Option(
-        None, "--references", help="literal: store values containing ${ exactly as written."
+        None,
+        "--references",
+        help="For values containing ${: literal stores them exactly as written; template stores "
+        "them as templates whose references the service replaces when they are read.",
     ),
     create_path: bool = typer.Option(
         False, "--create-path", help="Create the folder and its parents when they are missing."
@@ -1839,6 +2345,7 @@ def import_secrets(
     """
     from .. import output
     from . import changes, importers
+    from .context import project_names, require_composition
     from .envpolicy import shown
     from .errors import (
         CONFIRMATION_REQUIRED,
@@ -1858,14 +2365,8 @@ def import_secrets(
             )
         if on_conflict is not None and on_conflict not in ON_CONFLICT:
             raise usage_error("--on-conflict must be skip or overwrite.", code=USAGE_INVALID)
-        if references == REFERENCES_TEMPLATE:
-            raise usage_error(
-                "--references template is not available yet; pass --references literal to "
-                "store ${ as written.",
-                code=USAGE_INVALID,
-            )
-        if references is not None and references != REFERENCES_LITERAL:
-            raise usage_error("--references must be literal.", code=USAGE_INVALID)
+        if references is not None and references not in REFERENCES:
+            raise usage_error("--references must be literal or template.", code=USAGE_INVALID)
         if source == "-" and format_name is None:
             raise usage_error(
                 "Reading standard input needs --format dotenv, json, or yaml.", code=USAGE_INVALID
@@ -1884,17 +2385,19 @@ def import_secrets(
                 f"{label} holds no secrets.", code=IMPORT_INVALID, details={"reason": "empty"}
             )
         templated = [entry.key for entry in parsed.entries if "${" in entry.value]
-        if templated and references != REFERENCES_LITERAL:
+        if templated and references is None:
             count = len(templated)
             values = "value contains" if count == 1 else "values contain"
             raise SecretsError(
                 f"{count} {values} ${{ ({shown(templated, changes.LISTED)}); pass --references "
-                "literal (template arrives later).",
+                "literal or --references template.",
                 code=REFERENCES_POLICY_REQUIRED,
                 details={"keys": templated},
             )
         for warning in parsed.warnings:
             output.warn(warning)
+        for line in parsed.notes:
+            output.note(line)
         selection, api = _write_target(
             context,
             profile=profile,
@@ -1904,8 +2407,18 @@ def import_secrets(
             account=account,
             account_ref=account_ref,
         )
+        if references == REFERENCES_TEMPLATE:
+            require_composition(project_names(context, api, selection))
         folder = selection.paths[0]
-        items = [_import_item(entry, folder, create_path=create_path) for entry in parsed.entries]
+        items = [
+            _import_item(entry, folder, create_path=create_path, references=references)
+            for entry in parsed.entries
+        ]
+        as_templates = templated if references == REFERENCES_TEMPLATE else []
+        sent = [items]
+        context.keys_by_ordinal = lambda ordinals: [
+            str(sent[0][ordinal]["key"]) for ordinal in ordinals if 0 <= ordinal < len(sent[0])
+        ]
         text = message if message is not None else IMPORT_MESSAGE
         _check_import_size(selection, items, text)
         preview = changes.send(
@@ -1921,9 +2434,11 @@ def import_secrets(
             if output.is_json():
                 write_json(changes.result_json(preview, selection))
             else:
-                _import_preview(preview, title=title, on_conflict=on_conflict)
+                _import_preview(
+                    preview, title=title, on_conflict=on_conflict, templates=as_templates
+                )
         if problems:
-            raise changes.problems_error(problems)
+            raise changes.problems_error(problems, context=context)
         if existing and on_conflict is None:
             existing_keys = [_existing_name(item) for item in existing]
             raise SecretsError(
@@ -1943,8 +2458,9 @@ def import_secrets(
                 output.info("Nothing to import: every key in the file already exists.")
             return
         if not output.is_json():
-            _import_preview(preview, title=title, on_conflict=on_conflict)
+            _import_preview(preview, title=title, on_conflict=on_conflict, templates=as_templates)
         confirm("Apply these changes?", yes=yes)
+        sent[0] = apply_items
         result = changes.send(
             api,
             selection,
@@ -2253,23 +2769,58 @@ def status(
 
 
 def _listing(
-    api: SecretsApi, selection: Selection, context: ErrorContext, *, recursive: bool
+    api: SecretsApi,
+    selection: Selection,
+    context: ErrorContext,
+    *,
+    recursive: bool,
+    includes: bool = True,
+    folder: str | None = None,
 ) -> dict:
-    """One listing of the selected folder: metadata only, never a value."""
+    """One listing of *folder*, by default the selected one: metadata only, never a value.
+
+    With *includes* false, the folder's own keys only.
+    """
     from .api import selection_body
 
-    folder = selection.paths[0]
+    folder = folder or selection.paths[0]
     context.not_found = (
         f"No folder {folder} in {context.environment}. Check --path, or run rvs secrets "
         "folder list --recursive."
     )
-    answer = api.listing({**selection_body(selection), "path": folder, "recursive": recursive})
+    body = {**selection_body(selection), "path": folder, "recursive": recursive}
+    if not includes:
+        body["includes"] = False
+    answer = api.listing(body)
     folders, secrets = answer.get("folders"), answer.get("secrets")
+    listed_includes = answer.get("includes", [])
     if not isinstance(folders, list) or not isinstance(secrets, list):
         raise invalid_response()
-    if not all(isinstance(item, dict) for item in (*folders, *secrets)):
+    if not isinstance(listed_includes, list):
+        raise invalid_response()
+    if not all(isinstance(item, dict) for item in (*folders, *secrets, *listed_includes)):
         raise invalid_response()
     return answer
+
+
+def _includes_json(answer: dict, context: ErrorContext, names: ProjectNames) -> list[dict]:
+    """A listing's includes in order, each with its source and markers; never a value."""
+    shown: list[dict] = []
+    for include in answer.get("includes") or []:
+        source = _source_json(include.get("source"), context)
+        ref = obj(include.get("source")).get("environment_ref")
+        restricted = names.environment(ref).get("restricted") if isinstance(ref, str) else None
+        shown.append(
+            {
+                "path": include.get("path"),
+                "position": include.get("position"),
+                "source": source,
+                "restricted": restricted if isinstance(restricted, bool) else None,
+                "crosses_restriction": include.get("crosses_restriction") is True,
+                "keys_hidden": include.get("keys_hidden") is True,
+            }
+        )
+    return sorted(shown, key=lambda item: (str(item["path"] or "").lower(), item["position"] or 0))
 
 
 def _sorted_by_path(items: list[dict], name: str) -> list[dict]:
@@ -2286,7 +2837,14 @@ def _run_refused(key: str) -> bool:
     return is_reserved(key) or refused_entry(key) is not None
 
 
-def _listing_json(selection: Selection, answer: dict, *, recursive: bool) -> dict:
+def _listing_json(
+    selection: Selection,
+    answer: dict,
+    *,
+    recursive: bool,
+    context: ErrorContext,
+    names: ProjectNames,
+) -> dict:
     environment = obj(answer.get("environment"))
     return {
         "project": selection.project,
@@ -2309,12 +2867,73 @@ def _listing_json(selection: Selection, answer: dict, *, recursive: bool) -> dic
                 "version": secret.get("version"),
                 "has_comment": secret.get("has_comment"),
                 "origin": secret.get("origin") or "own",
+                "source": _source_json(secret.get("source"), context)
+                if secret.get("origin") == "include"
+                else None,
+                "overrides": secret.get("overrides") is True,
+                "references_cross_restriction": secret.get("references_cross_restriction") is True,
                 "run_refused": _run_refused(str(secret.get("key") or "")),
                 "updated_at": secret.get("updated_at"),
             }
             for secret in _sorted_by_path(answer["secrets"], "key")
         ],
+        "includes": _includes_json(answer, context, names),
     }
+
+
+BLOCKED_NOTE = (
+    "Reading a secret marked 'blocked' fails while a reference or an include connects a "
+    "restricted and an unrestricted environment: change the template, or remove the include."
+)
+
+
+def _same_source(left: dict | None, right: dict | None) -> bool:
+    if left is None or right is None:
+        return False
+    return (
+        obj(left.get("environment")).get("ref") == obj(right.get("environment")).get("ref")
+        and str(left.get("path") or "").lower() == str(right.get("path") or "").lower()
+    )
+
+
+def _blocked(secret: dict, includes: list[dict]) -> str | None:
+    """Why reading a listed secret fails across the restricted boundary, if it does.
+
+    The include that delivers it first, as a read refuses that before references.
+    """
+    if secret["origin"] == "include" and any(
+        include["crosses_restriction"]
+        and str(include["path"] or "").lower() == str(secret["path"] or "").lower()
+        and _same_source(include["source"], secret["source"])
+        for include in includes
+    ):
+        return "blocked: its include crosses the restricted boundary"
+    if secret["references_cross_restriction"]:
+        return "blocked: a reference crosses the restricted boundary"
+    return None
+
+
+def _secret_notes(secret: dict, includes: list[dict]) -> str:
+    """The NOTE of a listed secret: where an include delivers it from, or what it hides."""
+    notes: list[str] = []
+    if secret["origin"] == "include":
+        notes.append(f"included from {_include_label(secret['source'])}")
+    elif secret["overrides"]:
+        # The listing says that an own key hides an included one, not which include.
+        visible = [
+            include
+            for include in includes
+            if include["path"] == secret["path"] and not include["keys_hidden"]
+        ]
+        if len(visible) == 1:
+            notes.append(f"overrides {_include_label(visible[0]['source'])}")
+        else:
+            notes.append("overrides an include")
+    if (blocked := _blocked(secret, includes)) is not None:
+        notes.append(blocked)
+    if secret["run_refused"]:
+        notes.append("refused by run")
+    return "; ".join(notes)
 
 
 def _listing_title(selection: Selection, answer: dict) -> str:
@@ -2344,7 +2963,7 @@ def _open_listing(
         account=account,
         account_ref=account_ref,
     )
-    context.environment = _environment_label(selection)
+    context.environment = selection.environment_label
     return selection, api
 
 
@@ -2354,14 +2973,20 @@ def list_secrets(
     environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
     path: str | None = typer.Option(None, "--path", help=PATH_HELP),
     recursive: bool = typer.Option(False, "--recursive", help=RECURSIVE_HELP),
+    no_includes: bool = typer.Option(False, "--no-includes", help=NO_INCLUDES_HELP),
     profile: str | None = typer.Option(None, "--profile", "-p"),
     account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
     account_ref: str | None = typer.Option(
         None, "--account-ref", help="Typed account reference.", hidden=True
     ),
 ) -> None:
-    """List the folders and secrets of a folder. Values are not read."""
+    """List the folders and secrets of a folder. Values are not read.
+
+    Keys that included folders deliver are listed too, marked with their
+    source; --no-includes lists the folder's own keys only.
+    """
     from .. import output
+    from .context import project_names
     from .writers import write_json
 
     context = ErrorContext()
@@ -2375,8 +3000,9 @@ def list_secrets(
             account=account,
             account_ref=account_ref,
         )
-        answer = _listing(api, selection, context, recursive=recursive)
-        shown = _listing_json(selection, answer, recursive=recursive)
+        names = project_names(context, api, selection)
+        answer = _listing(api, selection, context, recursive=recursive, includes=not no_includes)
+        shown = _listing_json(selection, answer, recursive=recursive, context=context, names=names)
         if output.is_json():
             write_json(shown)
             return
@@ -2384,29 +3010,50 @@ def list_secrets(
         if not shown["folders"] and not shown["secrets"]:
             output.info(f"No folders or secrets in {title}.")
             return
-        names = {
+        folder_names = {
             str(folder.get("path")): str(folder.get("name") or "")
             for folder in answer["folders"]
             if isinstance(folder.get("path"), str)
         }
+        kinds = any(secret["kind"] == "template" for secret in shown["secrets"])
         rows: list[list[str]] = []
         for folder in shown["folders"]:
             folder_path = str(folder["path"] or "")
-            name = names.get(folder_path) or folder_path.rsplit("/", 1)[-1]
-            rows.append([f"{name}/", *([folder_path] if recursive else []), "", "", "", ""])
+            name = folder_names.get(folder_path) or folder_path.rsplit("/", 1)[-1]
+            rows.append(
+                [
+                    f"{name}/",
+                    *([folder_path] if recursive else []),
+                    *([""] if kinds else []),
+                    "",
+                    "",
+                    "",
+                    "",
+                ]
+            )
         for secret in shown["secrets"]:
             rows.append(
                 [
                     str(secret["key"]),
                     *([str(secret["path"] or "/")] if recursive else []),
+                    *([str(secret["kind"] or "literal")] if kinds else []),
                     str(secret["version"] if secret["version"] is not None else "-"),
                     output.utc_time(secret["updated_at"]) or "-",
                     "yes" if secret["has_comment"] else "",
-                    "refused by run" if secret["run_refused"] else "",
+                    _secret_notes(secret, shown["includes"]),
                 ]
             )
-        columns = ["KEY", *(["PATH"] if recursive else []), "VERSION", "UPDATED", "COMMENT"]
+        columns = [
+            "KEY",
+            *(["PATH"] if recursive else []),
+            *(["KIND"] if kinds else []),
+            "VERSION",
+            "UPDATED",
+            "COMMENT",
+        ]
         output.table([*columns, "NOTE"], rows, title=title)
+        if any(_blocked(secret, shown["includes"]) for secret in shown["secrets"]):
+            output.note(BLOCKED_NOTE)
         if any(secret["run_refused"] for secret in shown["secrets"]):
             output.note(
                 "rvs secrets run stops when the selection holds a secret marked 'refused by "
@@ -2414,8 +3061,159 @@ def list_secrets(
             )
 
 
+# ── example-env ───────────────────────────────────────────────────────────────
+
+
+def _comment_line(text: object) -> str | None:
+    """A listed comment's first line as one dotenv comment; control characters become spaces."""
+    import re
+
+    if not isinstance(text, str):
+        return None
+    cleaned = re.sub("[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", text).strip()
+    return f"# {cleaned}" if cleaned else None
+
+
+def _example_keys(answers: Sequence[dict], *, comments: bool) -> dict[str, str | None]:
+    """Each listed key once, with its comment; a later folder's key replaces an earlier one."""
+    from .api import SECRET_KEY_RE
+
+    keys: dict[str, str | None] = {}
+    for answer in answers:
+        for secret in answer["secrets"]:
+            key = secret.get("key")
+            if not isinstance(key, str) or SECRET_KEY_RE.fullmatch(key) is None:
+                raise invalid_response()
+            if secret.get("state") == "deleted":
+                continue
+            keys.pop(key, None)
+            keys[key] = _comment_line(secret.get("comment_first_line")) if comments else None
+    return keys
+
+
+def _example_bytes(keys: dict[str, str | None]) -> bytes:
+    from .envpolicy import sort_keys
+
+    lines: list[str] = []
+    for key in sort_keys(keys):
+        if (comment := keys[key]) is not None:
+            lines.append(comment)
+        lines.append(f"{key}=")
+    return "".join(f"{line}\n" for line in lines).encode("utf-8")
+
+
+@app.command("example-env")
+def example_env(
+    output_file: Path | None = typer.Option(
+        None, "--output", "-o", help="Write this file, such as .env.example, instead of stdout."
+    ),
+    no_comments: bool = typer.Option(
+        False, "--no-comments", help="Leave out the first line of each secret's comment."
+    ),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    paths: list[str] | None = typer.Option(None, "--path", help=PATHS_HELP),
+    recursive: bool = typer.Option(False, "--recursive", help=RECURSIVE_HELP),
+    no_includes: bool = typer.Option(False, "--no-includes", help=NO_INCLUDES_HELP),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Replace an existing file without asking."),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Write the keys of an environment as a dotenv file with empty values.
+
+    Values are not read: the keys come from the same listing as rvs secrets
+    list, so this needs only metadata access and is not audited as a read.
+    Each key is written as KEY= with the first line of its comment above it,
+    for a file such as .env.example to commit.
+    """
+    import os
+
+    from .. import output
+    from .envpolicy import sort_keys
+    from .errors import USAGE_INVALID, usage_error
+
+    context = ErrorContext()
+    with reported(context):
+        if output.is_json() and output_file is None:
+            raise usage_error(
+                "With --json, rvs secrets example-env needs -o FILE: the JSON result describes "
+                "the file.",
+                code=USAGE_INVALID,
+            )
+        _check_paths(paths)
+        if output_file is not None and os.path.lexists(output_file):
+            confirm(f"Replace {output_file}?", yes=yes)
+        selection, api, _credential = open_selection(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            paths=paths or (),
+            account=account,
+            account_ref=account_ref,
+        )
+        context.environment = selection.environment_label
+        answers = [
+            _listing(
+                api,
+                selection,
+                context,
+                recursive=recursive,
+                includes=not no_includes,
+                folder=folder,
+            )
+            for folder in dict.fromkeys(selection.paths)
+        ]
+        keys = _example_keys(answers, comments=not no_comments)
+        hidden = sum(
+            1
+            for answer in answers
+            for item in answer.get("includes") or []
+            if item.get("keys_hidden")
+        )
+        warnings: list[str] = []
+        if hidden:
+            noun = "include hides its keys" if hidden == 1 else "includes hide their keys"
+            warnings.append(
+                f"{hidden} {noun} from you, so the file lacks them: rvs secrets include list "
+                "names the sources."
+            )
+        _write_example(output_file, _example_bytes(keys), sort_keys(keys), warnings)
+
+
+def _write_example(
+    output_file: Path | None, data: bytes, keys: list[str], warnings: list[str]
+) -> None:
+    from .. import output
+    from ..subprocesses import terminate_after_cleanup
+    from .writers import write_file, write_json, write_stdout
+
+    if output_file is None:
+        write_stdout(data)
+        for warning in warnings:
+            output.warn(warning)
+        return
+    target = output_file.absolute()
+    # It holds no value, so it gets the usual mode of a file to commit.
+    with terminate_after_cleanup():
+        try:
+            write_file(target, data, mode=0o644, prefix=".rvs-example-")
+        except OSError as exc:
+            raise _not_written(str(output_file), exc) from None
+    if output.is_json():
+        write_json({"output": str(target), "count": len(keys), "keys": keys, "warnings": warnings})
+        return
+    for warning in warnings:
+        output.warn(warning)
+    noun = "key" if len(keys) == 1 else "keys"
+    output.success(f"Wrote {len(keys)} {noun} without values to {output_file}.")
+
+
 folder_app = typer.Typer(
-    name="folder", help="List, create, and delete folders.", no_args_is_help=True
+    name="folder", help="List, create, rename, and delete folders.", no_args_is_help=True
 )
 app.add_typer(folder_app, name="folder")
 
@@ -2434,6 +3232,7 @@ def folder_list(
 ) -> None:
     """List the folders below a folder."""
     from .. import output
+    from .context import project_names
     from .writers import write_json
 
     context = ErrorContext()
@@ -2448,7 +3247,13 @@ def folder_list(
             account_ref=account_ref,
         )
         answer = _listing(api, selection, context, recursive=recursive)
-        shown = _listing_json(selection, answer, recursive=recursive)
+        shown = _listing_json(
+            selection,
+            answer,
+            recursive=recursive,
+            context=context,
+            names=project_names(context, api, selection),
+        )
         if output.is_json():
             write_json(shown)
             return
@@ -2537,6 +3342,64 @@ def folder_create(
         output.success(f"Created folder {selection.paths[0]} in {where}{reference}.")
 
 
+@folder_app.command("rename")
+def folder_rename(
+    folder: str = typer.Argument(..., metavar="PATH", help="Folder to rename, such as /api/v1."),
+    name: str = typer.Argument(..., metavar="NAME", help="Its new name, such as v2."),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Rename a folder in its parent; its folders and secrets move with it.
+
+    The service refuses a rename that a template or an include depends on.
+    Links and commands that name the old path need the new one.
+    """
+    from .. import output
+    from . import changes
+    from .errors import PATH_INVALID, usage_error
+    from .selection import FOLDER_SEGMENT_RE, ROOT_PATH
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        changes.check_message(message)
+        if FOLDER_SEGMENT_RE.fullmatch(name) is None:
+            raise usage_error(
+                "NAME must be one folder name: 1-64 letters, digits, '_' or '-'.",
+                code=PATH_INVALID,
+            )
+        selection, api = _folder_target(
+            context,
+            folder,
+            profile=profile,
+            project=project,
+            environment=environment,
+            account=account,
+            account_ref=account_ref,
+        )
+        target = selection.paths[0]
+        if target == ROOT_PATH:
+            raise usage_error("The root folder / cannot be renamed.", code=PATH_INVALID)
+        context.subject = f"Folder {target}"
+        renamed = f"{target.rsplit('/', 1)[0]}/{name}"
+        item: dict[str, object] = {"op": "folder.rename", "path": target, "new_name": name}
+        result = changes.send(api, selection, [item], dry_run=False, message=message)
+        if output.is_json():
+            write_json({**changes.result_json(result, selection), "new_path": renamed})
+            return
+        reference = f" (change set {result.ref})" if result.ref else ""
+        where = (
+            f"{changes.project_label(selection)} / {changes.environment_label(selection, result)}"
+        )
+        output.success(f"Renamed folder {target} to {renamed} in {where}{reference}.")
+
+
 def _count(number: object, noun: str) -> str:
     count = number if isinstance(number, int) and not isinstance(number, bool) else 0
     return f"{count} {noun}{'' if count == 1 else 's'}"
@@ -2580,11 +3443,12 @@ def folder_delete(
             account_ref=account_ref,
         )
         target = selection.paths[0]
+        context.subject = f"Folder {target}"
         item: dict[str, object] = {"op": "folder.delete", "path": target}
         if recursive:
             item["recursive"] = True
         preview = changes.send(api, selection, [item], dry_run=True, message=message)
-        changes.stop_on_problems(preview)
+        changes.stop_on_problems(preview, context=context)
         previewed = preview.items[0] if preview.items else {}
         contents = (
             f" with {_count(previewed.get('folders'), 'folder')} and "
@@ -2609,6 +3473,289 @@ def folder_delete(
         )
         output.success(
             f"Deleted folder {target}{contents if recursive else ''} from {where}{reference}."
+        )
+
+
+# ── includes ──────────────────────────────────────────────────────────────────
+
+include_app = typer.Typer(
+    name="include",
+    help="List and change the folders a folder includes.",
+    no_args_is_help=True,
+)
+app.add_typer(include_app, name="include")
+
+SOURCE_ENV_HELP = (
+    "Environment of the included folder: a slug, such as dev, or a reference (se_...)."
+)
+SOURCE_PATH_HELP = "The included folder, such as /shared. Default: /."
+INCLUDE_PATH_HELP = "The folder that includes, such as /api. Default: the linked folder, else /."
+INCLUDE_ORDER = "Own keys win; later includes win over earlier ones."
+
+
+def _include_source(environment: str, path: str | None) -> dict[str, str]:
+    """``{"environment", "path"}`` of ``--source-env`` and ``--source-path``, checked."""
+    from .errors import SELECTION_INVALID, usage_error
+    from .selection import ENVIRONMENT_SLUG_RE, ROOT_PATH, is_environment_ref, normalize_path
+
+    if not is_environment_ref(environment) and ENVIRONMENT_SLUG_RE.fullmatch(environment) is None:
+        raise usage_error(
+            "--source-env must be an environment slug such as dev, or a reference (se_...).",
+            code=SELECTION_INVALID,
+        )
+    source_path = ROOT_PATH if path is None else normalize_path(path, option="--source-path")
+    return {"environment": environment, "path": source_path}
+
+
+def _include_change(
+    context: ErrorContext,
+    item: dict,
+    *,
+    needs_composition: bool,
+    message: str | None,
+    profile: str | None,
+    project: str | None,
+    environment: str | None,
+    path: str | None,
+    account: str | None,
+    account_ref: str | None,
+) -> None:
+    """Apply one include item as its own change set and report it; no question is asked.
+
+    Each include change is a change set, so rvs secrets change revert undoes it.
+    """
+    from .. import output
+    from . import changes
+    from .context import project_names, require_composition
+    from .selection import is_environment_ref
+    from .writers import write_json
+
+    changes.check_message(message)
+    source = item["source"]
+    selection, api = _write_target(
+        context,
+        profile=profile,
+        project=project,
+        environment=environment,
+        path=path,
+        account=account,
+        account_ref=account_ref,
+    )
+    names = project_names(context, api, selection)
+    shown_environment = (
+        names.label(source["environment"])
+        if is_environment_ref(source["environment"])
+        else source["environment"]
+    )
+    context.include_source = f"{shown_environment}:{source['path']}"
+    context.position = item.get("position")
+    if needs_composition:
+        require_composition(names)
+    item = {**item, "path": selection.paths[0]}
+    result = changes.send(api, selection, [item], dry_run=False, message=message)
+    if output.is_json():
+        write_json(changes.result_json(result, selection))
+        return
+    applied = result.items[0] if result.items else {}
+    target = f"{changes.environment_label(selection, result)}:{selection.paths[0]}"
+    reference = f" (change set {result.ref})" if result.ref else ""
+    position = applied.get("position")
+    at = f" at position {position}" if isinstance(position, int) else ""
+    outcome = str(applied.get("result"))
+    if outcome == "add_include":
+        output.success(f"{target} now includes {context.include_source}{at}{reference}.")
+    elif outcome == "remove_include":
+        output.success(f"{target} no longer includes {context.include_source}{reference}.")
+    elif outcome == "move_include":
+        output.success(f"Moved {context.include_source}{at} in {target}{reference}.")
+    else:
+        output.info(f"Nothing changed in {target}.")
+
+
+@include_app.command("list")
+def include_list(
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=INCLUDE_PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """List the folders a folder includes, in order. Values are not read.
+
+    A folder delivers its own keys and, for keys it does not have, the keys of
+    the folders it includes; a later include wins over an earlier one.
+    """
+    from .. import output
+    from .context import project_names
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        selection, api = _open_listing(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+        names = project_names(context, api, selection)
+        answer = _listing(api, selection, context, recursive=False)
+        folder = str(answer.get("path") or selection.paths[0])
+        found = [
+            include
+            for include in _includes_json(answer, context, names)
+            if str(include["path"] or "").lower() == folder.lower()
+        ]
+        title = _listing_title(selection, answer)
+        if output.is_json():
+            listing = _listing_json(
+                selection, answer, recursive=False, context=context, names=names
+            )
+            write_json(
+                {
+                    "project": listing["project"],
+                    "environment": listing["environment"],
+                    "path": folder,
+                    "includes": found,
+                }
+            )
+            return
+        if not found:
+            output.info(f"{title} includes no folders.")
+            return
+        rows = []
+        for include in found:
+            notes = []
+            if include["restricted"]:
+                notes.append("restricted")
+            if include["crosses_restriction"]:
+                notes.append("crosses the restricted boundary; remove it to read this folder")
+            if include["keys_hidden"]:
+                notes.append("keys hidden")
+            rows.append(
+                [
+                    str(include["position"] or "-"),
+                    _include_label(include["source"]),
+                    "; ".join(notes),
+                ]
+            )
+        output.table(["POSITION", "SOURCE", "NOTE"], rows, title=title)
+        output.note(INCLUDE_ORDER)
+
+
+@include_app.command("add")
+def include_add(
+    source_env: str = typer.Option(..., "--source-env", help=SOURCE_ENV_HELP),
+    source_path: str | None = typer.Option(None, "--source-path", help=SOURCE_PATH_HELP),
+    position: int | None = typer.Option(
+        None, "--position", min=1, help="Position among the includes, from 1. Default: last."
+    ),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=INCLUDE_PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Include another folder of the project: its keys are delivered here too.
+
+    The folder's own keys win, and a later include wins over an earlier one.
+    It needs write access here and read access to the included environment.
+    """
+    context = ErrorContext()
+    with reported(context):
+        item: dict[str, object] = {
+            "op": "include.add",
+            "source": _include_source(source_env, source_path),
+        }
+        if position is not None:
+            item["position"] = position
+        _include_change(
+            context,
+            item,
+            needs_composition=True,
+            message=message,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+
+
+@include_app.command("remove")
+def include_remove(
+    source_env: str = typer.Option(..., "--source-env", help=SOURCE_ENV_HELP),
+    source_path: str | None = typer.Option(None, "--source-path", help=SOURCE_PATH_HELP),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=INCLUDE_PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Stop including a folder. Its keys are no longer delivered here."""
+    context = ErrorContext()
+    with reported(context):
+        _include_change(
+            context,
+            {"op": "include.remove", "source": _include_source(source_env, source_path)},
+            needs_composition=False,
+            message=message,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+
+
+@include_app.command("move")
+def include_move(
+    source_env: str = typer.Option(..., "--source-env", help=SOURCE_ENV_HELP),
+    source_path: str | None = typer.Option(None, "--source-path", help=SOURCE_PATH_HELP),
+    to: int = typer.Option(..., "--to", min=1, help="New position among the includes, from 1."),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=INCLUDE_PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Move an include to another position; a later include wins over an earlier one."""
+    context = ErrorContext()
+    with reported(context):
+        _include_change(
+            context,
+            {
+                "op": "include.move",
+                "source": _include_source(source_env, source_path),
+                "position": to,
+            },
+            needs_composition=True,
+            message=message,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
         )
 
 

@@ -1,12 +1,13 @@
 """Export formats of `rvs secrets export`: the exact bytes each one writes.
 
-Keys are sorted ignoring case. ``dotenv``, ``json`` and ``yaml`` keep every key
-and value byte for byte; ``dotenv-export`` and ``github-env`` need POSIX
-variable names. ``github-env`` applies the policy of `rvs secrets run`, because
-the runner turns its file into the environment of every later step. Warnings
-and refusals name keys, never values.
+Keys are sorted ignoring case. ``dotenv``, ``json``, ``yaml`` and ``kubernetes``
+keep every key and value byte for byte; ``dotenv-export`` and ``github-env``
+need POSIX variable names. ``github-env`` applies the policy of `rvs secrets
+run`, because the runner turns its file into the environment of every later
+step. Warnings and refusals name keys, never values.
 """
 
+import base64
 import re
 import secrets as token_source
 from dataclasses import dataclass, field
@@ -32,7 +33,8 @@ DOTENV_EXPORT = "dotenv-export"
 JSON = "json"
 YAML = "yaml"
 GITHUB_ENV = "github-env"
-FORMATS = (DOTENV, DOTENV_EXPORT, JSON, YAML, GITHUB_ENV)
+KUBERNETES = "kubernetes"
+FORMATS = (DOTENV, DOTENV_EXPORT, JSON, YAML, GITHUB_ENV, KUBERNETES)
 
 GITHUB_DELIMITER_PREFIX = "RVS_EOF_"
 GITHUB_RESERVED_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_")
@@ -190,11 +192,109 @@ def encode(
     elif format_name == YAML:
         encoded = encode_yaml(pairs)
     else:
+        # kubernetes needs its target: encode_kubernetes.
         raise ValueError(f"not a file format: {format_name}")
     warning = run_refused_warning([key for key, _value in pairs])
     if warning:
         encoded.warnings.append(warning)
     return encoded
+
+
+# ── kubernetes ────────────────────────────────────────────────────────────────
+
+# Kubernetes names: a Secret's name is a DNS-1123 subdomain (at most 253
+# characters), its namespace a DNS-1123 label (at most 63). A data key is at
+# most 253 letters, digits, '-', '_' and '.'; a Secret holds at most 1 MiB.
+_DNS1123_LABEL = "[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
+DNS1123_SUBDOMAIN_RE = re.compile(rf"{_DNS1123_LABEL}(?:\.{_DNS1123_LABEL})*")
+DNS1123_LABEL_RE = re.compile(_DNS1123_LABEL)
+DNS1123_SUBDOMAIN_MAX = 253
+DNS1123_LABEL_MAX = 63
+KUBERNETES_KEY_RE = re.compile("[-._a-zA-Z0-9]+")
+KUBERNETES_KEY_MAX = 253
+KUBERNETES_SECRET_MAX = 1_048_576
+
+KUBERNETES_MANAGED_BY = "rvs"
+KUBERNETES_ANNOTATION_PREFIX = "ravenstash.com/secrets-"
+
+
+def is_dns1123_subdomain(name: str) -> bool:
+    return len(name) <= DNS1123_SUBDOMAIN_MAX and DNS1123_SUBDOMAIN_RE.fullmatch(name) is not None
+
+
+def is_dns1123_label(name: str) -> bool:
+    return len(name) <= DNS1123_LABEL_MAX and DNS1123_LABEL_RE.fullmatch(name) is not None
+
+
+@dataclass(frozen=True)
+class KubernetesTarget:
+    """The Secret a ``kubernetes`` export describes, and where its values come from."""
+
+    name: str
+    namespace: str | None
+    project_ref: str
+    environment_ref: str
+    # Every environment the bundle read, with its revision.
+    revision: dict[str, int]
+
+
+def encode_kubernetes(pairs: Sequence[tuple[str, str]], target: KubernetesTarget) -> Encoded:
+    """A ``v1`` ``Secret`` manifest: every value in standard base64, keys sorted.
+
+    Every variable scalar is double-quoted, so a name such as ``true`` or
+    ``123`` stays a string. Keys over the Kubernetes limit and a manifest over
+    1 MiB are refused; nothing is dropped.
+    """
+    ordered = sorted_pairs(pairs)
+    unfit = sort_keys(
+        key
+        for key, _value in ordered
+        if len(key) > KUBERNETES_KEY_MAX or KUBERNETES_KEY_RE.fullmatch(key) is None
+    )
+    if unfit:
+        raise SecretsError(
+            f"Kubernetes Secret keys are at most {KUBERNETES_KEY_MAX} letters, digits, '-', '_' "
+            f"or '.'; these keys are not: {shown(unfit, 20)}. Rename them, or narrow --path.",
+            code=FORMAT_REFUSED,
+            details={"keys": unfit},
+        )
+    revisions = ",".join(f"{ref}={target.revision[ref]}" for ref in sorted(target.revision))
+    lines = [
+        "apiVersion: v1\n",
+        "kind: Secret\n",
+        "metadata:\n",
+        f"  name: {yaml_scalar(target.name)}\n",
+    ]
+    if target.namespace is not None:
+        lines.append(f"  namespace: {yaml_scalar(target.namespace)}\n")
+    lines += [
+        "  labels:\n",
+        f"    app.kubernetes.io/managed-by: {yaml_scalar(KUBERNETES_MANAGED_BY)}\n",
+        "  annotations:\n",
+        f"    {KUBERNETES_ANNOTATION_PREFIX}project: {yaml_scalar(target.project_ref)}\n",
+        f"    {KUBERNETES_ANNOTATION_PREFIX}environment: {yaml_scalar(target.environment_ref)}\n",
+        f"    {KUBERNETES_ANNOTATION_PREFIX}revision: {yaml_scalar(revisions)}\n",
+        "type: Opaque\n",
+    ]
+    if not ordered:
+        lines.append("data: {}\n")
+    else:
+        lines.append("data:\n")
+        for key, value in ordered:
+            encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+            lines.append(f"  {yaml_scalar(key)}: {yaml_scalar(encoded)}\n")
+    data = "".join(lines).encode("utf-8")
+    if len(data) > KUBERNETES_SECRET_MAX:
+        raise SecretsError(
+            f"The Kubernetes Secret would take {len(data):,} bytes; Kubernetes stores at most "
+            f"{KUBERNETES_SECRET_MAX:,} bytes in one Secret. Narrow --path, or export the "
+            "folders into several Secrets.",
+            code=FORMAT_REFUSED,
+        )
+    encoded_secret = Encoded(data, len(ordered))
+    if warning := run_refused_warning([key for key, _value in ordered]):
+        encoded_secret.warnings.append(warning)
+    return encoded_secret
 
 
 # ── github-env ────────────────────────────────────────────────────────────────
@@ -274,10 +374,14 @@ __all__ = [
     "FORMATS",
     "Encoded",
     "GithubEnv",
+    "KubernetesTarget",
     "dotenv_line",
     "encode",
     "encode_github_env",
+    "encode_kubernetes",
     "heredoc_delimiter",
+    "is_dns1123_label",
+    "is_dns1123_subdomain",
     "mask_commands",
     "run_refused_warning",
     "yaml_scalar",

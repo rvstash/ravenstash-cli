@@ -24,6 +24,7 @@ from secrets_fakes import (
     DEV_REF,
     PERSONAL_PAT,
     PROJECT_REF,
+    STAGING_REF,
     WORKLOAD,
     api_error,
     assertion,
@@ -120,6 +121,11 @@ def test_get_json_is_one_masked_line(token: FakeSecretsApi) -> None:
         "kind": "literal",
         "version": 4,
         "origin": "own",
+        "source": None,
+        "references": [],
+        "references_total": 0,
+        "used_by": [],
+        "used_by_total": 0,
         "comment": "Primary database\nrotated monthly",
         "updated_at": "2026-12-10T09:30:00Z",
         "updated_by": {"type": "user", "ref": "us_23456789", "label": "alice"},
@@ -373,6 +379,34 @@ def test_export_reads_one_bundle_with_every_path(token: FakeSecretsApi) -> None:
     assert (body["recursive"], body["client_action"], body["keys"]) == (True, "export", None)
 
 
+def test_export_key_reads_only_the_named_secrets(token: FakeSecretsApi) -> None:
+    token.entries = [("A", "alpha", "/"), ("B", "bravo", "/"), ("C", PLANTED, "/")]
+
+    result = invoke("export", *SELECT, "--key", "b", "--key", "A", "--key", "a")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == b"A='alpha'\nB='bravo'\n"
+    (body,) = bodies(token, "/v0/secrets/bundle")
+    assert (body["keys"], body["client_action"]) == (["b", "A"], "export")
+
+
+def test_export_key_that_is_missing_writes_nothing(
+    token: FakeSecretsApi, secrets_home: Path
+) -> None:
+    token.entries = [("A", PLANTED, "/")]
+    target = secrets_home / "out.env"
+
+    result = invoke("export", *SELECT, "--key", "A", "--key", "MISSING", "-o", str(target))
+
+    assert result.exit_code == 1
+    assert not target.exists()
+    assert (
+        "No secret named MISSING at dev:/; nothing was written. They may be in another folder"
+        in " ".join(result.stderr.split())
+    )
+    assert PLANTED not in result.output
+
+
 @POSIX
 def test_export_to_a_file_is_private_and_atomic(token: FakeSecretsApi, secrets_home: Path) -> None:
     token.entries = [("DB_HOST", PLANTED, "/")]
@@ -456,11 +490,31 @@ def test_export_json_describes_the_file_without_values(
 @pytest.mark.parametrize(
     ("arguments", "json_output", "message"),
     [
-        (["--format", "kubernetes"], False, "--format must be one of: dotenv, dotenv-export"),
+        (["--format", "xml"], False, "--format must be one of: dotenv, dotenv-export"),
+        (["--format", "kubernetes"], False, "--format kubernetes needs --resource-name NAME"),
+        (
+            ["--format", "kubernetes", "--resource-name", "Payments_Env"],
+            False,
+            "--resource-name must be a Kubernetes object name",
+        ),
+        (
+            ["--format", "kubernetes", "--resource-name", "env", "--kube-namespace", "a.b"],
+            False,
+            "--kube-namespace must be a Kubernetes namespace name",
+        ),
+        (["--resource-name", "env"], False, "apply only to --format kubernetes"),
+        (["--format", "json", "--kube-namespace", "payments"], False, "apply only to --format"),
+        (["--format", "kubernetes", "--resource-name", "env"], True, "needs -o FILE"),
         (["--allow-env", "NODE_OPTIONS"], False, "--allow-env applies only to --format github-env"),
         ([], True, "With --json, rvs secrets export needs -o FILE"),
         (["--format", "github-env"], True, "With --json, rvs secrets export needs -o FILE"),
         ([*["--path", "a"] * 21], False, "Pass at most 20 --path values."),
+        (["--key", "A=B"], False, "KEY must be a secret name"),
+        (
+            [word for index in range(51) for word in ("--key", f"K{index}")],
+            False,
+            "Pass at most 50 --key values.",
+        ),
     ],
 )
 def test_export_usage_errors_exit_2_before_any_request(
@@ -514,6 +568,118 @@ def test_no_git_check_outside_a_work_tree(
     monkeypatch.setattr(subprocess, "run", no_git)
 
     assert commands_mod._git_warning(secrets_home / "x.env") is None
+
+
+# ── export --format kubernetes ────────────────────────────────────────────────
+
+KUBERNETES = ["--format", "kubernetes", "--resource-name", "payments-api-env"]
+
+
+def test_export_kubernetes_writes_a_secret_manifest_to_stdout(token: FakeSecretsApi) -> None:
+    from rvs.secrets import formats
+
+    token.entries = [(key, value, "/") for key, value in CANARIES]
+
+    result = invoke("export", *SELECT, *KUBERNETES, "--kube-namespace", "payments")
+
+    assert result.exit_code == 0, result.output
+    target = formats.KubernetesTarget(
+        name="payments-api-env",
+        namespace="payments",
+        project_ref=PROJECT_REF,
+        environment_ref=DEV_REF,
+        revision={DEV_REF: 7},
+    )
+    assert result.stdout_bytes == formats.encode_kubernetes(CANARIES, target).data
+    (body,) = bodies(token, "/v0/secrets/bundle")
+    assert body["client_action"] == "export"
+
+
+@POSIX
+def test_export_kubernetes_to_a_file_is_private_and_described_in_json(
+    token: FakeSecretsApi, secrets_home: Path
+) -> None:
+    token.entries = [("DB_HOST", PLANTED, "/"), ("NODE_OPTIONS", "--x", "/")]
+
+    result = invoke("export", *SELECT, *KUBERNETES, "-o", "secret.yaml", json_output=True)
+
+    assert result.exit_code == 0, result.output
+    target = secrets_home / "secret.yaml"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert b'name: "payments-api-env"\n' in target.read_bytes()
+    assert PLANTED not in result.output
+    (line,) = result.stdout.splitlines()
+    assert json.loads(line) == {
+        "output": str(target),
+        "format": "kubernetes",
+        "count": 2,
+        "skipped": 0,
+        "warnings": [
+            "These keys are refused by rvs secrets run because they can load code or redirect "
+            "tools: NODE_OPTIONS. Whatever loads this file into a process environment applies "
+            "them."
+        ],
+        "revision": {DEV_REF: 7},
+    }
+
+
+def test_export_kubernetes_annotates_every_visited_environment(
+    monkeypatch, token: FakeSecretsApi
+) -> None:
+    import secrets_fakes
+
+    original = secrets_fakes.bundle_answer
+
+    def composed(entries: list, body: dict) -> dict:
+        answer = original(entries, body)
+        answer["revision"] = {STAGING_REF: 12, DEV_REF: 7}
+        return answer
+
+    monkeypatch.setattr(secrets_fakes, "bundle_answer", composed)
+
+    result = invoke("export", *SELECT, *KUBERNETES)
+
+    assert result.exit_code == 0, result.output
+    assert f'secrets-revision: "{DEV_REF}=7,{STAGING_REF}=12"' in result.stdout
+    assert "namespace" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"project": {}}, {"environment": {"slug": "dev"}}, {"revision": {DEV_REF: "7"}}],
+    ids=["no-project", "no-environment-ref", "revision-not-a-number"],
+)
+def test_export_kubernetes_needs_the_references_of_the_bundle(
+    monkeypatch, token: FakeSecretsApi, change: dict
+) -> None:
+    import secrets_fakes
+
+    original = secrets_fakes.bundle_answer
+    monkeypatch.setattr(
+        secrets_fakes, "bundle_answer", lambda entries, body: original(entries, body) | change
+    )
+    token.entries = [("DB_HOST", PLANTED, "/")]
+
+    result = invoke("export", *SELECT, *KUBERNETES)
+
+    assert result.exit_code == 1
+    assert "Ravenstash returned an invalid bundle." in result.stderr
+    assert result.stdout == ""
+    assert PLANTED not in result.output
+
+
+def test_export_kubernetes_refuses_a_key_kubernetes_cannot_hold(token: FakeSecretsApi) -> None:
+    long_key = "K" * 254
+    token.entries = [(long_key, PLANTED, "/"), ("OK", "v", "/")]
+
+    result = invoke("export", *SELECT, *KUBERNETES)
+
+    assert result.exit_code == 1
+    # The terminal wraps the long key; the message names it whole.
+    assert long_key in "".join(result.stderr.split())
+    assert "Kubernetes Secret keys are at most 253" in " ".join(result.stderr.split())
+    assert result.stdout == ""
+    assert PLANTED not in result.output
 
 
 # ── export --format github-env ────────────────────────────────────────────────

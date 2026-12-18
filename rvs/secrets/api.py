@@ -11,7 +11,7 @@ keys, folder paths, and values travel in JSON bodies.
 import os
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..api import secrets_path
@@ -36,6 +36,7 @@ PAGE_LIMIT = 100
 DEFAULT_PAGE_LIMIT = 50
 MAX_PICKER_PROJECTS = 100
 MAX_BUNDLE_PATHS = 20
+MAX_BUNDLE_KEYS = 50
 # Secret names, values, and comments as the service accepts them.
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,254}$")
 MAX_VALUE_BYTES = 65_536
@@ -96,14 +97,20 @@ def bundle_body(
     client_action: str,
     recursive: bool,
     keys: Sequence[str] | None = None,
+    includes: bool = True,
+    expand: bool = True,
 ) -> dict[str, Any]:
-    """A bundle read of the selected folders; ``client_action`` is recorded in audit."""
+    """A bundle read of the selected folders; ``client_action`` is recorded in audit.
+
+    ``includes`` adds the keys of the folders each selected folder includes;
+    ``expand`` replaces the references of templates with their targets' values.
+    """
     return {
         **selection_body(selection),
         "paths": list(selection.paths),
         "recursive": recursive,
-        "includes": True,
-        "expand": True,
+        "includes": includes,
+        "expand": expand,
         "keys": list(keys) if keys is not None else None,
         "shape": "entries",
         "client_action": client_action,
@@ -124,16 +131,27 @@ class BundleEntry:
 
 @dataclass(frozen=True)
 class Bundle:
-    """A bundle read: the entries, the environment as the service names it, revisions."""
+    """A bundle read: entries, environment and project, and every visited revision."""
 
     entries: tuple[BundleEntry, ...]
     environment: dict[str, Any]
     revision: dict[str, Any]
+    project: dict[str, Any] = field(default_factory=dict[str, Any])
 
     @property
     def environment_slug(self) -> str | None:
         slug = self.environment.get("slug")
         return slug if isinstance(slug, str) and slug else None
+
+    @property
+    def environment_ref(self) -> str | None:
+        ref = self.environment.get("environment_ref")
+        return ref if isinstance(ref, str) and ref else None
+
+    @property
+    def project_ref(self) -> str | None:
+        ref = self.project.get("ref")
+        return ref if isinstance(ref, str) and ref else None
 
     def pairs(self) -> list[tuple[str, str]]:
         return [(entry.key, entry.value) for entry in self.entries]
@@ -171,10 +189,12 @@ def parse_bundle(payload: dict[str, Any]) -> Bundle:
         parsed.append(BundleEntry(key, value, path))
     environment = payload.get("environment")
     revision = payload.get("revision")
+    project = payload.get("project")
     return Bundle(
         entries=tuple(parsed),
         environment=environment if isinstance(environment, dict) else {},
         revision=revision if isinstance(revision, dict) else {},
+        project=project if isinstance(project, dict) else {},
     )
 
 
@@ -323,9 +343,18 @@ class SecretsApi:
         client_action: str,
         recursive: bool,
         keys: Sequence[str] | None = None,
+        includes: bool = True,
+        expand: bool = True,
     ) -> Bundle:
         """One bundle read of the selection, checked."""
-        body = bundle_body(selection, client_action=client_action, recursive=recursive, keys=keys)
+        body = bundle_body(
+            selection,
+            client_action=client_action,
+            recursive=recursive,
+            keys=keys,
+            includes=includes,
+            expand=expand,
+        )
         return parse_bundle(self.bundle(body))
 
     def versions(self, body: dict[str, Any]) -> dict[str, Any]:

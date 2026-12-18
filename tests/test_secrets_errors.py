@@ -513,3 +513,38 @@ def test_an_unusable_answer_names_what_was_invalid() -> None:
     assert str(bundle) == "Ravenstash returned an invalid bundle."
     assert default.code == bundle.code == "InvalidResponse"
     assert default.exit_code == bundle.exit_code == 1
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["history", "KEY", "--limit", "500"], "Invalid value for '--limit'"),
+        (["frob"], "No such command 'frob'."),
+        (["get"], "Missing argument 'KEY'."),
+        (["folder", "create"], "Missing argument 'PATH'."),
+        (["list", "--bogus"], "No such option: --bogus"),
+    ],
+)
+def test_usage_errors_follow_root_json(arguments: list[str], message: str) -> None:
+    from rvs.cli import app
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(app, ["--json", "secrets", *arguments])
+
+    assert result.exit_code == 2
+    lines = [line for line in result.stderr.splitlines() if line.startswith("{")]
+    assert len(lines) == 1, result.stderr
+    error = json.loads(lines[0])
+    assert error["level"] == "error"
+    assert error["code"] == "UsageInvalid"
+    assert error["message"].startswith(message)
+
+
+def test_a_group_without_a_command_still_prints_its_help_under_json() -> None:
+    from rvs.cli import app
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(app, ["--json", "secrets", "folder"])
+
+    assert "{" not in result.stderr
+    assert "create" in result.stdout

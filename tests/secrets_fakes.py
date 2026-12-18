@@ -91,8 +91,10 @@ def project() -> dict[str, Any]:
     }
 
 
-def resolved(credential_kind: str = "personal_pat") -> dict[str, Any]:
-    return {
+def resolved(
+    credential_kind: str = "personal_pat", composition_enabled: bool | None = None
+) -> dict[str, Any]:
+    answer: dict[str, Any] = {
         "project": project(),
         "environments": [
             {
@@ -115,6 +117,9 @@ def resolved(credential_kind: str = "personal_pat") -> dict[str, Any]:
             "audit_read": False,
         },
     }
+    if composition_enabled is not None:
+        answer["composition_enabled"] = composition_enabled
+    return answer
 
 
 def api_error(
@@ -211,6 +216,16 @@ class FakeSecretsApi:
         self.folder_contents: dict[str, tuple[int, int]] = {}
         self.folders_changed: list[dict[str, Any]] = []
         self.created: list[dict[str, Any]] = []
+        # Templates and includes: whether `resolve` reports them enabled (None
+        # omits the flag), the kind of each stored secret by (path, folded key),
+        # the includes of each folder as (environment, path) sources in order,
+        # and the includes a listing reports.
+        self.composition_enabled: bool | None = True
+        self.kinds: dict[tuple[str, str], str] = {}
+        self.includes: dict[str, list[tuple[str, str]]] = {}
+        self.listed_includes: list[dict[str, Any]] = []
+        # When set, the revision of dev that `resolve` lists and a bundle read reports.
+        self.dev_revision: int | None = None
 
     def secrets_requests(self) -> list[httpx.Request]:
         return [r for r in self.requests if r.url.path.startswith("/v0/secrets/")]
@@ -231,7 +246,10 @@ class FakeSecretsApi:
         if request.method == "GET" and path == "/v0/secrets/projects":
             return httpx.Response(200, json={"projects": self.projects, "next_cursor": None})
         if request.method == "POST" and path == "/v0/secrets/projects/resolve":
-            return httpx.Response(200, json=resolved(self.credential_kind))
+            answer = resolved(self.credential_kind, self.composition_enabled)
+            if self.dev_revision is not None:
+                answer["environments"][0]["environment"]["revision"] = self.dev_revision
+            return httpx.Response(200, json=answer)
         if request.method == "POST" and path == "/v0/secrets/projects":
             return self._create_project(json.loads(request.content))
         if request.method == "POST" and path.endswith("/environments"):
@@ -241,9 +259,10 @@ class FakeSecretsApi:
         if request.method == "GET" and path == "/v0/platform/accounts":
             return httpx.Response(200, json={"items": self.accounts, "next_cursor": None})
         if request.method == "POST" and path == "/v0/secrets/bundle":
-            return httpx.Response(
-                200, json=bundle_answer(self.entries, json.loads(request.content))
-            )
+            answer = bundle_answer(self.entries, json.loads(request.content))
+            if self.dev_revision is not None:
+                answer["revision"] = {DEV_REF: self.dev_revision}
+            return httpx.Response(200, json=answer)
         if request.method == "POST" and path == "/v0/secrets/describe":
             if self.secret is None:
                 return api_error(404, "NotFound", "Not found.")
@@ -345,6 +364,8 @@ class FakeSecretsApi:
         path = item["path"]
         if item["op"] == "folder.create":
             return {**base, "result": "create_folder"}
+        if item["op"] == "folder.rename":
+            return {**base, "result": "rename_folder"}
         folders, secrets = self.folder_contents.get(path, (0, 0))
         if (folders or secrets) and not item.get("recursive"):
             if not dry_run:
@@ -352,7 +373,50 @@ class FakeSecretsApi:
             return {**base, "result": "conflict", "code": "FolderNotEmpty"}
         return {**base, "result": "delete_folder", "folders": folders, "secrets": secrets}
 
+    def _include_item(self, base: dict[str, Any], item: dict[str, Any], dry_run: bool) -> Any:
+        """``include.*``: refused with ``IncludeInvalid`` and its reason, as the service does."""
+        found = self.includes.setdefault(item["path"], [])
+        source = (item["source"]["environment"], item["source"].get("path", "/"))
+        base = {**base, "source": {"environment_ref": DEV_REF, "path": source[1]}}
+
+        def invalid(reason: str) -> Any:
+            if not dry_run:
+                return api_error(422, "IncludeInvalid", ordinals=[base["ordinal"]], reason=reason)
+            return {
+                **base,
+                "result": "invalid",
+                "type": "include",
+                "code": "IncludeInvalid",
+                "reason": reason,
+            }
+
+        if item["op"] == "include.add":
+            if source[1] == item["path"] and source[0] in {"dev", DEV_REF}:
+                return invalid("self")
+            if source in found:
+                return invalid("duplicate_source")
+            position = item.get("position") or len(found) + 1
+            if not 1 <= position <= len(found) + 1:
+                return invalid("position_out_of_range")
+            return {**base, "result": "add_include", "position": position}
+        if source not in found:
+            return invalid("not_included")
+        before = found.index(source) + 1
+        if item["op"] == "include.remove":
+            return {**base, "result": "remove_include", "before_position": before}
+        if not 1 <= item["position"] <= len(found):
+            return invalid("position_out_of_range")
+        return {
+            **base,
+            "result": "move_include",
+            "position": item["position"],
+            "before_position": before,
+        }
+
     def _item(self, ordinal: int, item: dict[str, Any], dry_run: bool) -> Any:
+        if item["op"].startswith("include."):
+            base = {"ordinal": ordinal, "op": item["op"], "path": item["path"], "key": None}
+            return self._include_item(base, item, dry_run)
         if item["op"].startswith("folder."):
             base = {"ordinal": ordinal, "op": item["op"], "path": item["path"], "key": None}
             return self._folder_item(base, item, dry_run)
@@ -362,6 +426,9 @@ class FakeSecretsApi:
         base = {"ordinal": ordinal, "op": op, "path": path, "key": key}
         versions = found["versions"] if found else []
         if op == "secret.set":
+            stored_kind = self.kinds.get((path, str(key).lower()), "literal") if live else None
+            new_kind = item.get("kind", "literal") if "value" in item else stored_kind
+            base = {**base, "before_kind": stored_kind, "after_kind": new_kind}
             if live and found["key"] != key and not item.get("allow_case_mismatch"):
                 if not dry_run:
                     return api_error(
@@ -431,6 +498,16 @@ class FakeSecretsApi:
         if item["op"].startswith("folder."):
             self.folders_changed.append(item)
             return
+        if item["op"].startswith("include."):
+            found = self.includes.setdefault(item["path"], [])
+            source = (item["source"]["environment"], item["source"].get("path", "/"))
+            if source in found:
+                found.remove(source)
+            if item["op"] != "include.remove":
+                found.insert(result["position"] - 1, source)
+            return
+        if item["op"] == "secret.set" and result.get("after_kind"):
+            self.kinds[(item["path"], item["key"].lower())] = result["after_kind"]
         path, key = item["path"], item["key"]
         found = self.stored.setdefault((path, key.lower()), {"key": key, "versions": []})
         versions = found["versions"]
@@ -539,6 +616,7 @@ class FakeSecretsApi:
                 "revision": self.revision,
                 "folders": self.listed_folders,
                 "secrets": self.listed_secrets,
+                "includes": [] if body.get("includes") is False else self.listed_includes,
             },
         )
 

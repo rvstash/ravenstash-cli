@@ -26,6 +26,7 @@ PATH_INVALID = "PathInvalid"
 LINK_INVALID = "LinkInvalid"
 LINK_NOT_TRUSTED = "LinkNotTrusted"
 TRUST_NOT_RECORDED = "TrustNotRecorded"
+LINK_NOT_WRITTEN = "LinkNotWritten"
 LINKED_ENVIRONMENT_RESTRICTED = "LinkedEnvironmentRestricted"
 CONFIRMATION_REQUIRED = "ConfirmationRequired"
 CANCELLED = "Cancelled"
@@ -43,6 +44,8 @@ INPUT_INVALID = "InputInvalid"
 IMPORT_INVALID = "ImportInvalid"
 CONFLICT_POLICY_REQUIRED = "ConflictPolicyRequired"
 REFERENCES_POLICY_REQUIRED = "ReferencesPolicyRequired"
+COMPOSITION_NOT_ENABLED = "CompositionNotEnabled"
+KEY_INCLUDED = "KeyIncluded"
 REQUEST_TOO_LARGE = "RequestTooLarge"
 VALIDATION_ERROR = "ValidationError"
 
@@ -119,6 +122,14 @@ class ErrorContext:
     management: bool = False
     # Keys of a change set by item ordinal, for a refused revert.
     keys_by_ordinal: Callable[[list[int]], list[str]] | None = field(default=None, repr=False)
+    # The slug of an environment reference, for messages about templates and
+    # includes; ``None`` when the slug is not known.
+    environment_slug: Callable[[str], str | None] | None = field(default=None, repr=False)
+    # The include an include command names, as ``ENV:PATH``, and its position.
+    include_source: str | None = None
+    position: int | None = None
+    # What a command changes when it is not one key, such as "Folder /api".
+    subject: str | None = None
 
     @property
     def automation(self) -> bool:
@@ -292,13 +303,20 @@ def _ambiguous(context: ErrorContext, details: dict[str, Any]) -> str:
     return f"Several projects are named {name}{listed}. Use NAMESPACE/NAME or the sp_ ref."
 
 
-def _case_conflict(context: ErrorContext, details: dict[str, Any]) -> str:
+def stored_key(details: object) -> str | None:
+    """The stored name of a ``KeyCaseConflict``: its own, else its first conflict's."""
+    if not isinstance(details, dict):
+        return None
     stored = details.get("stored_key")
     conflicts = details.get("conflicts")
     if not isinstance(stored, str) and isinstance(conflicts, list) and conflicts:
         first = conflicts[0]
         stored = first.get("stored_key") if isinstance(first, dict) else None
-    stored = stored if isinstance(stored, str) and stored else "a secret"
+    return stored if isinstance(stored, str) and stored else None
+
+
+def _case_conflict(context: ErrorContext, details: dict[str, Any]) -> str:
+    stored = stored_key(details) or "a secret"
     where = f"{context.environment or 'this environment'}:{context.path or '/'}"
     typed = f" (you typed {context.key})" if context.key else ""
     return (
@@ -324,10 +342,205 @@ def _duplicate_key(details: dict[str, Any]) -> str:
     paths = details.get("paths")
     listed = [path for path in paths if isinstance(path, str)] if isinstance(paths, list) else []
     where = " and ".join(listed[:2]) if listed else "two folders"
+    keys = _names(details.get("keys"))
+    named = f" ({keys})" if keys else ""
     return (
-        f"Two secrets in {where} have the same name ignoring case. "
+        f"Two secrets in {where} have the same name ignoring case{named}. "
         "Narrow --path or rename one of them."
     )
+
+
+# ── templates and includes ────────────────────────────────────────────────────
+
+COMPOSITION_DISABLED_REASON = "composition_disabled"
+COMPOSITION_NOT_ENABLED_MESSAGE = "Templates and includes are not enabled on this server yet."
+REFERENCE_DEPTH_LIMIT = 10
+_COMPOSITION_LIMITS = {
+    "references_per_value": "A template holds at most 100 references.",
+    "includes_per_folder": "A folder includes at most 20 other folders.",
+}
+_EXPANSION_LIMITS = {
+    "reference_resolutions": "1,000-reference",
+    "expansion_bytes": "10 MiB processing",
+    "expanded_value_bytes": "1 MiB expanded-value",
+}
+_LISTED_LINKS = 20
+
+
+def _slug(context: ErrorContext, ref: object) -> str | None:
+    """An environment's slug from its reference, else the reference itself."""
+    if not isinstance(ref, str) or not ref:
+        return None
+    if context.environment_slug is not None:
+        try:
+            slug = context.environment_slug(ref)
+        except Exception:  # a message never fails because a name could not be looked up
+            slug = None
+        if isinstance(slug, str) and slug:
+            return slug
+    return ref
+
+
+def place(context: ErrorContext, entry: dict[str, Any], *, prefix: str = "") -> str | None:
+    """``dev:/api DB_HOST`` for a secret, ``dev:/api`` for a folder, ``dev`` for an environment."""
+    environment = _slug(context, entry.get(f"{prefix}environment_ref"))
+    if environment is None and isinstance(entry.get(f"{prefix}environment"), str):
+        environment = entry[f"{prefix}environment"]
+    path, key = entry.get(f"{prefix}path"), entry.get(f"{prefix}key")
+    if not isinstance(path, str) or not path:
+        return environment
+    where = f"{environment or '?'}:{path}"
+    return f"{where} {key}" if isinstance(key, str) and key else where
+
+
+def _entries(value: object) -> list[dict[str, Any]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def listed(names: list[str], total: object = None, limit: int = _LISTED_LINKS) -> str:
+    """Up to *limit* names, then ``+N more`` counted from *total* when it is larger."""
+    shown = names[:limit]
+    count = total if isinstance(total, int) and not isinstance(total, bool) else len(names)
+    more = f", +{count - len(shown)} more" if count > len(shown) else ""
+    return ", ".join(shown) + more
+
+
+def _environments(context: ErrorContext, refs: object) -> str:
+    names = [
+        name for ref in (refs if isinstance(refs, list) else []) if (name := _slug(context, ref))
+    ]
+    return ", ".join(dict.fromkeys(names)) or "another environment"
+
+
+def _template_name(context: ErrorContext, details: dict[str, Any]) -> str | None:
+    """The template a write names: the command's key, else the key of its first ordinal."""
+    if context.key:
+        return context.key
+    ordinals = details.get("ordinals")
+    if context.keys_by_ordinal is not None and isinstance(ordinals, list):
+        keys = context.keys_by_ordinal([item for item in ordinals if isinstance(item, int)])
+        if keys:
+            return keys[0]
+    return None
+
+
+def _include_invalid(context: ErrorContext, details: dict[str, Any], *, reading: bool) -> str:
+    if reading:
+        return (
+            "An include of this selection names a folder that no longer exists. Remove the "
+            "include with rvs secrets include remove."
+        )
+    target = f"{context.environment or 'this environment'}:{context.path or '/'}"
+    source = context.include_source or "that folder"
+    reason = details.get("reason")
+    if reason == "self":
+        return "A folder cannot include itself."
+    if reason == "duplicate_source":
+        return f"{target} already includes {source}."
+    if reason == "source_not_found":
+        return f"{source} does not exist in this project."
+    if reason == "not_included":
+        return f"{target} does not include {source}."
+    if reason == "position_out_of_range":
+        position = f"Position {context.position}" if context.position else "The position"
+        return f"{position} is out of range."
+    return f"{target} cannot include {source}."
+
+
+def _crossing(context: ErrorContext, details: dict[str, Any], *, reading: bool) -> str:
+    refs: list[object] = []
+    for link in _entries(details.get("links")):
+        refs += [
+            link.get("environment_ref"),
+            link.get("target_environment_ref"),
+            link.get("source_environment_ref"),
+        ]
+    names = [name for ref in refs if (name := _slug(context, ref))]
+    between = f" ({', '.join(dict.fromkeys(names))})" if names else ""
+    message = (
+        f"References and includes never connect restricted and unrestricted environments{between}."
+    )
+    return f"{message} Remove the link to read this selection." if reading else message
+
+
+def composition_message(
+    code: str | None, details: dict[str, Any], context: ErrorContext, *, reading: bool
+) -> str | None:
+    """The copy for a refusal about templates or includes, else ``None``.
+
+    Server messages are constant, so the copy is built from the details. They
+    name environments, paths, and keys only; never a template or a value.
+    *reading* is true for the refusal of a read.
+    """
+    template = _template_name(context, details)
+    subject = template or "A template"
+    if code in {"ReferenceNotReadable", "IncludeSourceNotReadable"}:
+        environments = _environments(context, details.get("environment_refs"))
+        if reading:
+            return f"This selection reads from environments you cannot read: {environments}."
+        if code == "IncludeSourceNotReadable":
+            return f"Including a folder needs read access to its environment: {environments}."
+        return f"{subject} references environments you cannot read: {environments}."
+    if code == "DependentsExist":
+        found = [
+            name for entry in _entries(details.get("dependents")) if (name := place(context, entry))
+        ]
+        users = listed(found, details.get("dependents_count")) or "other secrets"
+        owner = context.key or context.subject or "This"
+        return (
+            f"{owner} is used by references or includes: {users}. Remove them in the same "
+            "change, or first."
+        )
+    if code == "ReferenceSyntaxInvalid":
+        from .templates import REASONS
+
+        reason = details.get("reason")
+        described = REASONS.get(reason, reason) if isinstance(reason, str) else None
+        because = f" ({described})" if described else ""
+        return (
+            f"{template or 'This value'} is not a valid template{because}. Fix the reference, "
+            "or store the value as a literal."
+        )
+    if code == "ReferenceTargetMissing":
+        targets = _entries(details.get("targets"))
+        named = [name for entry in targets if entry.get("key") and (name := place(context, entry))]
+        if named:
+            return f"{subject} references {listed(named)}, which does not exist."
+        environments = _environments(context, [entry.get("environment_ref") for entry in targets])
+        return (
+            f"A template in this selection references a secret in {environments} that does not "
+            "exist."
+        )
+    if code == "ReferenceCycle":
+        found = [
+            name for entry in _entries(details.get("cycle")) if (name := place(context, entry))
+        ]
+        chain = f": {', '.join(found)}" if found else ""
+        return f"These references form a cycle{chain}."
+    if code == "ReferenceDepthExceeded":
+        name = template if template and not reading else "A template in this selection"
+        return f"{name} is more than {REFERENCE_DEPTH_LIMIT} references deep."
+    if code == "ReferenceExpansionTooLarge":
+        limit = details.get("limit")
+        label = _EXPANSION_LIMITS.get(limit, limit) if isinstance(limit, str) else None
+        which = f"the {label} limit" if label else "a size limit"
+        return f"Expanding this selection exceeds {which}. Narrow --path, or use --no-expand."
+    if code in {"ReferenceCrossesRestriction", "IncludeCrossesRestriction"}:
+        return _crossing(context, details, reading=reading)
+    if code == "IncludeInvalid":
+        return _include_invalid(context, details, reading=reading)
+    if code == "LimitExceeded":
+        return _COMPOSITION_LIMITS.get(str(details.get("limit")))
+    if code == VALIDATION_ERROR and details.get("reason") == COMPOSITION_DISABLED_REASON:
+        return COMPOSITION_NOT_ENABLED_MESSAGE
+    if code == VALIDATION_ERROR and details.get("reason") == "kind_requires_value":
+        return "Changing whether a secret is a template needs its value; send the value again."
+    return None
+
+
+def composition_not_enabled() -> SecretsError:
+    """``CompositionNotEnabled``: the server does not accept templates or includes yet."""
+    return SecretsError(COMPOSITION_NOT_ENABLED_MESSAGE, code=COMPOSITION_NOT_ENABLED)
 
 
 def _validation(details: dict[str, Any]) -> str:
@@ -395,6 +608,10 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
         return _access_denied(context, details)
     if not isinstance(exc.detail, dict):
         return f"{exc} ({_request_id_clause(exc)})"
+    # A write answers 422, or 403 with the ordinals of the items it refused.
+    reading = status != 422 and "ordinals" not in details
+    if (composed := composition_message(code, details, context, reading=reading)) is not None:
+        return composed
     if status == 404:
         return _not_found(exc, context, details)
     if code == "ProjectSelectorAmbiguous":

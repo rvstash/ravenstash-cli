@@ -379,9 +379,13 @@ def test_list_json_sorts_folders_first_and_marks_refused_names(listed: FakeSecre
         "version": 2,
         "has_comment": True,
         "origin": "own",
+        "source": None,
+        "overrides": False,
+        "references_cross_restriction": False,
         "run_refused": False,
         "updated_at": "2026-12-10T09:30:00Z",
     }
+    assert shown["includes"] == []
     (body,) = bodies(listed, "/v0/secrets/listing")
     assert body == {
         "project": PROJECT_REF,
@@ -487,6 +491,64 @@ def test_folder_create_refuses_a_bad_path(token: FakeSecretsApi) -> None:
     assert result.exit_code == 2
     assert "PATH must be / or folder names" in one_line(result.stderr)
     assert token.requests == []
+
+
+def test_folder_rename_sends_one_change_set(token: FakeSecretsApi) -> None:
+    result = invoke("folder", "rename", "api/v1", "v2", "--message", "m", *SELECT)
+
+    assert result.exit_code == 0, result.output
+    (body,) = token.change_set_bodies()
+    assert (body["dry_run"], body["message"]) == (False, "m")
+    assert body["items"] == [{"op": "folder.rename", "path": "/api/v1", "new_name": "v2"}]
+    assert "Renamed folder /api/v1 to /api/v2 in" in one_line(result.stdout)
+    assert "(change set sc_" in result.stdout
+
+
+def test_folder_rename_json_names_the_new_path(token: FakeSecretsApi) -> None:
+    result = invoke("folder", "rename", "/old", "new", *SELECT, json_output=True)
+
+    assert result.exit_code == 0, result.output
+    shown = stdout_json(result)
+    assert shown["new_path"] == "/new"
+    assert shown["change_set"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["/api", "a/b"], "NAME must be one folder name"),
+        (["/api", ".."], "NAME must be one folder name"),
+        (["/", "top"], "The root folder / cannot be renamed."),
+        (["a/../b", "c"], "PATH must be / or folder names"),
+    ],
+)
+def test_folder_rename_refuses_bad_names_before_any_request(
+    token: FakeSecretsApi, arguments: list[str], message: str
+) -> None:
+    result = invoke("folder", "rename", *arguments, *SELECT)
+
+    assert result.exit_code == 2
+    assert message in one_line(result.stderr)
+    assert token.change_set_bodies() == []
+
+
+def test_folder_rename_names_what_depends_on_the_folder(token: FakeSecretsApi) -> None:
+    token.replies = [
+        api_error(
+            409,
+            "DependentsExist",
+            dependents=[{"kind": "include", "environment_ref": DEV_REF, "path": "/web"}],
+            dependents_count=1,
+        )
+    ]
+
+    result = invoke("folder", "rename", "/api", "v2", *SELECT)
+
+    assert result.exit_code == 1
+    assert one_line(result.stderr).endswith(
+        "Folder /api is used by references or includes: dev:/web. Remove them in the same "
+        "change, or first."
+    )
 
 
 def test_an_empty_folder_is_deleted_without_a_question(token: FakeSecretsApi) -> None:

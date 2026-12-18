@@ -1,0 +1,252 @@
+{
+  "format": 1,
+  "max_segments": 22,
+  "max_references": 100,
+  "vectors": [
+    {
+      "name": "own folder",
+      "text": "${DB_HOST}",
+      "valid": true,
+      "references": [
+        {
+          "environment": null,
+          "path": null,
+          "key": "DB_HOST"
+        }
+      ]
+    },
+    {
+      "name": "environment root",
+      "text": "${staging.DB_HOST}",
+      "valid": true,
+      "references": [
+        {
+          "environment": "staging",
+          "path": "/",
+          "key": "DB_HOST"
+        }
+      ]
+    },
+    {
+      "name": "nested folder",
+      "text": "${staging.api.db.DB_HOST}",
+      "valid": true,
+      "references": [
+        {
+          "environment": "staging",
+          "path": "/api/db",
+          "key": "DB_HOST"
+        }
+      ]
+    },
+    {
+      "name": "url with two references",
+      "text": "postgres://app@${DB_HOST}:${DB_PORT}/app",
+      "valid": true,
+      "references": [
+        {
+          "environment": null,
+          "path": null,
+          "key": "DB_HOST"
+        },
+        {
+          "environment": null,
+          "path": null,
+          "key": "DB_PORT"
+        }
+      ]
+    },
+    {
+      "name": "no reference",
+      "text": "plain text",
+      "valid": true,
+      "references": []
+    },
+    {
+      "name": "empty template",
+      "text": "",
+      "valid": true,
+      "references": []
+    },
+    {
+      "name": "dollar signs and braces are plain text",
+      "text": "$ $$ $NAME { } {x}",
+      "valid": true,
+      "references": []
+    },
+    {
+      "name": "dollar before a token",
+      "text": "$${A}",
+      "valid": true,
+      "references": [
+        {
+          "environment": null,
+          "path": null,
+          "key": "A"
+        }
+      ]
+    },
+    {
+      "name": "hyphen and underscore",
+      "text": "${my-env.my_folder.KEY-1}",
+      "valid": true,
+      "references": [
+        {
+          "environment": "my-env",
+          "path": "/my_folder",
+          "key": "KEY-1"
+        }
+      ]
+    },
+    {
+      "name": "22 segments",
+      "text": "${dev.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.KEY}",
+      "valid": true,
+      "references": [
+        {
+          "environment": "dev",
+          "path": "/f/f/f/f/f/f/f/f/f/f/f/f/f/f/f/f/f/f/f/f",
+          "key": "KEY"
+        }
+      ]
+    },
+    {
+      "name": "64-character folder segment",
+      "text": "${dev.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.KEY}",
+      "valid": true,
+      "references": [
+        {
+          "environment": "dev",
+          "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "key": "KEY"
+        }
+      ]
+    },
+    {
+      "name": "key starting with an underscore",
+      "text": "${_KEY}",
+      "valid": true,
+      "references": [
+        {
+          "environment": null,
+          "path": null,
+          "key": "_KEY"
+        }
+      ]
+    },
+    {
+      "name": "whitespace",
+      "text": "${ DB_HOST}",
+      "valid": false,
+      "reason": "whitespace"
+    },
+    {
+      "name": "trailing whitespace",
+      "text": "${DB_HOST }",
+      "valid": false,
+      "reason": "whitespace"
+    },
+    {
+      "name": "newline",
+      "text": "${DB\nHOST}",
+      "valid": false,
+      "reason": "whitespace"
+    },
+    {
+      "name": "empty braces",
+      "text": "${}",
+      "valid": false,
+      "reason": "empty"
+    },
+    {
+      "name": "empty segment",
+      "text": "${dev..KEY}",
+      "valid": false,
+      "reason": "empty"
+    },
+    {
+      "name": "trailing dot",
+      "text": "${dev.}",
+      "valid": false,
+      "reason": "empty"
+    },
+    {
+      "name": "unclosed",
+      "text": "prefix ${DB_HOST",
+      "valid": false,
+      "reason": "unclosed"
+    },
+    {
+      "name": "unclosed after a valid token",
+      "text": "${A} ${B",
+      "valid": false,
+      "reason": "unclosed"
+    },
+    {
+      "name": "cross project",
+      "text": "${@project.dev.KEY}",
+      "valid": false,
+      "reason": "cross_project"
+    },
+    {
+      "name": "default value",
+      "text": "${A:-b}",
+      "valid": false,
+      "reason": "modifier"
+    },
+    {
+      "name": "function",
+      "text": "${upper(A)}",
+      "valid": false,
+      "reason": "modifier"
+    },
+    {
+      "name": "nested token",
+      "text": "${A${B}}",
+      "valid": false,
+      "reason": "modifier"
+    },
+    {
+      "name": "23 segments",
+      "text": "${dev.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.KEY}",
+      "valid": false,
+      "reason": "too_many_segments"
+    },
+    {
+      "name": "uppercase environment",
+      "text": "${Prod.KEY}",
+      "valid": false,
+      "reason": "invalid_environment"
+    },
+    {
+      "name": "environment ending with a hyphen",
+      "text": "${dev-.KEY}",
+      "valid": false,
+      "reason": "invalid_environment"
+    },
+    {
+      "name": "65-character folder segment",
+      "text": "${dev.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.KEY}",
+      "valid": false,
+      "reason": "invalid_folder_segment"
+    },
+    {
+      "name": "key starting with a digit",
+      "text": "${1A}",
+      "valid": false,
+      "reason": "invalid_key"
+    },
+    {
+      "name": "target key starting with a hyphen",
+      "text": "${dev.-A}",
+      "valid": false,
+      "reason": "invalid_key"
+    },
+    {
+      "name": "the first invalid token wins",
+      "text": "${A} ${ B} ${}",
+      "valid": false,
+      "reason": "whitespace"
+    }
+  ]
+}

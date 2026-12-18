@@ -27,6 +27,7 @@ from .errors import (
     NOT_FOUND,
     USAGE_INVALID,
     VALIDATION_ERROR,
+    ErrorContext,
     SecretsError,
     invalid_response,
     usage_error,
@@ -324,11 +325,15 @@ def item_target(item: dict[str, Any]) -> str:
 
 
 def item_reason(item: dict[str, Any]) -> str:
+    """Why the preview refused an item: its code, else its type, never a value."""
     result = item.get("result")
+    code = item.get("code")
     if result == "conflict":
-        code = item.get("code")
         return code if isinstance(code, str) and code else "conflict"
     if result == "invalid":
+        if isinstance(code, str) and code:
+            reason = item.get("reason")
+            return f"{code} ({reason})" if isinstance(reason, str) and reason else code
         kind = item.get("type")
         return kind if isinstance(kind, str) and kind else "invalid"
     return str(result)
@@ -338,10 +343,11 @@ def _problem_code(problems: Sequence[dict[str, Any]]) -> str:
     first = problems[0]
     if first.get("result") == "missing":
         return NOT_FOUND
+    code = first.get("code")
     if first.get("result") == "conflict":
-        code = first.get("code")
         return code if isinstance(code, str) and code else "Conflict"
-    return VALIDATION_ERROR
+    # Templates and includes name their own code; other invalid items are validation errors.
+    return code if isinstance(code, str) and code else VALIDATION_ERROR
 
 
 def problem_lines(problems: Sequence[dict[str, Any]], limit: int = LISTED) -> list[str]:
@@ -351,8 +357,33 @@ def problem_lines(problems: Sequence[dict[str, Any]], limit: int = LISTED) -> li
     return lines
 
 
-def problems_error(problems: Sequence[dict[str, Any]], *, message: str | None = None):
-    """Exit 1 listing up to 20 refused items, never a value."""
+def _composition_problem(item: dict[str, Any], context: ErrorContext) -> str | None:
+    """The copy for one item refused for a template or include, from its details."""
+    from dataclasses import replace
+
+    from .errors import composition_message
+
+    key = item.get("key")
+    path = item.get("path")
+    named = replace(
+        context,
+        key=key if isinstance(key, str) and key else None,
+        path=path if isinstance(path, str) and path else context.path,
+        subject=None if isinstance(key, str) and key else context.subject,
+    )
+    return composition_message(item.get("code"), item, named, reading=False)
+
+
+def problems_error(
+    problems: Sequence[dict[str, Any]],
+    *,
+    message: str | None = None,
+    context: ErrorContext | None = None,
+):
+    """Exit 1 listing up to 20 refused items, never a value.
+
+    One item refused for a template or an include gets that refusal's copy.
+    """
     folder_not_empty = next(
         (item for item in problems if item.get("code") == "FolderNotEmpty"), None
     )
@@ -361,6 +392,8 @@ def problems_error(problems: Sequence[dict[str, Any]], *, message: str | None = 
             f"Folder {folder_not_empty.get('path') or 'this folder'} is not empty. "
             "Pass --recursive to delete it with its contents."
         )
+    if message is None and context is not None and len(problems) == 1:
+        message = _composition_problem(problems[0], context)
     if message is None:
         lines = "\n".join(f"  {line}" for line in problem_lines(problems))
         message = f"Nothing was changed; the preview refused these items:\n{lines}"
@@ -371,24 +404,67 @@ def problems_error(problems: Sequence[dict[str, Any]], *, message: str | None = 
                 "key": item.get("key"),
                 "result": item.get("result"),
                 "reason": item_reason(item),
+                **{name: item[name] for name in _PROBLEM_DETAILS if item.get(name) is not None},
             }
             for item in problems[:LISTED]
         ]
     }
+    if len(problems) > LISTED:
+        details["more"] = len(problems) - LISTED
     keys = [item["key"] for item in problems if isinstance(item.get("key"), str)]
     if keys:
         details["keys"] = keys
     return SecretsError(message, code=_problem_code(problems), details=details)
 
 
-def stop_on_problems(result: ChangeResult, *, message: str | None = None) -> None:
+def stop_on_problems(
+    result: ChangeResult, *, message: str | None = None, context: ErrorContext | None = None
+) -> None:
     """Stop before any question when the dry run refused an item."""
     problems = result.with_result(*PROBLEM_RESULTS)
     if problems:
-        raise problems_error(problems, message=message)
+        raise problems_error(problems, message=message, context=context)
 
 
 # ── results ───────────────────────────────────────────────────────────────────
+
+# Metadata a change-set item may carry besides its target and versions; never a value.
+_PROBLEM_DETAILS = (
+    "targets",
+    "cycle",
+    "links",
+    "limit",
+    "environment_refs",
+    "dependents",
+    "dependents_count",
+)
+_RESULT_EXTRAS = (
+    "stored_key",
+    "code",
+    "type",
+    "reason",
+    "folders",
+    "secrets",
+    "before_kind",
+    "after_kind",
+    "source",
+    "position",
+    "before_position",
+    "used_by_count",
+    "keys_visible",
+    "keys_visible_count",
+    "keys_winner_changed",
+    "keys_winner_changed_count",
+    "keys_removed",
+    "keys_removed_count",
+    "targets",
+    "cycle",
+    "links",
+    "limit",
+    "environment_refs",
+    "dependents",
+    "dependents_count",
+)
 
 
 def _item_json(item: dict[str, Any]) -> dict[str, Any]:
@@ -400,7 +476,7 @@ def _item_json(item: dict[str, Any]) -> dict[str, Any]:
         "before_version": item.get("before_version"),
         "after_version": item.get("after_version"),
     }
-    for extra in ("stored_key", "code", "type", "folders", "secrets"):
+    for extra in _RESULT_EXTRAS:
         if item.get(extra) is not None:
             shown[extra] = item[extra]
     return shown
@@ -456,16 +532,11 @@ def project_label(selection: Selection) -> str:
 
 def environment_label(selection: Selection, result: ChangeResult | None = None) -> str:
     """The environment's slug when the server named it, else the link's cache or selector."""
-    from .selection import LINK
-
     if result is not None:
         slug = result.environment.get("slug")
         if isinstance(slug, str) and slug:
             return slug
-    link = selection.link
-    if selection.environment_source == LINK and link is not None and link.environment_slug:
-        return link.environment_slug
-    return selection.environment
+    return selection.environment_label
 
 
 def where(selection: Selection, result: ChangeResult | None = None) -> str:

@@ -660,21 +660,22 @@ class _Decision:
     ask: str | None = None
 
 
-_SECRETS_GROUPS = frozenset({"project", "environment", "folder", "change"})
+_SECRETS_GROUPS = frozenset({"project", "environment", "folder", "change", "include"})
 # Options of `rvs secrets` commands that take a value, so their values are not
 # mistaken for arguments.
 _SECRETS_VALUE_OPTIONS = frozenset(
     {"--project", "--env", "-e", "--path", "--profile", "-p", "--account", "--account-ref"}
     | {"--file", "--comment", "--message", "--format", "--on-conflict", "--references"}
     | {"--output", "-o", "--allow-env", "--to", "--limit", "--version", "--namespace"}
-    | {"--description", "--tier", "--name", "--position"}
+    | {"--resource-name", "--kube-namespace", "--watch-interval", "--key"}
+    | {"--description", "--tier", "--name", "--position", "--source-env", "--source-path"}
 )
 _SECRETS_HELP = frozenset({"--help", "-h"})
 # Commands that read metadata only, or run a program the run rules let through.
 _SECRETS_READS = frozenset(
-    {("status",), ("list",), ("get",), ("history",), ("run",)}
+    {("status",), ("list",), ("get",), ("history",), ("run",), ("example-env",)}
     | {("change", "list"), ("change", "show"), ("project", "list"), ("project", "show")}
-    | {("environment", "list"), ("folder", "list")}
+    | {("environment", "list"), ("folder", "list"), ("include", "list")}
 )
 _MAX_NESTED_RVS = 4
 

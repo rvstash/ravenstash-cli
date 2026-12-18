@@ -1,0 +1,657 @@
+"""`rvs secrets run --watch`: revision checks, re-reads, and restarts.
+
+Change detection is tested against stubs; the restart loop with real
+programs; the command against the in-process fake of the API.
+"""
+
+import os
+import signal
+import sys
+import textwrap
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import httpx2 as httpx
+import pytest
+from rvs.cli import app
+from rvs.client import ApiError
+from rvs.secrets import commands as commands_mod
+from rvs.secrets import watch as watch_mod
+from rvs.secrets.api import Bundle, BundleEntry
+from rvs.secrets.envpolicy import ChildEnvironment
+from rvs.secrets.errors import ErrorContext, SecretsError
+from rvs.subprocesses import ChildStatus
+from secrets_fakes import DEV_REF, PERSONAL_PAT, PROJECT_REF, STAGING_REF, api_error
+from typer.testing import CliRunner
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from secrets_fakes import FakeSecretsApi
+
+
+POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+SELECT = ["--project", PROJECT_REF, "--env", "dev"]
+runner = CliRunner()
+
+
+def bundle(revision: dict[str, Any], *entries: tuple[str, str]) -> Bundle:
+    return Bundle(
+        entries=tuple(BundleEntry(key, value, "/") for key, value in entries),
+        environment={"environment_ref": DEV_REF, "slug": "dev"},
+        revision=revision,
+        project={"ref": PROJECT_REF},
+    )
+
+
+def listing(**revisions: int) -> dict[str, Any]:
+    refs = {"dev": DEV_REF, "staging": STAGING_REF}
+    return {
+        "environments": [
+            {"environment": {"ref": refs[slug], "slug": slug, "revision": revision}}
+            for slug, revision in revisions.items()
+        ]
+    }
+
+
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+# ── revisions ─────────────────────────────────────────────────────────────────
+
+
+def test_a_read_names_the_revision_of_every_visited_environment() -> None:
+    read = bundle({DEV_REF: 7, STAGING_REF: 2})
+
+    assert watch_mod.read_revisions(read) == {DEV_REF: 7, STAGING_REF: 2}
+
+
+@pytest.mark.parametrize("revision", [{}, {DEV_REF: True}, {DEV_REF: "7"}, {"": 7}])
+def test_a_read_without_usable_revisions_cannot_be_watched(revision: dict) -> None:
+    with pytest.raises(SecretsError) as caught:
+        watch_mod.read_revisions(bundle(revision))
+
+    assert caught.value.code == "InvalidResponse"
+
+
+def test_a_read_without_a_project_cannot_be_watched() -> None:
+    read = Bundle(entries=(), environment={}, revision={DEV_REF: 7}, project={})
+
+    with pytest.raises(SecretsError):
+        watch_mod.read_revisions(read)
+
+
+def test_listed_revisions_skip_what_is_not_an_environment() -> None:
+    answer = listing(dev=7, staging=2)
+    answer["environments"] += [
+        "junk",
+        {"environment": None},
+        {"environment": {"ref": "se_x", "revision": False}},
+    ]
+
+    assert watch_mod.listed_revisions(answer) == {DEV_REF: 7, STAGING_REF: 2}
+    with pytest.raises(SecretsError):
+        watch_mod.listed_revisions({"environments": None})
+
+
+def test_only_a_newer_revision_of_a_visited_environment_is_a_change() -> None:
+    revisions = watch_mod.Revisions({DEV_REF: 7})
+
+    assert not revisions.changed({DEV_REF: 7, STAGING_REF: 50})
+    assert not revisions.changed({DEV_REF: 6})  # an answer that lags behind the read
+    assert not revisions.changed({})  # the environment is no longer listed
+    assert revisions.changed({DEV_REF: 8})
+
+
+def test_a_read_replaces_the_visited_set_and_a_failure_waits_for_the_next_change() -> None:
+    revisions = watch_mod.Revisions({DEV_REF: 7})
+
+    revisions.read_at({DEV_REF: 8, STAGING_REF: 2})
+    assert revisions.changed({DEV_REF: 8, STAGING_REF: 3})
+
+    revisions.seen({DEV_REF: 9, STAGING_REF: 1})
+    assert revisions.baseline == {DEV_REF: 9, STAGING_REF: 2}
+    assert not revisions.changed({DEV_REF: 9, STAGING_REF: 2})
+
+
+# ── checks ────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class StubApi:
+    answers: list[dict[str, Any] | Exception] = field(default_factory=list)
+    calls: int = 0
+
+    def resolve(self, project: str) -> dict[str, Any]:
+        assert project == PROJECT_REF
+        self.calls += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+@dataclass
+class Checks:
+    api: StubApi
+    reads: list[Bundle | Exception]
+    read_count: int = 0
+    refused: bool = False
+
+    def read(self) -> Bundle:
+        self.read_count += 1
+        found = self.reads.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def prepare(self, read: Bundle) -> ChildEnvironment:
+        if self.refused:
+            raise SecretsError("NODE_OPTIONS is refused.", code="ProtectedVariable")
+        return ChildEnvironment(dict(read.pairs()), replaced=[], non_posix=[])
+
+    def watch(self, *initial: tuple[str, str]) -> watch_mod.SecretsWatch:
+        return watch_mod.SecretsWatch(
+            api=self.api,  # type: ignore[arg-type]
+            project_ref=PROJECT_REF,
+            context=ErrorContext(),
+            read=self.read,
+            prepare=self.prepare,
+            current=ChildEnvironment(dict(initial), replaced=[], non_posix=[]),
+            revisions=watch_mod.Revisions({DEV_REF: 7}),
+            interval=10.0,
+        )
+
+
+def test_an_unchanged_revision_reads_no_values() -> None:
+    checks = Checks(StubApi([listing(dev=7), listing(dev=7)]), reads=[])
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+    assert watch.check() is None
+    assert (checks.api.calls, checks.read_count) == (2, 0)
+
+
+def test_a_newer_revision_reads_once_and_restarts_with_the_new_values() -> None:
+    checks = Checks(
+        StubApi([listing(dev=8), listing(dev=8)]),
+        reads=[bundle({DEV_REF: 8, STAGING_REF: 1}, ("TOKEN", "two"))],
+    )
+    watch = checks.watch(("TOKEN", "one"))
+
+    child = watch.check()
+
+    assert child is not None and child.variables == {"TOKEN": "two"}
+    assert watch.current is child
+    assert watch.check() is None
+    assert checks.read_count == 1
+    assert watch.revisions.baseline == {DEV_REF: 8, STAGING_REF: 1}
+
+
+def test_a_change_elsewhere_costs_a_read_but_no_restart() -> None:
+    checks = Checks(
+        StubApi([listing(dev=8), listing(dev=8)]), reads=[bundle({DEV_REF: 8}, ("TOKEN", "one"))]
+    )
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+    assert watch.check() is None
+    assert checks.read_count == 1
+
+
+def test_a_failed_read_keeps_the_values_until_the_next_change(capsys) -> None:
+    checks = Checks(
+        StubApi([listing(dev=8), listing(dev=8), listing(dev=9)]),
+        reads=[
+            ApiError(404, {"code": "NotFound", "message": "Not found."}),
+            bundle({DEV_REF: 9}, ("TOKEN", "three")),
+        ],
+    )
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+    assert watch.check() is None
+    child = watch.check()
+
+    assert child is not None and child.variables == {"TOKEN": "three"}
+    assert checks.read_count == 2
+    err = flat(capsys.readouterr().err)
+    assert "The secrets changed, but reading them failed:" in err
+    assert "The program keeps its values." in err
+
+
+def test_a_read_with_a_malformed_answer_keeps_the_values(capsys) -> None:
+    checks = Checks(StubApi([listing(dev=8)]), reads=[bundle({}, ("TOKEN", "two"))])
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+    assert "reading them failed" in flat(capsys.readouterr().err)
+
+
+def test_refused_new_values_keep_the_program_and_are_not_read_again(capsys) -> None:
+    checks = Checks(
+        StubApi([listing(dev=8), listing(dev=8)]), reads=[bundle({DEV_REF: 8}, ("TOKEN", "two"))]
+    )
+    checks.refused = True
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+    assert watch.check() is None
+    assert checks.read_count == 1
+    assert "the program is not restarted: NODE_OPTIONS is refused." in flat(capsys.readouterr().err)
+
+
+def test_a_failing_check_warns_once_and_honors_a_long_retry_after(capsys) -> None:
+    limited = ApiError(429, {"code": "RateLimited"}, retry_after=30)
+    checks = Checks(StubApi([limited, httpx.ConnectError("refused"), listing(dev=7)]), reads=[])
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+    assert watch.delay == 30
+    assert watch.check() is None
+    assert watch.delay == 10
+    assert watch.check() is None
+
+    err = flat(capsys.readouterr().err)
+    assert err.count("Cannot check the secrets for changes") == 1
+    assert "rvs tries again every 30 seconds" in err
+    assert "Checking the secrets for changes again." in err
+
+
+def test_an_unexpected_failure_is_named_by_its_type_only(capsys) -> None:
+    checks = Checks(StubApi([RuntimeError("planted-value-0193d0e2")]), reads=[])
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+
+    err = flat(capsys.readouterr().err)
+    assert "Unexpected RuntimeError." in err
+    assert "planted-value" not in err
+
+
+# ── the restart loop ──────────────────────────────────────────────────────────
+
+
+PROGRAM = textwrap.dedent(
+    """\
+    import os, signal, sys, time
+
+    log, mode = sys.argv[1], os.environ.get("MODE", "wait")
+
+
+    def write(text):
+        with open(log, "a") as handle:
+            handle.write(text + "\\n")
+
+
+    def on_term(signum, frame):
+        time.sleep(0.3)
+        sys.exit(9)
+
+
+    def on_usr1(signum, frame):
+        write("usr1")
+        sys.exit(0)
+
+
+    # Handlers first: a test signals the program once it logged its start.
+    if mode == "stubborn":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if mode == "slow":
+        signal.signal(signal.SIGTERM, on_term)
+    if mode == "usr1":
+        signal.signal(signal.SIGUSR1, on_usr1)
+    write(f"start {mode}")
+    if mode == "exit":
+        sys.exit(int(os.environ["CODE"]))
+    if mode == "soon":
+        time.sleep(0.2)
+        sys.exit(6)
+    while True:
+        time.sleep(0.05)
+    """
+)
+
+
+def wait_for_starts(log: Path, count: int) -> None:
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if (
+            log.exists()
+            and sum(line.startswith("start") for line in log.read_text().splitlines()) >= count
+        ):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"{count} program starts were never logged")
+
+
+@dataclass
+class ScriptedWatch:
+    """A watch whose checks run *steps* in turn; each returns an environment or None.
+
+    Each check first waits until the running program logged its start, so
+    its signal handlers are in place.
+    """
+
+    steps: list[Any]
+    delay: float = 0.05
+    checks: int = 0
+    log: Path | None = None
+    started: int = 1
+
+    def check(self) -> dict[str, str] | None:
+        self.checks += 1
+        if self.log is not None:
+            wait_for_starts(self.log, self.started)
+        if not self.steps:
+            return None
+        step = self.steps.pop(0)
+        environment = step() if callable(step) else step
+        if environment is not None:
+            self.started += 1
+        return environment
+
+
+@pytest.fixture
+def script(tmp_path: Path) -> tuple[Path, Path]:
+    program = tmp_path / "program.py"
+    program.write_text(PROGRAM, encoding="utf-8")
+    return program, tmp_path / "log.txt"
+
+
+def supervise(script: tuple[Path, Path], first: dict[str, str], watch: ScriptedWatch, **kwargs):
+    program, log = script
+    watch.log = log
+    restarts: list[str] = []
+
+    def start(environment: dict[str, str]):
+        return watch_mod.start_program(
+            [sys.executable, str(program), str(log)], {**os.environ, **environment}
+        )
+
+    status = watch_mod.supervise(
+        start, first, watch, restarting=lambda: restarts.append("restart"), **kwargs
+    )
+    return status, restarts, log.read_text().splitlines()
+
+
+@POSIX
+def test_a_program_that_exits_on_its_own_ends_the_watch(script) -> None:
+    watch = ScriptedWatch([{"MODE": "wait"}])
+
+    status, restarts, log = supervise(script, {"MODE": "exit", "CODE": "3"}, watch)
+
+    assert status == ChildStatus(exit_code=3)
+    assert (restarts, log) == ([], ["start exit"])
+
+
+@POSIX
+def test_a_change_restarts_the_program_with_its_new_environment(script) -> None:
+    watch = ScriptedWatch([None, {"MODE": "exit", "CODE": "0"}])
+
+    status, restarts, log = supervise(script, {"MODE": "wait"}, watch)
+
+    assert status == ChildStatus(exit_code=0)
+    assert restarts == ["restart"]
+    assert log == ["start wait", "start exit"]
+
+
+@POSIX
+def test_a_program_that_ignores_sigterm_is_killed_after_the_timeout(script) -> None:
+    watch = ScriptedWatch([{"MODE": "exit", "CODE": "5"}])
+
+    started = time.monotonic()
+    status, _restarts, log = supervise(script, {"MODE": "stubborn"}, watch, stop_timeout=0.3)
+
+    assert time.monotonic() - started >= 0.3
+    assert status == ChildStatus(exit_code=5)
+    assert log == ["start stubborn", "start exit"]
+
+
+@POSIX
+def test_a_stop_request_ends_the_watch_without_a_restart(script) -> None:
+    def stop_then_change() -> dict[str, str]:
+        os.kill(os.getpid(), signal.SIGTERM)
+        return {"MODE": "exit", "CODE": "0"}
+
+    watch = ScriptedWatch([stop_then_change])
+
+    status, restarts, log = supervise(script, {"MODE": "wait"}, watch)
+
+    assert status == ChildStatus(signal=signal.SIGTERM)
+    assert (restarts, log) == ([], ["start wait"])
+
+
+@POSIX
+def test_a_stop_request_during_a_restart_starts_nothing(script) -> None:
+    program, log = script
+    watch = ScriptedWatch([{"MODE": "exit", "CODE": "0"}], log=log)
+
+    def start(environment: dict[str, str]):
+        return watch_mod.start_program(
+            [sys.executable, str(program), str(log)], {**os.environ, **environment}
+        )
+
+    status = watch_mod.supervise(
+        start,
+        {"MODE": "wait"},
+        watch,
+        restarting=lambda: os.kill(os.getpid(), signal.SIGTERM),
+    )
+
+    assert status == ChildStatus(signal=signal.SIGTERM)
+    assert log.read_text().splitlines() == ["start wait"]
+
+
+@POSIX
+def test_a_program_that_exits_during_a_check_is_not_restarted(script) -> None:
+    def slow_change() -> dict[str, str]:
+        time.sleep(0.5)
+        return {"MODE": "exit", "CODE": "0"}
+
+    watch = ScriptedWatch([slow_change])
+
+    status, restarts, log = supervise(script, {"MODE": "soon"}, watch)
+
+    assert status == ChildStatus(exit_code=6)
+    assert (restarts, log) == ([], ["start soon"])
+
+
+@POSIX
+def test_after_a_stop_request_the_watch_only_waits(script) -> None:
+    def stop() -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    watch = ScriptedWatch([stop, {"MODE": "exit", "CODE": "0"}])
+
+    status, restarts, log = supervise(script, {"MODE": "slow"}, watch)
+
+    assert status == ChildStatus(exit_code=9)
+    assert watch.checks == 1
+    assert (restarts, log) == ([], ["start slow"])
+
+
+@POSIX
+def test_sigusr1_reaches_the_running_program(script) -> None:
+    def send() -> None:
+        os.kill(os.getpid(), signal.SIGUSR1)
+
+    watch = ScriptedWatch([send])
+
+    status, _restarts, log = supervise(script, {"MODE": "usr1"}, watch)
+
+    assert status == ChildStatus(exit_code=0)
+    assert log == ["start usr1", "usr1"]
+
+
+@POSIX
+def test_as_pid_1_the_loop_reaps_orphans_and_waits_by_polling(monkeypatch, script) -> None:
+    monkeypatch.setattr(watch_mod.os, "getpid", lambda: 1)
+    watch = ScriptedWatch([{"MODE": "exit", "CODE": "4"}])
+
+    status, _restarts, log = supervise(script, {"MODE": "stubborn"}, watch, stop_timeout=0.2)
+
+    assert status == ChildStatus(exit_code=4)
+    assert log == ["start stubborn", "start exit"]
+
+
+# ── rvs secrets run --watch ───────────────────────────────────────────────────
+
+
+RECORDER = textwrap.dedent(
+    """\
+    import os, sys, time
+
+    value = os.environ.get("VALUE", "")
+    with open(sys.argv[1], "a") as handle:
+        handle.write(value + "\\n")
+    if value == "two":
+        sys.exit(4)
+    if value == "exit":
+        sys.exit(7)
+    while True:
+        time.sleep(0.05)
+    """
+)
+
+
+@pytest.fixture
+def token(monkeypatch, fake_api: FakeSecretsApi) -> FakeSecretsApi:
+    monkeypatch.setenv("RVS_TOKEN", PERSONAL_PAT)
+    return fake_api
+
+
+@pytest.fixture
+def recorder(tmp_path: Path) -> tuple[list[str], Path]:
+    program = tmp_path / "recorder.py"
+    program.write_text(RECORDER, encoding="utf-8")
+    log = tmp_path / "values.txt"
+    return [sys.executable, str(program), str(log)], log
+
+
+def invoke(*arguments: str):
+    return runner.invoke(app, ["secrets", "run", *arguments])
+
+
+def paths(fake: FakeSecretsApi) -> list[str]:
+    return [request.url.path.removeprefix("/v0/secrets/") for request in fake.secrets_requests()]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--watch-interval", "30"], "--watch-interval needs --watch."),
+        (["--watch", "--watch-interval", "4"], "4 is not in the range x>=5"),
+    ],
+)
+def test_watch_usage_errors_exit_2_before_any_request(
+    token: FakeSecretsApi, arguments: list[str], message: str
+) -> None:
+    result = invoke(*SELECT, *arguments, "--", "true")
+
+    assert result.exit_code == 2
+    assert message in flat(result.output)
+    assert token.secrets_requests() == []
+
+
+@POSIX
+def test_watch_checks_the_revisions_once_before_the_program_starts(
+    token: FakeSecretsApi, recorder: tuple[list[str], Path]
+) -> None:
+    program, log = recorder
+    token.entries = [("VALUE", "exit", "/")]
+
+    result = invoke(*SELECT, "--watch", "--", *program)
+
+    assert result.exit_code == 7, result.output
+    assert paths(token) == ["bundle", "projects/resolve"]
+    assert log.read_text().splitlines() == ["exit"]
+    assert "Watching the environment dev every 10 seconds" in flat(result.output)
+
+
+def test_a_watch_that_cannot_check_never_starts_the_program(
+    token: FakeSecretsApi, recorder: tuple[list[str], Path]
+) -> None:
+    program, log = recorder
+    token.entries = [("VALUE", "exit", "/")]
+    token.replies = [
+        httpx.Response(200, json=_bundle_reply()),
+        api_error(403, "AccessDenied", "Access denied."),
+    ]
+
+    result = invoke(*SELECT, "--watch", "--", *program)
+
+    assert result.exit_code == 1
+    assert not log.exists()
+
+
+def _bundle_reply() -> dict[str, Any]:
+    from secrets_fakes import bundle_answer
+
+    return bundle_answer([("VALUE", "exit", "/")], {"keys": None})
+
+
+@POSIX
+def test_run_watch_restarts_the_program_when_a_revision_grows(
+    monkeypatch, token: FakeSecretsApi, recorder: tuple[list[str], Path]
+) -> None:
+    program, log = recorder
+    monkeypatch.setattr(commands_mod, "WATCH_INTERVAL_DEFAULT", 0.05)
+    token.entries = [("VALUE", "one", "/")]
+    token.dev_revision = 7
+
+    def change_when_started() -> None:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if log.exists() and log.read_text().splitlines() == ["one"]:
+                token.entries = [("VALUE", "two", "/")]
+                token.dev_revision = 8
+                return
+            time.sleep(0.02)
+
+    changer = threading.Thread(target=change_when_started)
+    changer.start()
+    result = invoke(*SELECT, "--watch", "--", *program)
+    changer.join()
+
+    assert result.exit_code == 4, result.output
+    assert log.read_text().splitlines() == ["one", "two"]
+    assert paths(token).count("bundle") == 2
+    assert "The secrets changed; restarting" in flat(result.output)
+    for body in [b for b in token.bodies() if b and "client_action" in b]:
+        assert body["client_action"] == "run"
+
+
+@POSIX
+def test_a_program_that_cannot_start_again_ends_run_like_a_shell(
+    monkeypatch, token: FakeSecretsApi, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(commands_mod, "WATCH_INTERVAL_DEFAULT", 0.05)
+    log = tmp_path / "values.txt"
+    program = tmp_path / "server"
+    program.write_text(f'#!/bin/sh\necho "$VALUE" >> {log}\nexec sleep 30\n', encoding="utf-8")
+    program.chmod(0o755)
+    token.entries = [("VALUE", "one", "/")]
+    token.dev_revision = 7
+
+    def remove_when_started() -> None:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if log.exists() and log.read_text().splitlines() == ["one"]:
+                program.unlink()
+                token.entries = [("VALUE", "two", "/")]
+                token.dev_revision = 8
+                return
+            time.sleep(0.02)
+
+    remover = threading.Thread(target=remove_when_started)
+    remover.start()
+    result = invoke(*SELECT, "--watch", "--", str(program))
+    remover.join()
+
+    assert result.exit_code == 127, result.output
+    assert f"Command not found: {program}" in flat(result.output)
