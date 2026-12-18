@@ -89,6 +89,16 @@ def test_other_names_are_admitted(key: str) -> None:
     assert envpolicy.refused_entry(key) is None
 
 
+@pytest.mark.parametrize("key", ["ACTIONS_ID_TOKEN_REQUEST_URL", "actions_id_token_request_token"])
+def test_the_github_oidc_request_variables_need_allow_env(key: str) -> None:
+    # A nested `rvs` or another tool would send its OIDC token request there.
+    error = refused(envpolicy.check_names, [key], allowed=[])
+
+    assert error.code == "ProtectedVariable"
+    assert error.details == {"keys": [key]}
+    envpolicy.check_names([key], allowed=[key.upper()])
+
+
 def test_prefixes_match_only_their_prefix() -> None:
     assert envpolicy.refused_entry("LD_PRELOAD") == "LD_*"
     assert envpolicy.refused_entry("ld") == "LD"

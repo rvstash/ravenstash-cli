@@ -17,7 +17,8 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .api import SECRET_KEY_RE
+from .api import MAX_COMMENT_CHARACTERS, MAX_VALUE_BYTES, SECRET_KEY_RE
+from .envpolicy import shown
 from .errors import IMPORT_INVALID, SecretsError
 
 
@@ -32,8 +33,6 @@ FORMATS = (DOTENV, JSON, YAML)
 
 MAX_IMPORT_BYTES = 1_048_576
 MAX_IMPORT_KEYS = 1_000
-MAX_VALUE_BYTES = 65_536
-MAX_COMMENT_CHARACTERS = 10_000
 LISTED_KEYS = 20
 
 # The shapes a file can have; the array shape is recognized, never named.
@@ -82,14 +81,6 @@ def invalid(
     if key is not None:
         details["key"] = key
     return SecretsError(message, code=IMPORT_INVALID, details=details)
-
-
-def listed(names: Sequence[str], limit: int = LISTED_KEYS) -> str:
-    """Up to *limit* names, then "+N more"."""
-    shown = ", ".join(names[:limit])
-    if len(names) > limit:
-        shown += f", +{len(names) - limit} more"
-    return shown
 
 
 def format_for(name: str, requested: str | None) -> str:
@@ -208,12 +199,14 @@ def check_entries(entries: Sequence[Entry]) -> None:
 def parse_dotenv(text: str) -> Parsed:
     """``[export ]KEY=VALUE`` lines; no interpolation, nothing renamed.
 
-    A byte order mark is dropped and CRLF becomes LF (a lone CR stays). Blank
-    lines and ``#`` lines are skipped. Single-quoted values are literal and may
-    span lines (``'\\''`` writes a quote); double-quoted values know only the
-    escapes ``\\\\``, ``\\"``, ``\\n``, ``\\r`` and ``\\t``; unquoted values end at
-    the line end or at a ``#`` after whitespace, and surrounding blanks are
-    dropped. Only blanks or a comment may follow a closing quote.
+    A byte order mark is dropped and CRLF becomes LF. A lone CR stays inside
+    quotes and is refused elsewhere: a file with CR line ends would otherwise
+    read as one line. Blank lines and ``#`` lines are skipped. Single-quoted
+    values are literal and may span lines (``'\\''`` writes a quote);
+    double-quoted values know only the escapes ``\\\\``, ``\\"``, ``\\n``,
+    ``\\r`` and ``\\t``; unquoted values end at the line end or at a ``#``
+    after whitespace, and surrounding blanks are dropped. Only blanks or a
+    comment may follow a closing quote.
     """
     text = text.removeprefix("\ufeff").replace("\r\n", "\n")
     entries: list[Entry] = []
@@ -227,7 +220,8 @@ def parse_dotenv(text: str) -> Parsed:
             end = length
         row = text[position:end]
         stripped = row.lstrip(" \t")
-        if not stripped or stripped.startswith("#"):
+        if not stripped.strip("\r") or stripped.startswith("#"):
+            _refuse_carriage_return(row, line)
             position = end + 1
             line += 1
             continue
@@ -248,6 +242,7 @@ def parse_dotenv(text: str) -> Parsed:
             value, cursor, line = _double_quoted(text, cursor + 1, line, start_line, key)
         else:
             rest = text[key_part.end(2) : end]
+            _refuse_carriage_return(rest, line, key)
             comment = _COMMENT_START.search(rest)
             value = (rest[: comment.start()] if comment else rest).strip(" \t")
             literal_newline = literal_newline or "\\n" in value
@@ -255,6 +250,8 @@ def parse_dotenv(text: str) -> Parsed:
             position = end + 1
             line += 1
             continue
+        line_end = text.find("\n", cursor)
+        _refuse_carriage_return(text[cursor : length if line_end == -1 else line_end], line, key)
         trailing = _AFTER_QUOTE.match(text, cursor)
         if trailing is None:
             raise invalid(
@@ -269,6 +266,18 @@ def parse_dotenv(text: str) -> Parsed:
         line += 1
     warnings = [LITERAL_NEWLINE_WARNING] if literal_newline else []
     return Parsed(entries, DOTENV_SHAPE, warnings)
+
+
+def _refuse_carriage_return(outside_quotes: str, line: int, key: str | None = None) -> None:
+    """Refuse a CR outside quotes, which only a file with CR line ends would hold."""
+    if "\r" in outside_quotes:
+        raise invalid(
+            f"Line {line} has a carriage return outside quotes, as a file with CR line ends "
+            "does. Save it with LF or CRLF line ends.",
+            reason="carriage_return",
+            line=line,
+            key=key,
+        )
 
 
 def _unterminated(key: str, start_line: int) -> SecretsError:
@@ -434,7 +443,7 @@ def _hidden_values(names: list[str]) -> SecretsError:
         else "entries were exported without their values"
     )
     return invalid(
-        f"{count} {exported} (the exporting identity could not read them): {listed(names)}. "
+        f"{count} {exported} (the exporting identity could not read them): {shown(names, LISTED_KEYS)}. "
         "Export again with an identity that can read every value.",
         reason="values_hidden",
     )
@@ -470,7 +479,7 @@ def _json_array(document: list[Any]) -> list[Entry]:
         count = len(personal)
         noun = "entry is a personal override" if count == 1 else "entries are personal overrides"
         raise invalid(
-            f"{count} {noun}: {listed(personal)}. Export again without personal overrides.",
+            f"{count} {noun}: {shown(personal, LISTED_KEYS)}. Export again without personal overrides.",
             reason="personal_override",
         )
     folders = {
@@ -619,7 +628,6 @@ __all__ = [
     "Entry",
     "Parsed",
     "format_for",
-    "listed",
     "parse",
     "parse_dotenv",
     "parse_json",

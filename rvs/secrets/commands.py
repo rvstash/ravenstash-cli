@@ -27,7 +27,7 @@ from .context import (
     owner_ref,
     project_label,
 )
-from .errors import ErrorContext, SecretsError, reported
+from .errors import ErrorContext, SecretsError, invalid_response, reported
 
 
 if TYPE_CHECKING:
@@ -372,9 +372,7 @@ def _link_here(
     project_ref = obj(resolved.get("project")).get("ref")
     environment_ref = chosen.get("ref")
     if not isinstance(project_ref, str) or not isinstance(environment_ref, str):
-        raise SecretsError(
-            "Ravenstash returned an invalid project description.", code="InvalidResponse"
-        )
+        raise invalid_response("project description")
     content = link_mod.render(
         project=project_ref,
         project_name=project_label(resolved),
@@ -437,14 +435,6 @@ def _environment_label(selection: Selection) -> str:
     return selection.environment
 
 
-def _invalid_answer() -> SecretsError:
-    from .errors import INVALID_RESPONSE
-
-    return SecretsError(
-        "Ravenstash returned an invalid secrets management response.", code=INVALID_RESPONSE
-    )
-
-
 @app.command("get")
 def get(
     key: str = typer.Argument(..., metavar="KEY", help="Name of the secret."),
@@ -467,17 +457,12 @@ def get(
     exactly as stored, plus a newline only when the output is a terminal.
     """
     from .. import output
-    from .api import SECRET_KEY_RE, secret_body
-    from .errors import KEY_INVALID, USAGE_INVALID, usage_error
+    from .api import check_key, secret_body
+    from .errors import USAGE_INVALID, usage_error
 
     context = ErrorContext()
     with reported(context):
-        if SECRET_KEY_RE.fullmatch(key) is None:
-            raise usage_error(
-                "KEY must be a secret name: up to 255 letters, digits, '_', '.' or '-', "
-                "starting with a letter or '_'.",
-                code=KEY_INVALID,
-            )
+        check_key(key)
         if version is not None and not plain:
             raise usage_error(
                 f"--version needs --plain; rvs secrets history {key} lists the versions.",
@@ -521,7 +506,7 @@ def _print_value(
     where: str,
 ) -> None:
     from .api import secret_body
-    from .errors import INVALID_RESPONSE, NOT_FOUND
+    from .errors import NOT_FOUND
     from .writers import stdout_is_terminal, write_stdout
 
     if version is None:
@@ -535,7 +520,7 @@ def _print_value(
                 code=NOT_FOUND,
             )
         if len(matches) > 1:
-            raise SecretsError("Ravenstash returned an invalid bundle.", code=INVALID_RESPONSE)
+            raise invalid_response("bundle")
         value = matches[0].value
     else:
         context.not_found = (
@@ -544,7 +529,7 @@ def _print_value(
         answer = api.version_value({**secret_body(selection, key), "version": version})
         value = answer.get("value")
         if not isinstance(value, str):
-            raise _invalid_answer()
+            raise invalid_response()
     data = value.encode("utf-8")
     if stdout_is_terminal():
         data += b"\n"
@@ -557,7 +542,7 @@ def _show_secret(answer: dict, key: str) -> None:
 
     secret = obj(answer.get("secret"))
     if not isinstance(secret.get("key"), str):
-        raise _invalid_answer()
+        raise invalid_response()
     actor = obj(secret.get("updated_by"))
     if output.is_json():
         write_json(
@@ -603,6 +588,7 @@ def _github_env_file() -> Path:
     import stat
 
     from .errors import FORMAT_REFUSED
+    from .writers import stdout_is_pipe
 
     refusal = SecretsError(
         "github-env runs only inside a GitHub Actions step whose output goes to the runner.",
@@ -615,24 +601,9 @@ def _github_env_file() -> Path:
         is_file = stat.S_ISREG(os.stat(name).st_mode)
     except OSError:
         is_file = False
-    if not is_file or not _stdout_goes_to_runner():
+    if not is_file or not stdout_is_pipe():
         raise refusal
     return Path(name)
-
-
-def _stdout_goes_to_runner() -> bool:
-    """Standard output is neither a terminal nor a regular file (the runner reads a pipe)."""
-    import os
-    import stat
-    import sys
-
-    try:
-        descriptor = sys.stdout.fileno()
-        if os.isatty(descriptor):
-            return False
-        return not stat.S_ISREG(os.fstat(descriptor).st_mode)
-    except AttributeError, OSError, ValueError:
-        return False
 
 
 def _not_written(target: str, exc: OSError) -> SecretsError:
@@ -799,13 +770,19 @@ def _export_file(
     from .. import output
     from ..subprocesses import terminate_after_cleanup
     from .formats import encode
-    from .writers import write_file, write_json, write_stdout
+    from .writers import stdout_file_mode, write_file, write_json, write_stdout
 
     encoded = encode(format_name, bundle.pairs(), skip_invalid_names=skip_invalid_names)
     if output_file is None:
         write_stdout(encoded.data)
         for warning in encoded.warnings:
             output.warn(warning)
+        # `export > .env` creates the file with the umask, usually readable by all.
+        if (mode := stdout_file_mode()) is not None and mode & 0o077:
+            output.warn(
+                f"Standard output is a file that group or others can access (mode {mode:04o}). "
+                "Use -o FILE instead: rvs writes the file readable only by you."
+            )
         return
     target = output_file.absolute()
     # A signal while the file is written removes the temporary file first.
@@ -1077,6 +1054,7 @@ def set_secret(
     rvs asks for the value with hidden input. Each change makes a new version.
     """
     from . import changes
+    from .api import check_key
     from .errors import VALUE_ON_COMMAND_LINE, usage_error
 
     context = ErrorContext()
@@ -1084,7 +1062,7 @@ def set_secret(
         if values or "=" in key or ctx.meta.get(_SET_GLUED_OPTION):
             # The message never repeats the arguments: they may be the value.
             raise usage_error(changes.VALUE_ON_COMMAND_LINE_MESSAGE, code=VALUE_ON_COMMAND_LINE)
-        changes.check_key(key)
+        check_key(key)
         changes.check_comment(comment)
         changes.check_message(message)
         changes.check_value_sources(stdin=stdin, file=file, keep_value=keep_value, comment=comment)
@@ -1199,6 +1177,7 @@ def delete(
     """
     from .. import output
     from . import changes
+    from .envpolicy import shown
     from .writers import write_json
 
     context = ErrorContext()
@@ -1220,13 +1199,13 @@ def delete(
         items = [{"op": "secret.delete", "path": folder, "key": key} for key in names]
         preview = changes.send(api, selection, items, dry_run=True, message=message)
         changes.stop_on_problems(preview)
-        shown = [
+        deleted = [
             str(item["key"]) for item in preview.items if isinstance(item.get("key"), str)
         ] or names
-        noun = "secret" if len(shown) == 1 else "secrets"
+        noun = "secret" if len(deleted) == 1 else "secrets"
         confirm(
             "They can be restored with rvs secrets rollback or rvs secrets change revert.\n"
-            f"Delete {len(shown)} {noun} ({changes.listed(shown)}) from "
+            f"Delete {len(deleted)} {noun} ({shown(deleted, changes.LISTED)}) from "
             f"{changes.where(selection)}?",
             yes=yes,
         )
@@ -1243,7 +1222,7 @@ def delete(
             return
         reference = f" (change set {result.ref})" if result.ref else ""
         output.success(
-            f"Deleted {len(shown)} {noun} ({changes.listed(shown)}) from "
+            f"Deleted {len(deleted)} {noun} ({shown(deleted, changes.LISTED)}) from "
             f"{changes.where(selection, result)}{reference}."
         )
 
@@ -1271,12 +1250,13 @@ def rollback(
     """
     from .. import output
     from . import changes
+    from .api import check_key
     from .errors import NOT_FOUND
     from .writers import write_json
 
     context = ErrorContext()
     with reported(context):
-        changes.check_key(key)
+        check_key(key)
         changes.check_message(message)
         selection, api = _write_target(
             context,
@@ -1357,13 +1337,12 @@ def history(
 ) -> None:
     """List the versions of a secret, newest first. Values are not shown."""
     from .. import output
-    from . import changes
-    from .api import secret_body
+    from .api import check_key, secret_body
     from .writers import write_json
 
     context = ErrorContext()
     with reported(context):
-        changes.check_key(key)
+        check_key(key)
         selection, api = _write_target(
             context,
             profile=profile,
@@ -1382,7 +1361,7 @@ def history(
         answer = api.versions({**secret_body(selection, key), "limit": limit})
         versions = answer.get("versions")
         if not isinstance(versions, list) or not all(isinstance(v, dict) for v in versions):
-            raise _invalid_answer()
+            raise invalid_response()
         if output.is_json():
             write_json(
                 {
@@ -1452,7 +1431,8 @@ def _change_set_ref(value: str) -> str:
     return value
 
 
-def _change_set_json(found: dict, *, with_items: bool) -> dict:
+def _change_set_json(found: dict, *, detail: bool) -> dict:
+    """A change set as the API describes it; the detail adds its message and items."""
     environment = obj(found.get("environment"))
     shown = {
         "ref": found.get("ref"),
@@ -1461,14 +1441,13 @@ def _change_set_json(found: dict, *, with_items: bool) -> dict:
         "client_label": found.get("client_label"),
         "actor": found.get("actor"),
         "credential_kind": found.get("credential_kind"),
-        "message": found.get("message"),
         "item_count": found.get("item_count"),
         "resulting_revision": found.get("resulting_revision"),
         "reverts": found.get("reverts_change_set_ref"),
-        "reverted_by": found.get("reverted_by_change_set_ref"),
         "created_at": found.get("created_at"),
     }
-    if with_items:
+    if detail:
+        shown["message"] = found.get("message")
         listed = found.get("items")
         shown["items"] = [
             {
@@ -1532,17 +1511,17 @@ def change_list(
         project_ref = obj(resolved.get("project")).get("ref")
         environment_ref = chosen.get("ref")
         if not isinstance(project_ref, str) or not isinstance(environment_ref, str):
-            raise _invalid_answer()
+            raise invalid_response()
         context.environment = str(chosen.get("slug") or selection.environment)
         page = api.change_sets_page(
             project_ref=project_ref, environment_ref=environment_ref, limit=limit
         )
         found = page.get("change_sets")
         if not isinstance(found, list):
-            raise _invalid_answer()
+            raise invalid_response()
         items = [item for item in found if isinstance(item, dict)]
         if output.is_json():
-            write_json({"items": [_change_set_json(item, with_items=False) for item in items]})
+            write_json({"items": [_change_set_json(item, detail=False) for item in items]})
             return
         if not items:
             output.info(f"No change sets in {project_label(resolved)} / {context.environment}.")
@@ -1603,8 +1582,8 @@ def change_show(
         )
         found = api.change_set_show(ref)
         if not isinstance(found.get("ref"), str):
-            raise _invalid_answer()
-        shown = _change_set_json(found, with_items=True)
+            raise invalid_response()
+        shown = _change_set_json(found, detail=True)
         if output.is_json():
             write_json(shown)
             return
@@ -1684,6 +1663,7 @@ def change_revert(
     from .. import output
     from . import changes
     from .api import new_idempotency_key
+    from .envpolicy import shown
     from .writers import write_json
 
     context = ErrorContext()
@@ -1707,7 +1687,7 @@ def change_revert(
             for item in preview.items
         ]
         noun = "item" if len(names) == 1 else "items"
-        listed = f" ({changes.listed(names)})" if names else ""
+        listed = f" ({shown(names, changes.LISTED)})" if names else ""
         confirm(
             f"This writes a new change set that puts back {len(names)} {noun}{listed}.\n"
             f"Revert {ref}?",
@@ -1782,6 +1762,7 @@ def _import_preview(
     """Print what an import would do on standard error, names only."""
     from .. import output
     from . import changes
+    from .envpolicy import shown
 
     def names(*results: str) -> list[str]:
         return [_existing_name(item) for item in preview.with_result(*results)]
@@ -1808,7 +1789,9 @@ def _import_preview(
     ]
     lines = [title]
     lines += [
-        f"  {label} ({len(found)}): {changes.listed(found)}" for label, found in rows if found
+        f"  {label} ({len(found)}): {shown(found, changes.LISTED)}"
+        for label, found in rows
+        if found
     ]
     for line in lines:
         output.err_console.print(output.plain(line), markup=False, highlight=False)
@@ -1856,6 +1839,7 @@ def import_secrets(
     """
     from .. import output
     from . import changes, importers
+    from .envpolicy import shown
     from .errors import (
         CONFIRMATION_REQUIRED,
         CONFLICT_POLICY_REQUIRED,
@@ -1904,7 +1888,7 @@ def import_secrets(
             count = len(templated)
             values = "value contains" if count == 1 else "values contain"
             raise SecretsError(
-                f"{count} {values} ${{ ({changes.listed(templated)}); pass --references "
+                f"{count} {values} ${{ ({shown(templated, changes.LISTED)}); pass --references "
                 "literal (template arrives later).",
                 code=REFERENCES_POLICY_REQUIRED,
                 details={"keys": templated},
@@ -1941,10 +1925,11 @@ def import_secrets(
         if problems:
             raise changes.problems_error(problems)
         if existing and on_conflict is None:
-            shown = [_existing_name(item) for item in existing]
+            existing_keys = [_existing_name(item) for item in existing]
             raise SecretsError(
-                f"These keys already exist: {changes.listed(shown)}. Pass --on-conflict skip "
-                "to keep the stored secrets, or --on-conflict overwrite to replace them.",
+                f"These keys already exist: {shown(existing_keys, changes.LISTED)}. Pass "
+                "--on-conflict skip to keep the stored secrets, or --on-conflict overwrite to "
+                "replace them.",
                 code=CONFLICT_POLICY_REQUIRED,
                 details={"keys": [str(item.get("key")) for item in existing]},
             )
@@ -2141,7 +2126,8 @@ def status(
             validate_environment(environment)
         credential = current_credential(profile)
         context.credential_source = credential.source
-        link = link_mod.discover()
+        # --project selects without a link, so an rvs.toml up the tree is not read.
+        link = link_mod.discover() if project is None else None
         link_trust, trust_entry = _link_trust(link) if link is not None else (None, None)
 
         selector: str | None = None
@@ -2159,7 +2145,8 @@ def status(
             chosen_path = chosen_path or link.path
 
         # Connecting checks the credential: a missing session or a failed CI
-        # exchange stops here with exit status 1.
+        # exchange stops here with exit status 1, and a refused one at the
+        # first request.
         api = connect(
             context,
             credential,
@@ -2180,7 +2167,11 @@ def status(
             "access": None,
         }
         restricted_link = False
-        if selector is not None and selected_environment is not None:
+        if selector is None:
+            # Nothing to resolve: one page of one project proves the credential
+            # works for secrets management, so a revoked token exits 1.
+            api.projects_page(limit=1)
+        elif selected_environment is not None:
             context.project = selector
             resolved = api.resolve(selector)
             learn(context, resolved)
@@ -2275,9 +2266,9 @@ def _listing(
     answer = api.listing({**selection_body(selection), "path": folder, "recursive": recursive})
     folders, secrets = answer.get("folders"), answer.get("secrets")
     if not isinstance(folders, list) or not isinstance(secrets, list):
-        raise _invalid_answer()
+        raise invalid_response()
     if not all(isinstance(item, dict) for item in (*folders, *secrets)):
-        raise _invalid_answer()
+        raise invalid_response()
     return answer
 
 
@@ -2418,8 +2409,8 @@ def list_secrets(
         output.table([*columns, "NOTE"], rows, title=title)
         if any(secret["run_refused"] for secret in shown["secrets"]):
             output.note(
-                "rvs secrets run leaves out the secrets marked 'refused by run'; pass "
-                "--allow-env NAME to admit one (RVS_* names are never admitted)."
+                "rvs secrets run stops when the selection holds a secret marked 'refused by "
+                "run', unless --allow-env NAME admits it; RVS_* names are never admitted."
             )
 
 
@@ -2788,7 +2779,7 @@ def _resolve_project(
         resolved = api.resolve(selector)
         learn(context, resolved)
         if not isinstance(obj(resolved.get("project")).get("ref"), str):
-            raise _invalid_answer()
+            raise invalid_response()
     return context, resolved
 
 
@@ -2945,7 +2936,7 @@ def project_create(
         )
         found = obj(resolved.get("project"))
         if not isinstance(found.get("ref"), str):
-            raise _invalid_answer()
+            raise invalid_response()
         if output.is_json():
             write_json(resolved)
             return
@@ -2996,7 +2987,7 @@ def environment_create(
             learn(context, resolved)
             found_ref = obj(resolved.get("project")).get("ref")
             if not isinstance(found_ref, str):
-                raise _invalid_answer()
+                raise invalid_response()
             project_ref = found_ref
         context.environment = slug
         answer = _create(
@@ -3006,7 +2997,7 @@ def environment_create(
         )
         created = obj(answer.get("environment"))
         if not isinstance(created.get("ref"), str):
-            raise _invalid_answer()
+            raise invalid_response()
         if output.is_json():
             write_json(answer)
             return

@@ -186,11 +186,15 @@ class ApiError(Exception):
         *,
         retry_after: float | None = None,
         request_id: str | None = None,
+        unreadable: bool = False,
     ) -> None:
         self.status_code = status_code
         self.detail = detail
         self.retry_after = retry_after
         self.request_id = request_id
+        # The body was not an API error document, such as a proxy's HTML page;
+        # ``detail`` then holds its text.
+        self.unreadable = unreadable
         # Server text is data: strip terminal control characters from the message.
         super().__init__(plain(self._message()))
 
@@ -485,7 +489,12 @@ class ApiClient:
     def _url(self, path: str) -> str:
         return api_url(self._base, path)
 
-    def _raise(self, resp: httpx.Response) -> None:
+    def _raise(self, resp: httpx.Response, *, sent_request_id: str | None = None) -> None:
+        """Raise :class:`ApiError` for an error response.
+
+        The request ID is the one the body or the ``X-Request-Id`` header names,
+        else *sent_request_id*, the ID rvs sent.
+        """
         if resp.is_success:
             return
         request_id: str | None = None
@@ -504,12 +513,13 @@ class ApiClient:
             detail = resp.text or resp.reason_phrase
         if request_id is None:
             echoed = resp.headers.get(REQUEST_ID_HEADER)
-            request_id = echoed if isinstance(echoed, str) and echoed else None
+            request_id = echoed if isinstance(echoed, str) and echoed else sent_request_id
         raise ApiError(
             resp.status_code,
             detail,
             retry_after=retry_after_seconds(resp.headers),
             request_id=request_id,
+            unreadable=not isinstance(detail, dict),
         )
 
     def _validate_contract(self, resp: httpx.Response) -> None:
@@ -695,7 +705,7 @@ class ApiClient:
                     continue
             break
         check_route_lifecycle(resp)
-        self._raise(resp)
+        self._raise(resp, sent_request_id=request_id)
         self._validate_contract(resp)
         return resp
 

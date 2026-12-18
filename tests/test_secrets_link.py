@@ -238,10 +238,74 @@ def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     assert "is not a regular file" in invalid(tmp_path)
 
 
+def own_group(monkeypatch, path: Path, *, name: str = "alice", members=()) -> None:
+    """Make *path*'s group the user's effective group, named *name* with *members*."""
+    import grp
+    import pwd
+    from types import SimpleNamespace
+
+    gid = path.stat().st_gid
+    monkeypatch.setattr(os, "getegid", lambda: gid)
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_name="alice"))
+    monkeypatch.setattr(
+        grp, "getgrgid", lambda _gid: SimpleNamespace(gr_name=name, gr_mem=list(members))
+    )
+
+
 @POSIX
-@pytest.mark.parametrize("mode", [0o664, 0o646, 0o666])
-def test_files_writable_by_group_or_others_are_refused(tmp_path: Path, mode: int) -> None:
-    write(tmp_path, TABLE, mode=mode)
+@pytest.mark.parametrize("mode", [0o646, 0o666, 0o602])
+def test_files_writable_by_others_are_refused(monkeypatch, tmp_path: Path, mode: int) -> None:
+    own_group(monkeypatch, write(tmp_path, TABLE, mode=mode))
+
+    assert "writable by group or others" in invalid(tmp_path)
+
+
+@POSIX
+@pytest.mark.parametrize("members", [(), ("alice",)], ids=["no-members", "only-the-user"])
+def test_a_group_writable_file_of_the_users_private_group_is_read(
+    monkeypatch, tmp_path: Path, members: tuple[str, ...]
+) -> None:
+    # umask 002 with user private groups: a fresh clone writes rvs.toml as 0664.
+    own_group(monkeypatch, write(tmp_path, TABLE, mode=0o664), members=members)
+
+    link = link_mod.discover(tmp_path)
+
+    assert link is not None and link.project == PROJECT_REF
+
+
+@POSIX
+@pytest.mark.parametrize(
+    ("name", "members"),
+    [("users", ()), ("alice", ("bob",)), ("staff", ("alice", "bob"))],
+    ids=["shared-primary-group", "another-member", "named-group"],
+)
+def test_a_file_writable_by_a_shared_group_is_refused(
+    monkeypatch, tmp_path: Path, name: str, members: tuple[str, ...]
+) -> None:
+    own_group(monkeypatch, write(tmp_path, TABLE, mode=0o664), name=name, members=members)
+
+    assert "writable by group or others" in invalid(tmp_path)
+
+
+@POSIX
+def test_a_group_other_than_the_users_own_is_refused(monkeypatch, tmp_path: Path) -> None:
+    path = write(tmp_path, TABLE, mode=0o664)
+    own_group(monkeypatch, path)
+    monkeypatch.setattr(os, "getegid", lambda: path.stat().st_gid + 1)
+
+    assert "writable by group or others" in invalid(tmp_path)
+
+
+@POSIX
+def test_a_group_that_cannot_be_looked_up_counts_as_shared(monkeypatch, tmp_path: Path) -> None:
+    import grp
+
+    own_group(monkeypatch, write(tmp_path, TABLE, mode=0o664))
+
+    def missing(gid: int):
+        raise KeyError(gid)
+
+    monkeypatch.setattr(grp, "getgrgid", missing)
 
     assert "writable by group or others" in invalid(tmp_path)
 

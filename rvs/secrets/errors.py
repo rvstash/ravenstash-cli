@@ -86,6 +86,11 @@ class SecretsError(Exception):
         return fields
 
 
+def invalid_response(what: str = "secrets management response") -> SecretsError:
+    """An answer rvs cannot use; the message names *what*, never a value."""
+    return SecretsError(f"Ravenstash returned an invalid {what}.", code=INVALID_RESPONSE)
+
+
 def usage_error(message: str, *, code: str) -> SecretsError:
     """A command line that cannot work as given: exit status 2."""
     return SecretsError(message, code=code, exit_code=USAGE_EXIT_CODE)
@@ -162,6 +167,33 @@ def _unavailable(exc: ApiError) -> str:
     return (
         f"Secrets management is unavailable right now ({_request_id_clause(exc)}). "
         "rvs does not fall back to cached values."
+    )
+
+
+_TOO_LARGE = "The request is larger than the 1 MiB request limit."
+
+
+def _rate_limited(exc: ApiError) -> str:
+    if exc.retry_after is not None:
+        return f"Too many requests; retry after {exc.retry_after:g} seconds."
+    return "Too many requests; retry later."
+
+
+def _unreadable(exc: ApiError) -> str:
+    """The copy for a body that is not an API error document, such as a gateway's HTML page.
+
+    The status says what happened; the body is never printed.
+    """
+    status = exc.status_code
+    if status == 413:
+        return _TOO_LARGE
+    if status == 429:
+        return _rate_limited(exc)
+    if status >= 500:
+        return _unavailable(exc)
+    return (
+        f"The Ravenstash API answered HTTP {status} without an error rvs can read "
+        f"({_request_id_clause(exc)})."
     )
 
 
@@ -332,6 +364,8 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
                 "the grant of the token in RVS_TOKEN."
             )
         return _sign_in_invalid(context)
+    if exc.unreadable:
+        return _unreadable(exc)
     if code == "RestrictedEnvironmentSessionNotAllowed":
         url = details.get("web_url")
         browser = f" Use the browser: {url}." if isinstance(url, str) and url else ""
@@ -393,7 +427,7 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
             f"is granted. Contact {SUPPORT_EMAIL}."
         )
     if status == 413 or code == "RequestTooLarge":
-        return "The request is larger than the 1 MiB request limit."
+        return _TOO_LARGE
     if code == "LimitExceeded":
         limit = details.get("limit")
         named = f" ({limit})" if isinstance(limit, str) and limit else ""
@@ -408,9 +442,7 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
     if status == 428 or code == "RecentAuthenticationRequired":
         return "This action needs a recent sign-in in the browser; do it there."
     if status == 429:
-        if exc.retry_after is not None:
-            return f"Too many requests; retry after {exc.retry_after:g} seconds."
-        return "Too many requests; retry later."
+        return _rate_limited(exc)
     if code in _UNAVAILABLE_CODES or status in {502, 503, 504}:
         return _unavailable(exc)
     message = exc.server_message or (f"HTTP {status} {code}" if code else f"HTTP {status}")

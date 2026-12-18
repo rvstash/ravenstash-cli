@@ -100,7 +100,7 @@ import tomli_w
 
 from . import config_migrations
 from .config_migrations import SCHEMA_VERSION_KEY
-from .paths import rvs_home
+from .paths import NOT_OWNED, SHARED_WRITE, rvs_home, write_access_problem
 
 
 Format = Literal["pypi", "npm", "maven", "oci"]
@@ -569,12 +569,10 @@ def _require_private_env_file(path: Path) -> None:
         raise ConfigError(f"RVS_ENV_FILE {path} cannot be read: {exc}") from exc
     if not stat.S_ISREG(status.st_mode):
         raise ConfigError(f"RVS_ENV_FILE {path} must be a regular file")
-    getuid = getattr(os, "getuid", None)
-    if getuid is None:  # Windows ACLs are not modelled by POSIX mode bits.
-        return
-    if status.st_uid != getuid():
+    problem = write_access_problem(status)
+    if problem == NOT_OWNED:
         raise ConfigError(f"RVS_ENV_FILE {path} must be owned by the current user")
-    if status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+    if problem == SHARED_WRITE:
         raise ConfigError(
             f"RVS_ENV_FILE {path} must not be writable by group or others (run: chmod go-w)"
         )

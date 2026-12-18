@@ -182,7 +182,7 @@ def test_explicit_env_file_must_be_owned_by_the_current_user(monkeypatch, tmp_pa
     env_file.write_text("RVS_API_URL=https://staging.example.test\n", encoding="utf-8")
     env_file.chmod(0o600)
     monkeypatch.setenv("RVS_ENV_FILE", str(env_file))
-    monkeypatch.setattr(cfg_mod.os, "getuid", lambda: env_file.stat().st_uid + 1)
+    monkeypatch.setattr(cfg_mod.os, "geteuid", lambda: env_file.stat().st_uid + 1)
 
     with pytest.raises(cfg_mod.ConfigError, match="must be owned by the current user"):
         cfg_mod.profile_api_url("default")

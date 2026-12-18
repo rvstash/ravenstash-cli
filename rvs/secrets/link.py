@@ -6,8 +6,9 @@ allow lists, and rvs never takes its API host from it. A link is used only after
 the person trusted that exact file (see :mod:`rvs.secrets.trust`).
 
 Files are read defensively: a symbolic link, a non-regular file, a file larger
-than 64 KiB, or (on POSIX) a file another user owns or that group or others
-can write is refused before it is parsed.
+than 64 KiB, or (on POSIX) a file another user owns, that others can write, or
+that a group other than the user's private group can write is refused before it
+is parsed.
 """
 
 import codecs
@@ -20,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..paths import NOT_OWNED, SHARED_WRITE, write_access_problem
 from .errors import LINK_INVALID, SecretsError
 from .selection import (
     ENVIRONMENT_SLUG_RE,
@@ -86,13 +88,38 @@ def _is_reparse_point(status: os.stat_result) -> bool:
     return bool(attributes & _REPARSE_POINT)
 
 
-def _require_private(directory: Path, status: os.stat_result) -> None:
+def _private_group(gid: int) -> bool:
+    """Whether *gid* is the user's own private group, so its write bit adds no writer.
+
+    With user private groups (the default of most Linux distributions) every
+    user's primary group carries the user's name and has no other member, and
+    the umask is 002, so a freshly cloned rvs.toml is 0664. The group counts as
+    private only when it is the user's effective group, is named after the
+    user, and lists no other member. The member list alone proves nothing: it
+    names supplementary members only, so a primary group that many users
+    share, such as ``users``, often lists none. A failed lookup counts as
+    shared. The trust pin still catches any change to the file's bytes.
+    """
+    getegid = getattr(os, "getegid", None)
     geteuid = getattr(os, "geteuid", None)
-    if geteuid is None:  # Windows ACLs are not modelled by POSIX mode bits.
-        return
-    if status.st_uid != geteuid():
+    if getegid is None or geteuid is None or gid != getegid():
+        return False
+    try:
+        import grp
+        import pwd
+
+        user = pwd.getpwuid(geteuid()).pw_name
+        group = grp.getgrgid(gid)
+    except ImportError, KeyError, OSError:
+        return False
+    return group.gr_name == user and set(group.gr_mem) <= {user}
+
+
+def _require_private(directory: Path, status: os.stat_result) -> None:
+    problem = write_access_problem(status, private_group=_private_group)
+    if problem == NOT_OWNED:
         raise _invalid(directory, "is not owned by you; rvs reads only rvs.toml files you own.")
-    if status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+    if problem == SHARED_WRITE:
         raise _invalid(
             directory, "is writable by group or others; make it private with chmod go-w rvs.toml."
         )

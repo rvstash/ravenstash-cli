@@ -10,13 +10,12 @@ write, is ignored with a warning; a corrupt one counts as empty.
 
 import os
 import stat
-import tempfile
 import tomllib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from ..paths import rvs_home, rvs_path
+from ..paths import NOT_OWNED, SHARED_WRITE, rvs_home, rvs_path, write_access_problem
 from .errors import CANCELLED, LINK_NOT_TRUSTED, SecretsError
 
 
@@ -57,12 +56,10 @@ def store_path() -> Path:
 
 
 def _unsafe(status: os.stat_result) -> str | None:
-    geteuid = getattr(os, "geteuid", None)
-    if geteuid is None:  # Windows ACLs are not modelled by POSIX mode bits.
-        return None
-    if status.st_uid != geteuid():
+    problem = write_access_problem(status)
+    if problem == NOT_OWNED:
         return "it is owned by another user"
-    if status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+    if problem == SHARED_WRITE:
         return "group or others can write it"
     return None
 
@@ -188,28 +185,21 @@ def _render(entries: list[TrustEntry]) -> bytes:
 
 
 def _write(entries: list[TrustEntry]) -> None:
+    from .writers import write_file
+
     if problem := _store_problem():
         raise TrustStoreError(problem)
     home = rvs_home()
+    data = _render(entries)
     try:
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(dir=home, prefix=f".{STORE_FILE_NAME}.")
     except OSError as exc:
         raise TrustStoreError(f"{home}: {exc.strerror or type(exc).__name__}") from None
+    path = store_path()
     try:
-        with os.fdopen(descriptor, "wb") as handle:
-            if hasattr(os, "fchmod"):
-                os.fchmod(handle.fileno(), 0o600)
-            handle.write(_render(entries))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, store_path())
+        write_file(path, data, prefix=f".{STORE_FILE_NAME}.")
     except OSError as exc:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise TrustStoreError(f"{store_path()}: {exc.strerror or type(exc).__name__}") from None
+        raise TrustStoreError(f"{path}: {exc.strerror or type(exc).__name__}") from None
 
 
 def record(link: Link, *, profile: str | None, account: str | None) -> TrustEntry:

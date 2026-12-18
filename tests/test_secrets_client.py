@@ -370,6 +370,27 @@ def test_errors_capture_the_request_id_from_the_body_or_the_header(
     assert from_header.value.request_id == "rvs-from-header"
 
 
+def test_an_error_without_a_request_id_reports_the_one_rvs_sent(token: FakeSecretsApi) -> None:
+    token.replies = [httpx.Response(500, text="<html>gateway</html>")]
+
+    with pytest.raises(ApiError) as raised:
+        _client().get(secrets_path("projects"))
+
+    (sent,) = _ids(token)
+    assert raised.value.request_id == sent
+    assert raised.value.unreadable
+    assert raised.value.error_fields() == {"http_status": 500, "request_id": sent}
+
+
+def test_an_api_error_document_is_readable(token: FakeSecretsApi) -> None:
+    token.replies = [api_error(404, "NotFound")]
+
+    with pytest.raises(ApiError) as raised:
+        _client().get(secrets_path("projects"))
+
+    assert not raised.value.unreadable
+
+
 @pytest.mark.parametrize(
     ("variables", "source", "kind"),
     [

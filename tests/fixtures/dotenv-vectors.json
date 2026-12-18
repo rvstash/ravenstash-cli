@@ -534,8 +534,62 @@
       ]
     },
     {
-      "name": "a lone carriage return stays",
+      "name": "a lone carriage return in an unquoted value",
       "input": "A=a\rb\n",
+      "error": {
+        "reason": "carriage_return",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "a file with CR line ends",
+      "input": "A=1\rB=2\r",
+      "error": {
+        "reason": "carriage_return",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "a lone carriage return in a comment line",
+      "input": "A=1\n# note\rB=2\n",
+      "error": {
+        "reason": "carriage_return",
+        "line": 2
+      }
+    },
+    {
+      "name": "a lone carriage return after a closing quote",
+      "input": "A='x'\rB=2\n",
+      "error": {
+        "reason": "carriage_return",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "a lone carriage return in a comment after a quote",
+      "input": "A=\"x\" # c\rB=2\n",
+      "error": {
+        "reason": "carriage_return",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "a lone carriage return in a single-quoted value stays",
+      "input": "A='a\rb'\n",
+      "entries": [
+        [
+          "A",
+          "a\rb"
+        ]
+      ]
+    },
+    {
+      "name": "a lone carriage return in a double-quoted value stays",
+      "input": "A=\"a\rb\"\n",
       "entries": [
         [
           "A",

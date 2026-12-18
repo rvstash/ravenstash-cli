@@ -21,16 +21,20 @@ if TYPE_CHECKING:
     from .selection import Selection
 
 
-def interactive() -> bool:
-    """Whether a person can answer: stdin and stderr are terminals and output is not JSON."""
+def can_prompt() -> bool:
+    """Whether a person can type an answer: standard input and standard error are terminals."""
     import sys
 
+    from .writers import is_terminal
+
+    return is_terminal(sys.stdin) and is_terminal(sys.stderr)
+
+
+def interactive() -> bool:
+    """Whether a person can answer a question: :func:`can_prompt`, and output is not JSON."""
     from .. import output
 
-    def tty(stream: object) -> bool:
-        return bool(getattr(stream, "isatty", lambda: False)())
-
-    return tty(sys.stdin) and tty(sys.stderr) and not output.is_json()
+    return can_prompt() and not output.is_json()
 
 
 def ask(question: str) -> bool:

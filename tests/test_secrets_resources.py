@@ -111,7 +111,7 @@ def table_rows(text: str) -> list[list[str]]:
 # ── status ────────────────────────────────────────────────────────────────────
 
 
-def test_status_without_a_selection_makes_no_request(token: FakeSecretsApi) -> None:
+def test_status_without_a_selection_checks_the_credential_once(token: FakeSecretsApi) -> None:
     result = invoke("status", json_output=True)
 
     assert result.exit_code == 0, result.output
@@ -123,7 +123,24 @@ def test_status_without_a_selection_makes_no_request(token: FakeSecretsApi) -> N
         "path": None,
         "access": None,
     }
-    assert token.requests == []
+    (request,) = token.requests
+    assert (request.method, request.url.path) == ("GET", "/v0/secrets/projects")
+    assert dict(request.url.params) == {"limit": "1"}
+
+
+@pytest.mark.parametrize("code", ["InvalidCredential", "Unauthorized"])
+def test_status_without_a_selection_exits_1_for_a_revoked_token(
+    token: FakeSecretsApi, code: str
+) -> None:
+    token.replies = [api_error(401, code)]
+
+    result = invoke("status")
+
+    assert result.exit_code == 1
+    assert "Your sign-in is no longer valid, or the token in RVS_TOKEN expired" in one_line(
+        result.stderr
+    )
+    assert len(token.requests) == 1
 
 
 def test_status_with_flags_resolves_the_selection(token: FakeSecretsApi) -> None:
@@ -272,6 +289,29 @@ def test_status_shows_the_beta_access_copy(token: FakeSecretsApi) -> None:
     assert error["message"].startswith("Secrets management is not turned on for")
 
 
+def test_status_with_project_reads_no_link(token: FakeSecretsApi, secrets_home: Path) -> None:
+    (secrets_home / "rvs.toml").write_text("[secrets\n", encoding="utf-8")
+
+    result = invoke("status", *SELECT, json_output=True)
+
+    assert result.exit_code == 0, result.output
+    assert stdout_json(result)["link"] is None
+
+
+def test_a_gateway_page_is_never_printed(token: FakeSecretsApi) -> None:
+    token.replies = [httpx.Response(500, text="<html>planted-gateway-page</html>")]
+
+    result = invoke("status", *SELECT)
+
+    assert result.exit_code == 1
+    (sent,) = [request.headers["X-Request-Id"] for request in token.secrets_requests()]
+    assert one_line(result.stderr) == (
+        f"Error: Secrets management is unavailable right now (request ID {sent}). rvs does "
+        "not fall back to cached values."
+    )
+    assert "planted" not in result.output
+
+
 def test_status_needs_env_with_project(token: FakeSecretsApi) -> None:
     result = invoke("status", "--project", PROJECT_REF)
 
@@ -362,7 +402,10 @@ def test_list_text_has_a_footer_for_refused_names(listed: FakeSecretsApi) -> Non
     keys = [row[0] for row in rows[rows.index(header) + 1 :]]
     assert keys == ["api/", "web/", "API_KEY", "db_host", "LD_PRELOAD", "RVS_PROFILE"]
     assert "refused by run" in result.stdout
-    assert "--allow-env NAME" in one_line(result.stderr)
+    assert one_line(result.stderr) == (
+        "-> rvs secrets run stops when the selection holds a secret marked 'refused by run', "
+        "unless --allow-env NAME admits it; RVS_* names are never admitted."
+    )
 
 
 def test_a_recursive_list_adds_the_path_column(listed: FakeSecretsApi) -> None:

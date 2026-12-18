@@ -14,17 +14,24 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .api import SECRET_KEY_RE, new_idempotency_key, selection_body
+from .api import (
+    MAX_COMMENT_CHARACTERS,
+    MAX_VALUE_BYTES,
+    check_key,
+    new_idempotency_key,
+    selection_body,
+)
+from .context import can_prompt
 from .errors import (
     INPUT_INVALID,
-    INVALID_RESPONSE,
-    KEY_INVALID,
     NOT_FOUND,
     USAGE_INVALID,
     VALIDATION_ERROR,
     SecretsError,
+    invalid_response,
     usage_error,
 )
+from .writers import is_terminal
 
 
 if TYPE_CHECKING:
@@ -39,8 +46,6 @@ CLI_LABEL = "cli"
 IMPORT_LABEL = "import"
 MAX_ITEMS = 1_000
 MAX_MESSAGE_CHARACTERS = 500
-MAX_COMMENT_CHARACTERS = 10_000
-MAX_VALUE_BYTES = 65_536
 # A hidden prompt reads one line; a terminal may cut a longer one.
 MAX_PROMPT_BYTES = 999
 LISTED = 20
@@ -59,25 +64,7 @@ VALUE_ON_COMMAND_LINE_MESSAGE = (
 )
 
 
-def listed(names: Sequence[str], limit: int = LISTED) -> str:
-    """Up to *limit* names, then "+N more"."""
-    shown = ", ".join(names[:limit])
-    if len(names) > limit:
-        shown += f", +{len(names) - limit} more"
-    return shown
-
-
 # ── command-line checks ───────────────────────────────────────────────────────
-
-
-def check_key(key: str) -> str:
-    if SECRET_KEY_RE.fullmatch(key) is None:
-        raise usage_error(
-            "KEY must be a secret name: up to 255 letters, digits, '_', '.' or '-', "
-            "starting with a letter or '_'.",
-            code=KEY_INVALID,
-        )
-    return key
 
 
 def check_keys(keys: Sequence[str]) -> list[str]:
@@ -120,15 +107,6 @@ def check_comment(comment: str | None) -> str | None:
 # ── values for `set` ──────────────────────────────────────────────────────────
 
 
-def _is_terminal(stream: object) -> bool:
-    return bool(getattr(stream, "isatty", lambda: False)())
-
-
-def can_prompt() -> bool:
-    """A person can type a hidden value: standard input and standard error are terminals."""
-    return _is_terminal(sys.stdin) and _is_terminal(sys.stderr)
-
-
 def check_value_sources(*, stdin: bool, file: Path | None, keep_value: bool, comment: str | None):
     """Refuse flag combinations that cannot work, before anything is read or sent."""
     if keep_value:
@@ -142,7 +120,7 @@ def check_value_sources(*, stdin: bool, file: Path | None, keep_value: bool, com
             )
     if stdin and file is not None:
         raise usage_error("Pass --stdin or --file, not both.", code=USAGE_INVALID)
-    if stdin and _is_terminal(sys.stdin):
+    if stdin and is_terminal(sys.stdin):
         raise usage_error("--stdin needs piped input; omit it to be prompted.", code=USAGE_INVALID)
 
 
@@ -272,21 +250,15 @@ class ChangeResult:
         return [item for item in self.items if item.get("result") in results]
 
 
-def _invalid_answer() -> SecretsError:
-    return SecretsError(
-        "Ravenstash returned an invalid secrets management response.", code=INVALID_RESPONSE
-    )
-
-
 def parse_result(payload: dict[str, Any]) -> ChangeResult:
     """Check a change-set answer's shape."""
     items = payload.get("items")
     change_set = payload.get("change_set")
     revision = payload.get("revision")
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-        raise _invalid_answer()
+        raise invalid_response()
     if change_set is not None and not isinstance(change_set, dict):
-        raise _invalid_answer()
+        raise invalid_response()
     return ChangeResult(
         change_set=change_set,
         dry_run=payload.get("dry_run") is True,
@@ -520,15 +492,12 @@ __all__ = [
     "PROBLEM_RESULTS",
     "VALUE_ON_COMMAND_LINE_MESSAGE",
     "ChangeResult",
-    "can_prompt",
     "change_set_body",
     "check_comment",
-    "check_key",
     "check_keys",
     "check_message",
     "check_value_sources",
     "environment_label",
-    "listed",
     "parse_result",
     "problems_error",
     "read_value",

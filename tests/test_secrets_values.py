@@ -325,6 +325,45 @@ def test_export_writes_each_format_to_stdout(token: FakeSecretsApi, format_name:
     assert result.stdout_bytes == formats.encode(format_name, pairs, skip_invalid_names=False).data
 
 
+@pytest.mark.parametrize(("mode", "warned"), [(0o644, True), (0o640, True), (0o600, False)])
+def test_export_to_a_shared_file_on_stdout_points_to_output(
+    monkeypatch, token: FakeSecretsApi, mode: int, warned: bool
+) -> None:
+    monkeypatch.setattr(writers, "stdout_file_mode", lambda: mode)
+    token.entries = [("DB_HOST", PLANTED, "/")]
+
+    result = invoke("export", *SELECT)
+
+    assert result.exit_code == 0, result.output
+    warning = (
+        f"Standard output is a file that group or others can access (mode {mode:04o}). Use -o "
+        "FILE instead: rvs writes the file readable only by you."
+    )
+    assert (warning in " ".join(result.stderr.split())) is warned
+    assert PLANTED not in result.stderr
+
+
+@POSIX
+def test_stdout_file_mode_reads_a_regular_file_only(monkeypatch, tmp_path: Path) -> None:
+    import io
+
+    target = tmp_path / "out.env"
+    target.touch()
+    target.chmod(0o640)
+    with open(target, "w", encoding="utf-8") as handle:
+        monkeypatch.setattr(sys, "stdout", handle)
+        assert writers.stdout_file_mode() == 0o640
+    read, write = os.pipe()
+    try:
+        with os.fdopen(write, "w") as pipe:
+            monkeypatch.setattr(sys, "stdout", pipe)
+            assert writers.stdout_file_mode() is None
+    finally:
+        os.close(read)
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    assert writers.stdout_file_mode() is None
+
+
 def test_export_reads_one_bundle_with_every_path(token: FakeSecretsApi) -> None:
     result = invoke("export", *SELECT, "--path", "/a", "--path", "b/c", "--recursive")
 
@@ -487,7 +526,7 @@ def github_step(monkeypatch, token: FakeSecretsApi, secrets_home: Path) -> Path:
     target.write_text("EARLIER=1\n", encoding="utf-8")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_ENV", str(target))
-    monkeypatch.setattr(commands_mod, "_stdout_goes_to_runner", lambda: True)
+    monkeypatch.setattr(writers, "stdout_is_pipe", lambda: True)
     return target
 
 
@@ -562,7 +601,7 @@ def test_github_env_runs_only_inside_a_runner_step(
     elif problem == "a-directory":
         monkeypatch.setenv("GITHUB_ENV", str(github_step.parent))
     else:
-        monkeypatch.setattr(commands_mod, "_stdout_goes_to_runner", lambda: False)
+        monkeypatch.setattr(writers, "stdout_is_pipe", lambda: False)
 
     result = invoke("export", *SELECT, "--format", "github-env")
 
@@ -577,9 +616,9 @@ def test_github_env_runs_only_inside_a_runner_step(
 def test_stdout_on_a_terminal_or_a_file_is_not_the_runner(tmp_path: Path) -> None:
     code = textwrap.dedent(
         """
-        from rvs.secrets.commands import _stdout_goes_to_runner
+        from rvs.secrets.writers import stdout_is_pipe
         import sys
-        sys.stderr.write(str(_stdout_goes_to_runner()))
+        sys.stderr.write(str(stdout_is_pipe()))
         """
     )
     environment = {**os.environ, "PYTHONPATH": str(ROOT)}
@@ -595,9 +634,23 @@ def test_stdout_on_a_terminal_or_a_file_is_not_the_runner(tmp_path: Path) -> Non
             env=environment,
             check=True,
         )
+    primary, secondary = os.openpty()
+    try:
+        to_terminal = subprocess.run(
+            [sys.executable, "-c", code],
+            stdout=secondary,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=environment,
+            check=True,
+        )
+    finally:
+        os.close(secondary)
+        os.close(primary)
 
     assert piped.stderr == "True"
     assert to_file.stderr == "False"
+    assert to_terminal.stderr == "False"
 
 
 # ── run ───────────────────────────────────────────────────────────────────────
@@ -964,4 +1017,4 @@ def test_stdout_without_a_descriptor_is_not_the_runner(monkeypatch) -> None:
 
     monkeypatch.setattr(sys, "stdout", NoDescriptor())
 
-    assert commands_mod._stdout_goes_to_runner() is False
+    assert writers.stdout_is_pipe() is False

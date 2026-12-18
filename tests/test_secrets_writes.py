@@ -185,8 +185,27 @@ def test_a_bad_key_is_a_usage_error(token: FakeSecretsApi) -> None:
     assert token.requests == []
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [["get"], ["set", "--stdin"], ["rollback", "--to", "1"], ["history"]],
+    ids=["get", "set", "rollback", "history"],
+)
+def test_every_key_argument_is_checked_the_same_way(
+    token: FakeSecretsApi, arguments: list[str]
+) -> None:
+    result = invoke(arguments[0], "1BAD", *arguments[1:], *SELECT, input=PLANTED, json_output=True)
+
+    assert result.exit_code == 2
+    assert stderr_json(result)["code"] == "KeyInvalid"
+    assert stderr_json(result)["message"] == (
+        "KEY must be a secret name: up to 255 letters, digits, '_', '.' or '-', starting with "
+        "a letter or '_'."
+    )
+    assert token.requests == []
+
+
 def test_stdin_from_a_terminal_is_refused(monkeypatch, token: FakeSecretsApi) -> None:
-    monkeypatch.setattr(changes, "_is_terminal", lambda _stream: True)
+    monkeypatch.setattr(changes, "is_terminal", lambda _stream: True)
 
     result = invoke("set", "DB_PASSWORD", "--stdin", *SELECT)
 
@@ -697,6 +716,7 @@ def test_history_limit_is_bounded(token: FakeSecretsApi, limit: str) -> None:
 
 
 def change_set(ref: str, **overrides: object) -> dict:
+    """A change set summary, as `GET /change-sets` lists it: no message, no items."""
     found = {
         "ref": ref,
         "environment": {"ref": DEV_REF, "slug": "dev"},
@@ -704,11 +724,9 @@ def change_set(ref: str, **overrides: object) -> dict:
         "client_label": "import",
         "actor": {"type": "user", "ref": "us_23456789", "label": "alice"},
         "credential_kind": "cli_session",
-        "message": "rvs secrets import",
         "item_count": 2,
         "resulting_revision": 8,
         "reverts_change_set_ref": None,
-        "reverted_by_change_set_ref": None,
         "created_at": "2026-12-10T09:30:00Z",
     }
     return found | overrides
@@ -716,6 +734,7 @@ def change_set(ref: str, **overrides: object) -> dict:
 
 def detail(ref: str) -> dict:
     return change_set(ref) | {
+        "message": "rvs secrets import",
         "items": [
             {
                 "ordinal": 0,
@@ -735,13 +754,13 @@ def detail(ref: str) -> dict:
                 "before_version": 3,
                 "after_version": 4,
             },
-        ]
+        ],
     }
 
 
 def test_change_list_names_the_environment_by_ref(token: FakeSecretsApi) -> None:
     token.change_sets = [
-        change_set("sc_c2345678", reverts_change_set_ref="sc_b2345678", message=None),
+        change_set("sc_c2345678", reverts_change_set_ref="sc_b2345678"),
         change_set("sc_b2345678"),
     ]
 
@@ -773,11 +792,9 @@ def test_change_list_json(token: FakeSecretsApi) -> None:
                 "client_label": "import",
                 "actor": {"type": "user", "ref": "us_23456789", "label": "alice"},
                 "credential_kind": "cli_session",
-                "message": "rvs secrets import",
                 "item_count": 2,
                 "resulting_revision": 8,
                 "reverts": None,
-                "reverted_by": None,
                 "created_at": "2026-12-10T09:30:00Z",
             }
         ]
@@ -810,6 +827,22 @@ def test_change_show_json_has_the_items(token: FakeSecretsApi) -> None:
     assert result.exit_code == 0, result.output
     shown = stdout_json(result)
     assert shown["ref"] == "sc_b2345678"
+    # Only the fields the API returns: the detail adds the message and the items.
+    assert set(shown) == {
+        "ref",
+        "environment",
+        "source",
+        "client_label",
+        "actor",
+        "credential_kind",
+        "item_count",
+        "resulting_revision",
+        "reverts",
+        "created_at",
+        "message",
+        "items",
+    }
+    assert shown["message"] == "rvs secrets import"
     assert [item["key"] for item in shown["items"]] == ["A", "B"]
     assert shown["items"][1] == {
         "ordinal": 1,

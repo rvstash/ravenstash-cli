@@ -151,6 +151,10 @@ REFUSED_NAMES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "CI identity tokens",
+        ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+    ),
+    (
         "Session variables",
         (
             "HOME",
@@ -183,7 +187,6 @@ RESERVED_PREFIX = "RVS_"
 RUN_REMOVED_VARIABLES = ("RVS_GITHUB_TOKEN", "RVS_OCI_CREDENTIAL_FILE", TRUST_LINK_ENV)
 
 POSIX_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,254}$")
 
 # Linux: one "KEY=VALUE\0" string (MAX_ARG_STRLEN), and the room left for
 # arguments and environment together below the kernel's limit.

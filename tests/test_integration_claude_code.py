@@ -309,6 +309,14 @@ def test_maven_wrapper_advice_names_the_rvs_form() -> None:
         ("sudo -u app npm ci", "sudo -u app rvs npm ci"),
         ("timeout 60 npm ci", "timeout 60 rvs npm ci"),
         ("nohup uv sync", "nohup rvs uv sync"),
+        ("flock /tmp/ci.lock npm ci", "flock /tmp/ci.lock rvs npm ci"),
+        (
+            "chroot --userspec=1:1 /srv/root pip install x",
+            "chroot --userspec=1:1 /srv/root rvs pip install x",
+        ),
+        ("strace -f -o trace.txt npm ci", "strace -f -o trace.txt rvs npm ci"),
+        ("setsid -w uv sync", "setsid -w rvs uv sync"),
+        ("unbuffer npm ci", "unbuffer rvs npm ci"),
     ],
 )
 def test_normalized_forms_are_detected(command: str, suggestion: str) -> None:
@@ -662,6 +670,8 @@ GUARDED = [
     "rvs uv run env",
     "rvs pnpm exec env",
     "rvs npm run env",
+    "rvs pnpm run print-env",
+    "rvs npm exec -- jq -n env",
     "rvs npm exec -c 'printenv'",
     "rvs uv tool run --from x printenv",
     "pass show ravenstash/rvs/default",

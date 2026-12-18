@@ -79,6 +79,32 @@ _ENVIRONMENT_BUILTINS = frozenset(
     {"set", "export", "export -p", "declare", "declare -p", "declare -x", "compgen -e"}
     | {"compgen -v", "typeset -x", "typeset -p"}
 )
+# Programs whose own language reads the environment: jq's `env` and `$ENV`,
+# and awk's `ENVIRON`.
+_JQ_PROGRAMS = frozenset({"jq", "gojq", "jaq"})
+_JQ_VALUE_OPTIONS = frozenset({"--indent", "-L", "--library-path"})
+_JQ_PAIR_OPTIONS = frozenset({"--arg", "--argjson", "--slurpfile", "--rawfile"})
+_JQ_ENVIRONMENT = re.compile(r"\$ENV\b|(?<![\w.$])env\b")
+_AWK_PROGRAMS = frozenset({"awk", "gawk", "mawk", "nawk"})
+_AWK_ENVIRONMENT = re.compile(r"\bENVIRON\b")
+# `ps e` (BSD syntax, no dash) adds each process's environment to its line. The
+# options below take the next word as their value, which is never read as flags.
+_PS_VALUE_OPTIONS = frozenset(
+    {"-p", "--pid", "-q", "--quick-pid", "--ppid", "-u", "-U", "--user", "--User", "-g", "-G"}
+    | {"--group", "--Group", "-t", "--tty", "-s", "--sid", "-C", "-o", "-O", "--format"}
+    | {"-k", "--sort", "--cols", "--columns", "--rows", "--lines", "--width"}
+)
+_PS_DASH_VALUE_LETTERS = frozenset("pqugGUtsCoOk")
+_PS_BSD_VALUE_LETTERS = frozenset("pqUtoOk")
+# `cmd /c` and `/k` run the rest of the line; `/r` is the same as `/c`.
+_CMD_SCRIPT_SWITCHES = ("/c", "/k", "/r")
+# Script names that suggest an environment dump, as `npm run env` (npm's built-in
+# script lists the environment): `env`, `printenv`, or `env` with print, dump, ...
+_SCRIPT_ENVIRONMENT_WORDS = frozenset({"env", "environ", "environment", "printenv"})
+_SCRIPT_DUMP_WORDS = frozenset({"print", "dump", "show", "list", "debug", "printenv"})
+# Tracers print what the traced program reads: ltrace each getenv() result, and
+# strace the whole environment of every exec once abbreviation is off.
+_STRACE_UNABBREVIATED = re.compile(r"--no-abbrev|-[a-zA-Z]*v.*|.*abbrev=.*")
 # Text that reads the wrapper's environment or its netrc file from a child process.
 _ENVIRONMENT_READS = (
     "NETRC",
@@ -341,18 +367,27 @@ def _check_rvs(texts: list[str]) -> str | None:
     return None
 
 
+_YARN_VALUE_OPTIONS = frozenset({"--cwd"})
 # Where the program a wrapper runs starts: after `uv run`, `npm exec`, ...
 _RUNNERS = {
     "uv": ((("run",), _UV_VALUE_OPTIONS), (("tool", "run"), _UV_VALUE_OPTIONS)),
     "npm": ((("exec",), _NPM_VALUE_OPTIONS), (("x",), _NPM_VALUE_OPTIONS)),
     "pnpm": ((("dlx",), _PNPM_VALUE_OPTIONS), (("exec",), _PNPM_VALUE_OPTIONS)),
+    "yarn": ((("exec",), _YARN_VALUE_OPTIONS), (("dlx",), frozenset({"-p", "--package"}))),
+    "bun": ((("x",), frozenset({"-p", "--package"})),),
+    "poetry": ((("run",), frozenset({"-C", "--directory", "-P", "--project"})),),
+    "pipenv": ((("run",), frozenset()),),
+    "hatch": ((("run",), frozenset()),),
+    "direnv": ((("exec",), frozenset()),),
 }
+# Words a runner reads before the program: the directory of `direnv exec DIR`.
+_RUNNER_OPERANDS = {"direnv": 1}
 _CALL_OPTIONS = frozenset({"-c", "--call"})
 
 
 def _prints_environment(tool: str, args: list[str]) -> bool:
     """Whether `rvs TOOL ARGS` starts a program that prints its environment."""
-    if tool == "npm" and args[:2] in (["run", "env"], ["run-script", "env"]):
+    if _runs_environment_script(tool, [Word(text, text) for text in args]):
         return True  # npm's built-in `run env` lists the environment.
     for prefix, value_options in _RUNNERS.get(tool, ()):
         if tuple(args[: len(prefix)]) != prefix:
@@ -363,10 +398,55 @@ def _prints_environment(tool: str, args: list[str]) -> bool:
                 call = text.split("=", 1)[1] if "=" in text else rest[index + 1]
                 return _script_prints_environment(call)
         words = [Word(text, text) for text in rest]
-        start = subcommand_index(words, value_options)
+        start = _runner_program(tool, words, value_options)
         if start is not None:
             return _command_prints_environment(Command(words=words[start:]))
     return False
+
+
+def _runner_program(tool: str, words: list[Word], value_options: frozenset[str]) -> int | None:
+    """The index of the program a runner starts, after its options and operands."""
+    start = subcommand_index(words, value_options)
+    if start is None:
+        return None
+    start += _RUNNER_OPERANDS.get(tool, 0)
+    return start if start < len(words) else None
+
+
+# Package managers that run a package.json script: `npm run NAME`, and `yarn NAME`.
+_SCRIPT_RUNNERS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "npm": (_NPM_VALUE_OPTIONS, frozenset({"run", "run-script", "rum", "urn"})),
+    "pnpm": (_PNPM_VALUE_OPTIONS, frozenset({"run", "run-script"})),
+    "yarn": (_YARN_VALUE_OPTIONS, frozenset({"run"})),
+    "bun": (frozenset({"--cwd", "-c", "--config"}), frozenset({"run"})),
+}
+
+
+def _environment_script(name: str) -> bool:
+    """Whether a script name suggests an environment dump."""
+    parts = [part for part in re.split(r"[:_.-]", name.lower()) if part]
+    if parts in (["env"], ["printenv"]):
+        return True
+    return bool(_SCRIPT_ENVIRONMENT_WORDS.intersection(parts)) and bool(
+        _SCRIPT_DUMP_WORDS.intersection(parts)
+    )
+
+
+def _runs_environment_script(tool: str, args: list[Word]) -> bool:
+    """`npm run env`, `pnpm run print-env`, `bun run env`, `yarn env`, and similar."""
+    known = _SCRIPT_RUNNERS.get(tool)
+    if known is None:
+        return False
+    value_options, runs = known
+    start = subcommand_index(args, value_options)
+    if start is None:
+        return False
+    if args[start].text not in runs:
+        # `yarn NAME` runs the script NAME when NAME is not a yarn command.
+        return tool == "yarn" and _environment_script(args[start].text)
+    rest = args[start + 1 :]
+    script = subcommand_index(rest, value_options)
+    return script is not None and _environment_script(rest[script].text)
 
 
 def _command_prints_environment(command: Command, depth: int = 0) -> bool:
@@ -380,10 +460,84 @@ def _command_prints_environment(command: Command, depth: int = 0) -> bool:
         return True
     if " ".join(word.text for word in words) in _ENVIRONMENT_BUILTINS:
         return True
+    texts = [word.text for word in words[1:]]
+    if name in _JQ_PROGRAMS:
+        program = _jq_filter(texts)
+        return program is not None and _JQ_ENVIRONMENT.search(program) is not None
+    if name in _AWK_PROGRAMS:
+        return any(_AWK_ENVIRONMENT.search(text) for text in texts)
+    if name == "ps":
+        return _ps_shows_environment(texts)
+    if name == "cmd":
+        script = _cmd_script(texts)
+        return script is not None and _cmd_prints_environment(script)
     if name in _SHELLS and depth < 2:
         for index, word in enumerate(words[1:-1], start=1):
             if word.text.startswith("-") and not word.text.startswith("--") and "c" in word.text:
                 return _script_prints_environment(words[index + 1].text, depth + 1)
+    return False
+
+
+def _jq_filter(texts: list[str]) -> str | None:
+    """The filter jq reads from its command line: its first operand, unless ``-f`` names a file."""
+    index = 0
+    while index < len(texts):
+        text = texts[index]
+        if text == "--":
+            return texts[index + 1] if index + 1 < len(texts) else None
+        if text == "--from-file" or (
+            text.startswith("-") and not text.startswith("--") and "f" in text
+        ):
+            return None
+        if text in _JQ_PAIR_OPTIONS:
+            index += 3
+            continue
+        if text.startswith("-") and text != "-":
+            index += 2 if text in _JQ_VALUE_OPTIONS else 1
+            continue
+        return text
+    return None
+
+
+def _ps_shows_environment(texts: list[str]) -> bool:
+    """Whether a `ps` command line holds the BSD ``e`` option (`ps e`, `ps auxe`)."""
+    skip = False
+    for text in texts:
+        if skip:
+            skip = False
+            continue
+        if text.startswith("--"):
+            skip = text in _PS_VALUE_OPTIONS
+            continue
+        if text.startswith("-"):
+            # `-o FORMAT` or a cluster ending in one, such as `-eo`; `-opid` holds its value.
+            skip = len(text) > 1 and text[-1] in _PS_DASH_VALUE_LETTERS
+            continue
+        for letter in text:
+            if letter == "e":
+                return True
+            if letter in _PS_BSD_VALUE_LETTERS:
+                skip = text.endswith(letter)  # the value is the next word
+                break
+    return False
+
+
+def _cmd_script(texts: list[str]) -> str | None:
+    """The command line `cmd /c` or `cmd /k` runs, else ``None``."""
+    for index, text in enumerate(texts):
+        if not text.startswith("/"):
+            return None
+        if text.lower().startswith(_CMD_SCRIPT_SWITCHES):
+            return " ".join([text[2:], *texts[index + 1 :]]).strip()
+    return None
+
+
+def _cmd_prints_environment(script: str) -> bool:
+    """Whether a `cmd` command line runs `set`, which lists the variables (by prefix)."""
+    for part in re.split(r"[&|()]+", script):
+        first, _blank, rest = part.strip().lstrip("@").partition(" ")
+        if first.strip('"').lower() == "set" and "=" not in rest:
+            return True
     return False
 
 
@@ -673,6 +827,8 @@ def _run_decision(program: list[Word], depth: int) -> _Decision | None:
         return _Decision(deny=_RUN_STDIN_SCRIPT)
     if any(marker in word.text for word in program for marker in _ENVIRONMENT_READS):
         return _Decision(deny=_RUN_READS_ENVIRONMENT)
+    if any(_traces_environment(layer) for layer in layers):
+        return _Decision(deny=_RUN_READS_ENVIRONMENT)
     if any(_program_is_dynamic(layer) for layer in layers):
         return _Decision(deny=_RUN_DYNAMIC_PROGRAM)
     if depth >= _MAX_NESTED_RVS:
@@ -691,7 +847,6 @@ _COMPOSE_VALUE_OPTIONS = frozenset(
     | {"--ansi", "--progress", "--parallel"}
 )
 _COMPOSE_RENDERS = frozenset({"config", "convert"})
-_YARN_VALUE_OPTIONS = frozenset({"--cwd"})
 
 
 def _compose_renders(args: list[Word]) -> bool:
@@ -707,6 +862,7 @@ _RUNNER_ALIASES: dict[str, tuple[str, tuple[str, ...]]] = {
     "npx": ("npm", ("exec",)),
     "pnpx": ("pnpm", ("dlx",)),
     "uvx": ("uv", ("tool", "run")),
+    "bunx": ("bun", ("x",)),
 }
 _MAX_RUNNERS = 3
 
@@ -731,6 +887,7 @@ def _runner(command: Command) -> tuple[bool, Command | None] | None:
         options = rest if start is None else rest[:start]
         if any(word.text in _CALL_OPTIONS or word.text.startswith("--call=") for word in options):
             return True, None
+        start = _runner_program(tool, rest, value_options)
         return False, None if start is None else Command(words=rest[start:])
     return None
 
@@ -781,18 +938,54 @@ def _run_prints_environment(command: Command) -> bool:
         )
     if name == "docker-compose":
         return _compose_renders(args)
-    if name in {"npm", "yarn"}:
-        value_options = _NPM_VALUE_OPTIONS if name == "npm" else _YARN_VALUE_OPTIONS
-        start = subcommand_index(args, value_options)
-        if start is None:
-            return False
-        texts = [word.text for word in args[start : start + 2]]
-        runs = ("run", "run-script") if name == "npm" else ("run",)
-        return len(texts) == 2 and texts[0] in runs and texts[1] == "env"
+    return _runs_environment_script(name, args)
+
+
+def _traces_environment(command: Command) -> bool:
+    """Whether a tracer before the program prints the values it reads from the environment."""
+    position = tool_index(command)
+    prefix = command.words[: len(command.words) if position is None else position]
+    for index, word in enumerate(prefix):
+        name = basename(word.text)
+        if name == "ltrace":
+            return True
+        if name == "strace" and any(
+            _STRACE_UNABBREVIATED.fullmatch(option.text) for option in prefix[index + 1 :]
+        ):
+            return True
+    return False
+
+
+def _shell_runs_program(command: Command) -> bool:
+    """Whether a prefix hands the program to ``sh -c`` as a script.
+
+    `flock FILE -c COMMAND` does, and so does `watch` without ``-x``, which
+    joins its words; plain words there run as they would without it.
+    """
+    position = tool_index(command)
+    if position is None or position >= len(command.words):
+        return False
+    words = command.words
+    first = words[position].text
+    if first in {"-c", "--command"} or first.startswith("--command="):
+        return True
+    for index in range(position):
+        if not is_static(words[index]) or basename(words[index].text) != "watch":
+            continue
+        options = [word.text for word in words[index + 1 : position]]
+        if not any(_WATCH_EXEC.fullmatch(text) for text in options):
+            return any(_SHELL_SYNTAX.search(word.text) for word in words[position:])
     return False
 
 
 _ONE_LINER_SHELLS = _SHELLS | {"fish"}
+_WATCH_EXEC = re.compile(r"--exec|-[bcCdegprtw]*x.*")
+# Anything but the characters of a plain word, which `sh -c` would read as syntax.
+_SHELL_SYNTAX = re.compile(r"[^\w./:=,@%+-]")
+# `script -c COMMAND` runs COMMAND with the user's shell; without -c, script
+# starts that shell on standard input.
+_SCRIPT_COMMAND = re.compile(r"--command(?:=.*)?|-[aefq]*c.*")
+_SCRIPT_INFO_OPTIONS = frozenset({"--version", "--help", "-V", "-h"})
 _POWERSHELL = frozenset({"pwsh", "powershell"})
 _POWERSHELL_COMMANDS = ("command", "encodedcommand")
 _POWERSHELL_ALIASES = frozenset({"ec", "enc"})
@@ -823,11 +1016,17 @@ def _cluster_has(text: str, wanted: str, value_switches: frozenset[str]) -> bool
 
 def _one_liner(command: Command) -> bool:
     """Whether *command* runs a script given on its command line."""
+    if _shell_runs_program(command):
+        return True
     position = tool_index(command)
     if position is None or position >= len(command.words):
         return False
     name = basename(command.words[position].text)
     texts = [word.text for word in command.words[position + 1 :]]
+    if name == "script":
+        return any(_SCRIPT_COMMAND.fullmatch(text) for text in texts)
+    if name == "cmd":
+        return _cmd_script(texts) is not None
     if name in _ONE_LINER_SHELLS:
         for text in texts:
             if text == "--" or not text.startswith(("-", "+")):
@@ -932,11 +1131,15 @@ def _reads_script_from_stdin(command: Command) -> bool:
     if position is None or position >= len(command.words):
         return False
     name = basename(command.words[position].text)
+    texts = [word.text for word in command.words[position + 1 :]]
+    if name == "script":
+        return not _SCRIPT_INFO_OPTIONS.intersection(texts)
+    if name == "cmd":
+        return _cmd_script(texts) is None and "/?" not in texts
     known = _interpreter_options(name)
     if known is None:
         return False
     value_options, info_options = known
-    texts = [word.text for word in command.words[position + 1 :]]
     shell = name in _ONE_LINER_SHELLS
     skip = False
     for index, text in enumerate(texts):

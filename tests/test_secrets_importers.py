@@ -52,6 +52,16 @@ def test_dotenv_vectors(vector: dict) -> None:
     assert parsed.warnings == expected
 
 
+def test_a_file_with_cr_line_ends_is_refused_without_a_value() -> None:
+    error = refusal("# exported\nDB_PASSWORD=planted-cr-value\rAPI_KEY=planted-2\r", "dotenv")
+
+    assert str(error) == (
+        "Line 2 has a carriage return outside quotes, as a file with CR line ends does. "
+        "Save it with LF or CRLF line ends."
+    )
+    assert error.details == {"reason": "carriage_return", "line": 2, "key": "DB_PASSWORD"}
+
+
 def test_dotenv_entries_carry_their_line_and_no_comment() -> None:
     parsed = parse("# head\nA=1\n\nB='x\ny'\nC=3\n", importers.DOTENV)
 

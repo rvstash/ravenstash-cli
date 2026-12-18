@@ -107,6 +107,19 @@ _NICE_VALUE_OPTIONS = frozenset({"-n", "--adjustment"})
 _EXEC_VALUE_OPTIONS = frozenset({"-a"})
 _STDBUF_VALUE_OPTIONS = frozenset({"-i", "-o", "-e"})
 _IONICE_VALUE_OPTIONS = frozenset({"-c", "--class", "-n", "--classdata", "-p", "--pid"})
+_WATCH_VALUE_OPTIONS = frozenset({"-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"})
+_STRACE_VALUE_OPTIONS = frozenset(
+    {"-a", "-b", "-e", "-E", "-I", "-o", "-O", "-p", "-P", "-s", "-S", "-u", "-U", "-X"}
+    | {"--output", "--attach", "--trace-path", "--string-limit", "--summary-sort-by"}
+    | {"--user", "--env", "--interruptible", "--trace", "--signal", "--status", "--columns"}
+    | {"--summary-columns", "--const-print-style", "--detach-on", "--trace-fds"}
+)
+_LTRACE_VALUE_OPTIONS = frozenset(
+    {"-a", "--align", "-A", "-D", "--debug", "-e", "-F", "--config", "-l", "--library", "-n"}
+    | {"--indent", "-o", "--output", "-p", "-s", "-u", "-w", "--where", "-x"}
+)
+_FLOCK_VALUE_OPTIONS = frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"})
+_CHROOT_VALUE_OPTIONS = frozenset({"--userspec", "--groups"})
 _PREFIX_VALUE_OPTIONS = {
     "env": _ENV_VALUE_OPTIONS,
     "sudo": _SUDO_VALUE_OPTIONS,
@@ -120,7 +133,19 @@ _PREFIX_VALUE_OPTIONS = {
     "ionice": _IONICE_VALUE_OPTIONS,
     "command": frozenset(),
     "nohup": frozenset(),
+    "setsid": frozenset(),
+    "watch": _WATCH_VALUE_OPTIONS,
+    "strace": _STRACE_VALUE_OPTIONS,
+    "ltrace": _LTRACE_VALUE_OPTIONS,
+    "flock": _FLOCK_VALUE_OPTIONS,
+    "chroot": _CHROOT_VALUE_OPTIONS,
+    "unbuffer": frozenset(),
+    # A multi-call binary: `busybox env` runs its `env`.
+    "busybox": frozenset(),
 }
+# Words a prefix reads after its options and before the program: the duration
+# of `timeout`, the lock file of `flock`, and the new root of `chroot`.
+_PREFIX_OPERANDS = {"timeout": 1, "flock": 1, "chroot": 1}
 
 
 _RVS_NAMES = frozenset({"rvs", "ravenstash"})
@@ -200,8 +225,7 @@ def tool_index(command: Command, *, through_secrets_run: bool = False) -> int | 
                 index += 1
             else:
                 break
-        if name == "timeout" and index < len(words):
-            index += 1  # the duration
+        index = min(index + _PREFIX_OPERANDS.get(name, 0), len(words))
     return None
 
 

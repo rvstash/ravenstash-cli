@@ -33,10 +33,9 @@ JSON = "json"
 YAML = "yaml"
 GITHUB_ENV = "github-env"
 FORMATS = (DOTENV, DOTENV_EXPORT, JSON, YAML, GITHUB_ENV)
-POSIX_ONLY_FORMATS = frozenset({DOTENV_EXPORT, GITHUB_ENV})
 
 GITHUB_DELIMITER_PREFIX = "RVS_EOF_"
-GITHUB_RESERVED_PREFIXES = ("GITHUB_", "RUNNER_")
+GITHUB_RESERVED_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_")
 _MASK_COMMAND = "::add-mask::"
 
 # YAML double-quoted escapes: the five named ones, then \uXXXX for every other
@@ -45,6 +44,7 @@ _MASK_COMMAND = "::add-mask::"
 _YAML_NAMED = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _YAML_ESCAPED = re.compile('[\\\\"\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]')
 _DOTENV_ESCAPED = re.compile('[\\\\"\n\r]')
+_DOTENV_SINGLE_QUOTE_UNSAFE = re.compile("[\\\\'\n\r]")
 _DOTENV_NAMED = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r"}
 
 
@@ -109,8 +109,14 @@ def _posix_only(
 
 
 def dotenv_line(key: str, value: str) -> tuple[str, bool]:
-    """One ``KEY=...`` line, and whether it is double-quoted."""
-    if "'" not in value and "\n" not in value and "\r" not in value:
+    """One ``KEY=...`` line, and whether it is double-quoted.
+
+    Single quotes hold a value only when it has no ``'``, ``\\``, LF or CR:
+    common dotenv readers (python-dotenv, pydantic-settings) decode ``\\\\``
+    and ``\\'`` inside single quotes too, so a backslash there would change
+    the value or end the quote early.
+    """
+    if not _DOTENV_SINGLE_QUOTE_UNSAFE.search(value):
         return f"{key}='{value}'\n", False
     escaped = _DOTENV_ESCAPED.sub(lambda match: _DOTENV_NAMED[match.group()], value)
     return f'{key}="{escaped}"\n', True
@@ -224,7 +230,7 @@ def encode_github_env(
     """Check every secret, then build the masks and the ``$GITHUB_ENV`` blocks.
 
     Nothing is produced unless every secret passes: values with a carriage
-    return, ``GITHUB_*``, ``RUNNER_*`` and ``RVS_*`` keys, names `run` refuses
+    return, ``GITHUB_*``, ``RUNNER_*``, ``ACTIONS_*`` and ``RVS_*`` keys, names `run` refuses
     that ``--allow-env`` does not admit, and (without ``--skip-invalid-names``)
     names that are not POSIX variable names.
     """
@@ -242,8 +248,8 @@ def encode_github_env(
     )
     if runner:
         raise SecretsError(
-            "Secrets named GITHUB_* or RUNNER_* would change the GitHub Actions runner and are "
-            f"never written to $GITHUB_ENV: {shown(runner, 20)}. Rename them.",
+            "Secrets named GITHUB_*, RUNNER_* or ACTIONS_* would change the GitHub Actions "
+            f"runner and are never written to $GITHUB_ENV: {shown(runner, 20)}. Rename them.",
             code=PROTECTED_VARIABLE,
             details={"keys": runner},
         )

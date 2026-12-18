@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import tomli_w
 from rvs.secrets import link as link_mod
-from rvs.secrets import trust
+from rvs.secrets import trust, writers
 from rvs.secrets.errors import SecretsError
 from secrets_fakes import DEV_REF, PROJECT_REF
 
@@ -204,6 +204,18 @@ def test_a_failed_replace_leaves_no_temporary_file(monkeypatch, home: Path, tmp_
     with pytest.raises(trust.TrustStoreError, match="No space"):
         trust.record(link, profile=None, account=None)
     assert list(home.iterdir()) == []
+
+
+def test_recording_makes_the_store_durable(monkeypatch, home: Path, tmp_path: Path) -> None:
+    synced: list[Path] = []
+    monkeypatch.setattr(writers, "fsync_directory", synced.append)
+
+    trust.record(make_link(tmp_path / "repo"), profile=None, account=None)
+
+    assert synced == [home]
+    assert [path.name for path in home.iterdir()] == [trust.STORE_FILE_NAME]
+    if os.name != "nt":
+        assert stat.S_IMODE(trust.store_path().stat().st_mode) == 0o600
 
 
 def test_the_sibling_symlink_attack_never_borrows_trust(home: Path, tmp_path: Path) -> None:

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ..api import secrets_path
-from .errors import INVALID_RESPONSE, SecretsError
+from .errors import KEY_INVALID, invalid_response, usage_error
 
 
 if TYPE_CHECKING:
@@ -36,9 +36,10 @@ PAGE_LIMIT = 100
 DEFAULT_PAGE_LIMIT = 50
 MAX_PICKER_PROJECTS = 100
 MAX_BUNDLE_PATHS = 20
-MAX_BUNDLE_KEYS = 50
-# Secret names as the service accepts them.
+# Secret names, values, and comments as the service accepts them.
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,254}$")
+MAX_VALUE_BYTES = 65_536
+MAX_COMMENT_CHARACTERS = 10_000
 
 
 @dataclass(frozen=True)
@@ -138,19 +139,26 @@ class Bundle:
         return [(entry.key, entry.value) for entry in self.entries]
 
 
-def _invalid_bundle() -> SecretsError:
-    return SecretsError("Ravenstash returned an invalid bundle.", code=INVALID_RESPONSE)
+def check_key(key: str) -> str:
+    """Refuse a KEY argument that is not a secret name; exit status 2."""
+    if SECRET_KEY_RE.fullmatch(key) is None:
+        raise usage_error(
+            "KEY must be a secret name: up to 255 letters, digits, '_', '.' or '-', "
+            "starting with a letter or '_'.",
+            code=KEY_INVALID,
+        )
+    return key
 
 
 def parse_bundle(payload: dict[str, Any]) -> Bundle:
     """Check a bundle answer's shape; messages never contain a value."""
     entries = payload.get("entries")
     if not isinstance(entries, list):
-        raise _invalid_bundle()
+        raise invalid_response("bundle")
     parsed: list[BundleEntry] = []
     for item in entries:
         if not isinstance(item, dict):
-            raise _invalid_bundle()
+            raise invalid_response("bundle")
         key, value, path = item.get("key"), item.get("value"), item.get("path")
         if (
             not isinstance(key, str)
@@ -159,7 +167,7 @@ def parse_bundle(payload: dict[str, Any]) -> Bundle:
             or "\x00" in value
             or not isinstance(path, str)
         ):
-            raise _invalid_bundle()
+            raise invalid_response("bundle")
         parsed.append(BundleEntry(key, value, path))
     environment = payload.get("environment")
     revision = payload.get("revision")
@@ -176,9 +184,7 @@ def _object(response: Any) -> dict[str, Any]:
     except ValueError:
         payload = None
     if not isinstance(payload, dict):
-        raise SecretsError(
-            "Ravenstash returned an invalid secrets management response.", code=INVALID_RESPONSE
-        )
+        raise invalid_response()
     return payload
 
 
@@ -248,9 +254,7 @@ class SecretsApi:
             page = self.projects_page(namespace_ref=namespace_ref, limit=limit, cursor=cursor)
             entries = page.get("projects")
             if not isinstance(entries, list):
-                raise SecretsError(
-                    "Ravenstash returned an invalid project list.", code=INVALID_RESPONSE
-                )
+                raise invalid_response("project list")
             items.extend(item for item in entries if isinstance(item, dict))
             cursor = page.get("next_cursor")
             if not isinstance(cursor, str) or not cursor:
@@ -372,6 +376,7 @@ __all__ = [
     "Credential",
     "SecretsApi",
     "bundle_body",
+    "check_key",
     "current_credential",
     "new_idempotency_key",
     "parse_bundle",

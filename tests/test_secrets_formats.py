@@ -53,18 +53,24 @@ def random_values(seed: int, count: int = 40) -> list[tuple[str, str]]:
 
 
 def parse_dotenv(text: str) -> dict[str, str]:
-    """The dotenv grammar for what the encoder writes: one quoted value per line."""
-    escapes = {"\\\\": "\\", '\\"': '"', "\\n": "\n", "\\r": "\r", "\\t": "\t"}
+    """Read what the encoder writes, one quoted value per line, as python-dotenv does.
+
+    python-dotenv (and pydantic-settings, which uses it) decodes ``\\\\`` and
+    ``\\'`` inside single quotes, and ``\\\\``, ``\\"``, ``\\n``, ``\\r``, ``\\t``
+    and a few more inside double quotes.
+    """
+    double_escapes = {"\\\\": "\\", '\\"': '"', "\\n": "\n", "\\r": "\r", "\\t": "\t"}
     parsed: dict[str, str] = {}
     for line in text.split("\n")[:-1]:
         key, _equals, rest = line.partition("=")
         if rest.startswith("'"):
-            assert rest.endswith("'") and "'" not in rest[1:-1]
-            parsed[key] = rest[1:-1]
+            match = re.fullmatch(r"'((?:\\'|[^'])*)'", rest)
+            assert match is not None, line
+            parsed[key] = re.sub(r"\\[\\']", lambda found: found.group()[1], match.group(1))
             continue
         match = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', rest)
         assert match is not None, line
-        parsed[key] = re.sub(r"\\.", lambda found: escapes[found.group()], match.group(1))
+        parsed[key] = re.sub(r"\\.", lambda found: double_escapes[found.group()], match.group(1))
     return parsed
 
 
@@ -146,10 +152,30 @@ def test_keys_are_sorted_ignoring_case() -> None:
     assert encoded.data == b"A='2'\na_='3'\nb='1'\n"
 
 
-def test_dotenv_single_quotes_unless_a_quote_or_line_break_needs_escapes() -> None:
-    assert formats.dotenv_line("K", "a b$c\\n") == ("K='a b$c\\n'\n", False)
+def test_dotenv_single_quotes_unless_a_quote_backslash_or_line_break_needs_escapes() -> None:
+    assert formats.dotenv_line("K", 'a b$c"#') == ("K='a b$c\"#'\n", False)
     assert formats.dotenv_line("K", "it's") == ('K="it\'s"\n', True)
     assert formats.dotenv_line("K", 'a\\"\r\n') == ('K="a\\\\\\"\\r\\n"\n', True)
+
+
+@pytest.mark.parametrize(
+    ("value", "line"),
+    [
+        ("a\\\\b", 'K="a\\\\\\\\b"\n'),
+        ("C:\\tools\\", 'K="C:\\\\tools\\\\"\n'),
+        ("\\'", 'K="\\\\\'"\n'),
+        ("a b$c\\n", 'K="a b$c\\\\n"\n'),
+    ],
+    ids=["double-backslash", "trailing-backslash", "backslash-quote", "literal-backslash-n"],
+)
+def test_dotenv_double_quotes_every_value_with_a_backslash(value: str, line: str) -> None:
+    # A dotenv reader decodes \\ and \' inside single quotes, so 'a\\b' would
+    # read back as a\b and 'C:\tools\' would never close.
+    from rvs.secrets.importers import parse_dotenv as import_dotenv
+
+    assert formats.dotenv_line("K", value) == (line, True)
+    assert parse_dotenv(line) == {"K": value}
+    assert [(entry.key, entry.value) for entry in import_dotenv(line).entries] == [("K", value)]
 
 
 def test_dotenv_warns_about_dollar_signs_in_double_quotes_only() -> None:
@@ -351,8 +377,16 @@ def test_values_reach_stdout_only_inside_mask_commands() -> None:
             [("GITHUB_TOKEN", "planted-3"), ("runner_temp", "planted-4")],
             ("GITHUB_TOKEN",),
             "ProtectedVariable",
-            "Secrets named GITHUB_* or RUNNER_* would change the GitHub Actions runner and are "
-            "never written to $GITHUB_ENV: GITHUB_TOKEN, runner_temp. Rename them.",
+            "Secrets named GITHUB_*, RUNNER_* or ACTIONS_* would change the GitHub Actions "
+            "runner and are never written to $GITHUB_ENV: GITHUB_TOKEN, runner_temp. Rename them.",
+        ),
+        (
+            [("ACTIONS_RUNTIME_TOKEN", "planted-8"), ("actions_id_token_request_url", "x")],
+            ("ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL"),
+            "ProtectedVariable",
+            "Secrets named GITHUB_*, RUNNER_* or ACTIONS_* would change the GitHub Actions "
+            "runner and are never written to $GITHUB_ENV: actions_id_token_request_url, "
+            "ACTIONS_RUNTIME_TOKEN. Rename them.",
         ),
         (
             [("RVS_TOKEN", "planted-5")],
@@ -376,7 +410,14 @@ def test_values_reach_stdout_only_inside_mask_commands() -> None:
             "--skip-invalid-names to leave them out.",
         ),
     ],
-    ids=["carriage-return", "runner-names", "rvs-names", "refused-name", "not-posix"],
+    ids=[
+        "carriage-return",
+        "runner-names",
+        "actions-names",
+        "rvs-names",
+        "refused-name",
+        "not-posix",
+    ],
 )
 def test_github_env_refusals_come_before_anything_is_produced(
     pairs, allowed, code, message

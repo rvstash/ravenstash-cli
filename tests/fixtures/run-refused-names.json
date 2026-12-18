@@ -140,6 +140,13 @@
       ]
     },
     {
+      "name": "CI identity tokens",
+      "names": [
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+      ]
+    },
+    {
       "name": "Session variables",
       "names": [
         "HOME",

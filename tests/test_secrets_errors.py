@@ -11,6 +11,7 @@ from rvs.secrets.errors import (
     SecretsError,
     describe_api_error,
     fail,
+    invalid_response,
     linked_environment_restricted,
     reported,
 )
@@ -371,6 +372,49 @@ def test_step_up_rate_limits_and_outages() -> None:
     )
 
 
+GATEWAY_PAGE = "<html><body><h1>502 Bad Gateway</h1>planted-page</body></html>"
+
+
+@pytest.mark.parametrize(
+    ("status", "retry_after", "expected"),
+    [
+        (
+            502,
+            None,
+            "Secrets management is unavailable right now (request ID rvs-sent-1). "
+            "rvs does not fall back to cached values.",
+        ),
+        (
+            500,
+            None,
+            "Secrets management is unavailable right now (request ID rvs-sent-1). "
+            "rvs does not fall back to cached values.",
+        ),
+        (429, 3.0, "Too many requests; retry after 3 seconds."),
+        (429, None, "Too many requests; retry later."),
+        (413, None, "The request is larger than the 1 MiB request limit."),
+        (
+            404,
+            None,
+            "The Ravenstash API answered HTTP 404 without an error rvs can read "
+            "(request ID rvs-sent-1).",
+        ),
+    ],
+)
+def test_a_body_that_is_not_an_api_error_is_mapped_by_status_and_never_shown(
+    status: int, retry_after: float | None, expected: str
+) -> None:
+    exc = ApiError(
+        status, GATEWAY_PAGE, retry_after=retry_after, request_id="rvs-sent-1", unreadable=True
+    )
+
+    message = describe(exc, not_found="No folder /api in dev.")
+
+    assert message == expected
+    assert "planted-page" not in message
+    assert "planted-page" not in json.dumps(exc.error_fields())
+
+
 def test_unmapped_errors_show_the_server_message_and_request_id() -> None:
     assert describe(error(500, "InternalServerError", "Something broke.")) == (
         "Something broke. (request ID rvs-req-1)"
@@ -459,3 +503,13 @@ def test_a_lookup_404_uses_its_own_copy_unless_the_server_hints() -> None:
         "account switch."
     )
     assert renamed.startswith("Environment renamed. The environment has been renamed")
+
+
+def test_an_unusable_answer_names_what_was_invalid() -> None:
+    default = invalid_response()
+    bundle = invalid_response("bundle")
+
+    assert str(default) == "Ravenstash returned an invalid secrets management response."
+    assert str(bundle) == "Ravenstash returned an invalid bundle."
+    assert default.code == bundle.code == "InvalidResponse"
+    assert default.exit_code == bundle.exit_code == 1
