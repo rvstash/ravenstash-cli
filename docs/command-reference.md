@@ -601,6 +601,143 @@ Get-Content "$HOME\.ssh\id_ed25519.pub" | rvs ssh-key add -
 
 The `gpg` pipeline above works in PowerShell too. A key file that Windows PowerShell 5.1 wrote with `>` is UTF-16; `rvs gpg-key add` and `rvs ssh-key add` read it.
 
+## Device networks (Mesh)
+
+`rvs mesh` joins this device to Ravenstash Mesh networks and manages networks, devices, registration keys, access policies, DNS, and subnet routes and exit nodes. Mesh is in private beta: `rvs mesh` is not listed in `rvs --help`, and for an account without access, the commands that add or change something stop with `MeshBetaAccessRequired` and the server's message. Reading, and taking access away (removing a device, expiring a device key, revoking a registration key, deleting a network), keep working.
+
+### Installing the Mesh client
+
+`rvs mesh install [--track stable|unstable] [--tray] [--method auto|apt|dnf|zypper|apk|pacman|archive] [--dry-run] [--yes]` installs the Mesh client, `rvs-mesh` and its service `rvs-meshd`, on this Linux device from the Mesh packages at `https://releases.ravenstash.com/mesh`. It then starts the service and ends with the next step, `rvs mesh up`. It needs no sign-in. On Windows and macOS it says that the installer is not available there yet and exits with status 1.
+
+`rvs mesh install` reads `/etc/os-release` and the machine's architecture and uses the distribution's package manager:
+
+- APT on Debian, Ubuntu, and Raspberry Pi OS, for amd64, arm64, and 32-bit Arm.
+- dnf on Fedora, Red Hat Enterprise Linux and its rebuilds, and Amazon Linux.
+- zypper on openSUSE and SLES.
+- apk on Alpine.
+- pacman on Arch Linux and Manjaro.
+
+dnf, zypper, apk, and pacman are used on amd64 and arm64 only. Another distribution or architecture gets the release archive, `rvs-mesh_X.Y.Z_linux_ARCH.tgz`. The archive puts `rvs-meshd` in `/usr/sbin`, `rvs-mesh` in `/usr/bin`, and its systemd units or OpenRC script in place.
+
+`--method` chooses the method; a method that cannot work on this device stops with `MeshInstallUnsupported`. `--track unstable` installs prereleases. `--tray` also installs `rvs-mesh-tray` and makes you the operator of `rvs-meshd` (`rvs-mesh set --operator=USER`), so the tray can control it. The APK repository and the archive have no tray.
+
+| Method | What `rvs mesh install` sets up |
+| --- | --- |
+| `apt` | The repository key in `/usr/share/keyrings/rvs-mesh-archive-keyring.gpg` and `/etc/apt/sources.list.d/rvs-mesh.list`, signed by that key; then `apt-get update` and `apt-get install --yes rvs-mesh`. |
+| `dnf`, `zypper` | The repository key in `/etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-mesh`, imported with `rpm --import`. Then `/etc/yum.repos.d/rvs-mesh.repo` or `/etc/zypp/repos.d/rvs-mesh.repo`, with `gpgcheck=1`, `repo_gpgcheck=1`, and that local key as `gpgkey`; then `dnf install` or `zypper install`. |
+| `apk` | The repository key in `/etc/apk/keys/rvs-mesh-1.rsa.pub` and the track's line in `/etc/apk/repositories`, in place of an earlier Mesh line; then `apk add --update-cache rvs-mesh`. |
+| `pacman` | The repository key, added with `pacman-key --add` and signed locally with `pacman-key --lsign-key`; then `pacman -U` with the package of the version named in the track's signed manifest. |
+| `archive` | The archive of the version named in the track's signed manifest, checked against the manifest's size and SHA-256, and the files in it. |
+
+The service starts with `systemctl enable --now rvs-meshd`, or with `rc-update add rvs-meshd default` and `rc-service rvs-meshd start` under OpenRC. Without a running service manager, as in a container, `rvs mesh install` prints how to start `rvs-meshd` instead.
+
+`rvs` checks every key before it trusts it:
+
+- It downloads the keys and the signed manifest without privileges, into a private temporary directory.
+- It accepts an OpenPGP key only when the key and each subkey have a fingerprint that `rvs` pins.
+- It accepts the Alpine key only when its SHA-256 is pinned.
+- The release manifest's signature must chain to a pinned Mesh release root key.
+- The package manager then checks each package against the installed key.
+
+The pinned keys are part of `rvs` itself: no option or environment variable adds one. Until an `rvs` release pins the Mesh keys, `rvs mesh install` stops with `MeshKeyNotPinned` before it downloads anything; `--dry-run` still shows the plan. A key that is not the pinned one stops the install with `MeshKeyMismatch`, and a manifest or archive that does not verify stops it with `MeshReleaseUnverified`. Both stop before any change.
+
+`rvs mesh install` shows the exact commands it runs as root, through `sudo` when you are not root, and asks before it runs them. Without a terminal it needs `--yes`, and stops with `ConfirmationRequired` otherwise. `--dry-run` shows the plan and the next steps, with no downloads or changes. Root `rvs --json` prints the plan as one JSON object.
+
+When the Mesh client is already installed, `rvs mesh install` changes nothing. It prints how to upgrade the client with the same package manager, or with `rvs-mesh update` for the archive.
+
+Other errors:
+
+- `MeshDownloadFailed`: a download failed.
+- `MeshInstallFailed`: a step failed. The steps before it stay done.
+- `RootRequired`: you are not root and `sudo` is not installed.
+
+`RVS_MESH_PACKAGES_URL` names another `https://` address for the Mesh packages, as it does for the Mesh client. The pinned keys still apply.
+
+### Joining this device
+
+`rvs mesh up` mints a short-lived, one-use registration key with your sign-in and runs `rvs-mesh up`, the Mesh client's command, with it: the device joins the network and belongs to you. `--network NETWORK` names the network; without it, `rvs mesh up` uses the account's only network, asks which one in a terminal when there are several, and otherwise stops with `AmbiguousNetwork` (exit status 2). `--ephemeral` registers the device as ephemeral, so the network removes it soon after it goes offline. `--account` and `--profile` work as for the other commands. Every other argument goes to `rvs-mesh up` unchanged and in order, such as `--hostname NAME`, `--ssh`, `--accept-routes`, or `--force-reauth`. `rvs mesh up` also passes the network's control server, as the server names it, as `--login-server URL`, unless you pass `--login-server` yourself.
+
+`rvs-mesh up` reads the key from a file that only you can read, given as `--auth-key=file:PATH` and removed when `rvs-mesh` ends, also when a signal stops it. The key never appears on a command line, in the environment, or in the output of `rvs`. `rvs mesh up` takes no `--auth-key`; to join with a registration key of your own, run `rvs-mesh up --auth-key ...` directly. A device that is already signed in keeps its network, and `rvs-mesh up` ignores the new key unless `--force-reauth` is given; to change only a setting, run `rvs-mesh up` or `rvs-mesh set` without `rvs`.
+
+`rvs mesh up` needs the Mesh client: `rvs-mesh` and its service, `rvs-meshd`. When `rvs-mesh` is not in an absolute `PATH` directory, it stops with `MeshClientNotFound` before minting anything. On Linux, [`rvs mesh install`](#installing-the-mesh-client) installs the client.
+
+| Command | What it does |
+| --- | --- |
+| `rvs mesh up [--network NETWORK] [--ephemeral] [OPTIONS]` | Joins this device to a network with a one-use registration key, then runs `rvs-mesh up OPTIONS`. |
+| `rvs mesh down` | Disconnects this device from its network; it stays registered. |
+| `rvs mesh status` | Shows this device's connection and its peers. |
+| `rvs mesh ping PEER` | Pings a peer by name or address, over Mesh. |
+| `rvs mesh netcheck` | Checks this device's network conditions for Mesh. |
+| `rvs mesh ip [PEER]` | Shows this device's Mesh addresses, or a peer's. |
+| `rvs mesh logout` | Signs this device out of its network and removes its key. |
+
+`down`, `status`, `ping`, `netcheck`, `ip`, and `logout` run the `rvs-mesh` command of the same name with every argument unchanged, `--help` and `--json` included, and need no sign-in. As with the [package-tool commands](#package-tool-commands), `rvs-mesh` stays in the terminal's job, signals reach it once, and `rvs` ends with its exit status or dies from the signal that stopped it.
+
+### Networks, devices, and registration keys
+
+| Command | What it does |
+| --- | --- |
+| `rvs mesh network list` | Lists the account's networks that you have a role in. |
+| `rvs mesh network get [NETWORK]` | Shows a network: its namespace, your role, its DNS domain, its settings, and its address ranges. |
+| `rvs mesh network create NAME` | Creates a network in the account's default namespace, or `--namespace NAMESPACE`. `--device-approval` or `--no-device-approval`, `--key-expiry-days DAYS`, and `--ipv4-pool CIDR` (repeatable) set its settings. |
+| `rvs mesh network set [NETWORK]` | Changes `--name`, `--device-approval` or `--no-device-approval`, `--key-expiry-days`, or `--ipv4-pool`. |
+| `rvs mesh network delete NETWORK` | Deletes the network with its devices and registration keys. |
+| `rvs mesh device list` | Lists the network's devices with their owner or tags, OS, address, status, and key expiry. |
+| `rvs mesh device get DEVICE` | Shows a device: its DNS name, its subnet routes and exit node with who approved them, the exit node it uses, and its peer relay. |
+| `rvs mesh device rename DEVICE NEW-NAME` | Renames a device in the network. |
+| `rvs mesh device approve DEVICE` | Approves a device that waits for a Mesh Admin. |
+| `rvs mesh device expire DEVICE` | Expires the device's key now: it disconnects until it signs in again. |
+| `rvs mesh device remove DEVICE` | Removes a device from the network. |
+| `rvs mesh key list` | Lists the network's registration keys, used and revoked ones included. |
+| `rvs mesh key create` | Creates a registration key: `--reusable`, `--ephemeral`, `--pre-approved`, `--tag TAG` (repeatable; `NAME` or `tag:NAME`), `--expires-in-days DAYS` (default 1), and `-d TEXT`. |
+| `rvs mesh key revoke KEY` | Revokes a registration key; the devices it registered stay. |
+| `rvs mesh policy get` | Prints the network's access policy on standard output alone; `--version N` prints a saved version, `-o FILE` writes it to a file. |
+| `rvs mesh policy test FILE` | Checks a policy file against the network without saving it: grammar, names, and the file's `tests` and `sshTests`. |
+| `rvs mesh policy apply FILE` | Shows which device pairs gain or lose access, asks, and saves the file as the next policy version; `-m TEXT` says why, `--dry-run` saves nothing. |
+
+`NETWORK` is a network's name or its `mn_...` ID. Names are looked up in the account chosen with `--account`, `rvs account switch`, or `RVS_ACCOUNT_REF`, else in the default account of the sign-in; a personal access token, organization automation token, or CI workload acts for its own account. The device and key commands take `--network`; without it they use the account's only network, as `rvs mesh up` does. `DEVICE` is a device's name, `md_...` ID, or Mesh IPv4 or IPv6 address, and `KEY` is a registration key's `mk_...` ID. Mesh Admins see and manage every device and the registration keys; other people see and manage their own devices. A device's status is `online` while it is connected and has reported to Mesh recently, and `offline` otherwise; `LAST SEEN` is `now` for an online device. The listings read every page of the server's answer.
+
+`rvs mesh key create` prints the new key's secret once, on standard output alone, and its properties on standard error, so `KEY=$(rvs mesh key create --tag ci)` keeps only the secret. Ravenstash keeps only a digest of it. A tagged key's devices belong to their tags, not to you, and their keys do not expire.
+
+### Access policy
+
+A network's access policy says which devices reach which, on which protocols and ports. It is one HuJSON document (JSON with comments and trailing commas) in the policy grammar of Tailscale: `grants`, `acls`, `groups`, `tagOwners`, `hosts`, `autoApprovers`, `nodeAttrs`, `ssh`, `tests`, and `sshTests`, at most 512 KiB. Every network starts with version 1: members reach their own devices, Mesh Admins reach every device, and tagged devices reach nothing until a rule grants them. Only Mesh Admins read and change the policy, and Mesh keeps every saved version.
+
+People and Teams are named the Ravenstash way: `user:HANDLE` is a person by their handle, `group:TEAM` an organization Team, `group:NAMESPACE/TEAM` a Team of the network's namespace, and `autogroup:member`, `autogroup:admin`, `autogroup:self`, and `autogroup:tagged` work as their names say. A Team renamed later keeps its place in the policy; a Team that is deleted grants nothing, and the policy must drop it before the next version can be saved. `tagOwners` decides who may apply the tags it lists: a tagged registration key can be created, and used, only by an owner of each of those tags; a tag it does not list may be applied by Mesh Admins.
+
+`rvs mesh policy test FILE` and `apply FILE` read the file, or standard input for `-`. `test` ends with exit status 1 and `PolicyInvalid` when the policy is not valid, after naming each problem with its line and column and each failed test. `apply` saves only a valid policy whose tests hold, and only when no other version was saved since its preview; otherwise it stops with `PolicyInvalid` or `PolicyVersionConflict` and saves nothing. Applying the text in force saves no new version.
+
+### DNS
+
+Mesh names each device `DEVICE.LABEL.<Mesh domain>`: `DEVICE` is the device's name in the network (its host name's first label, with `-1`, `-2` when taken; `rvs mesh device rename` changes it) and `LABEL` is the network's DNS label, two random words such as `amber-falcon`. Devices also reach each other by `DEVICE` alone, through the search domain `LABEL.<Mesh domain>`. A Mesh Admin may change the label once, to a free label from `rvs mesh dns labels`.
+
+| Command | What it does |
+| --- | --- |
+| `rvs mesh dns get` | Shows the network's Mesh DNS settings: on or off, the label, global resolvers, split DNS routes, search domains, and extra records. |
+| `rvs mesh dns set` | Reads them, then changes them (Mesh Admins): `--enable` or `--disable`, `--override-local-dns` or `--no-override-local-dns`, `--resolver ADDRESS`, `--route DOMAIN=RESOLVER[,RESOLVER]`, `--search-domain DOMAIN`, `--record NAME=ADDRESS` (each repeatable), the matching `--clear-resolvers`, `--clear-routes`, `--clear-search-domains`, and `--clear-records`, and `--label LABEL`. |
+| `rvs mesh dns labels` | Lists free labels for the network's one label change (Mesh Admins). |
+| `rvs mesh dns status` | Shows this device's DNS as the Mesh client applies it; runs `rvs-mesh dns status` with the same arguments, such as `--all` or `--json`, and needs no sign-in. |
+
+`get`, `set`, and `labels` take `--network`, `--account`, `--profile`, and `--json`, as the device commands do. Each list option of `set` replaces the network's whole list, and options you leave out keep their values. A resolver is an IP address, `IP:PORT`, `[IPv6]:PORT`, or a DNS-over-HTTPS URL whose host is an IP address, such as `https://9.9.9.9/dns-query`; it may be a device of the network, at its Mesh address. With `--override-local-dns`, devices send every name Mesh does not answer to the global resolvers; without it, the global resolvers are only fallbacks and devices keep their own. A split DNS route sends the names under its domain to its resolvers. `--record db=100.64.0.9` adds the record `db.LABEL.<Mesh domain>`: an A record for an IPv4 address, AAAA for IPv6. `--disable` turns Mesh DNS off: devices then get no names, search domain, resolvers, routes, or records from Mesh, and the settings are kept for when it is turned on again. `set` sends the version of the settings it read, so a change someone else made in between is never overwritten: Mesh refuses it with `DnsVersionConflict`, and running the command again applies it to the new settings. Refusals keep Mesh's codes: `ValidationError` names the refused field and rule, `NameConflict` a label or record name already in use, `DnsLabelAlreadyChanged` a second label change, and `DnsVersionConflict` a change made meanwhile.
+
+### Subnet routes and exit nodes
+
+A device can route to the networks behind it, such as a home LAN or a VPC, and can send other devices' internet traffic as an exit node. The device advertises them with the Mesh client: `rvs-mesh set --advertise-routes=10.1.0.0/24,192.168.1.0/24` or `--advertise-exit-node`, or the same options of `rvs mesh up`. A route carries traffic only while the device advertises it and it is approved, by a Mesh Admin or by the access policy's `autoApprovers`; the policy decides which devices may use it (`autogroup:internet` for exit nodes). When several devices advertise one route, one serves it and the others stand by to take over.
+
+| Command | What it does |
+| --- | --- |
+| `rvs mesh route list` | Lists the network's subnet routes, then its exit nodes: each with its device, whether the device advertises it, whether it is approved, whether it serves traffic now, and who approved it. It reads every page of the server's answer. |
+| `rvs mesh route approve DEVICE [ROUTE]... [--exit-node]` | Approves subnet routes of a device, and with `--exit-node` the device as an exit node (Mesh Admins). |
+| `rvs mesh route revoke DEVICE [ROUTE]... [--exit-node]` | Revokes them (Mesh Admins). |
+
+The commands take `--network`, `--account`, `--profile`, and `--json`, as the device commands do. Mesh Admins see the routes of every device; other people see those of their own devices. A `ROUTE` is a CIDR prefix without host bits, such as `10.1.0.0/24` or `fd00:1::/64`; `--exit-node` stands for both exit routes, `0.0.0.0/0` and `::/0`, which `approve` and `revoke` do not take as a `ROUTE`. `approve` and `revoke` need a `ROUTE` or `--exit-node`, and print the device's routes afterwards. Approving an approved route or revoking one that is not approved changes nothing. A route may be approved before the device advertises it, and stays approved when the device stops advertising it. Revoking a route that the device still advertises keeps the policy's `autoApprovers` from approving it again until the device stops advertising it; `list` shows it as `revoked`.
+
+`list` shows who approved each route: `person`, `automation` (an organization automation token or a CI workload), `policy vN` (the `autoApprovers` of policy version N), or `Ravenstash support`, after a person's name when Mesh knows it, such as `ada (person)`; Ravenstash support approvals never name the operator. `rvs mesh device get` shows the approver the same way and names the exit node the device uses, `NAME (md_...)`, also when you cannot see that device. `SERVING` is `yes` for the device that carries a route's traffic now, `standby` for another online device that advertises the same approved route, and `no` otherwise, `no (offline)` when only the device being offline stops it. An exit node serves while its device is online. Refusals keep Mesh's codes: `RouteNotAllowed` for a route that overlaps the network's own Mesh addresses, `LimitExceeded` with the limit `routes_per_device`, and `ValidationError` for a value that is not a route.
+
+`network delete` asks you to type the network's name in a terminal, and `device expire`, `device remove`, `key revoke`, and `policy apply` ask yes or no. Without a terminal, or with JSON output, they need `--yes`; without it they stop with `ConfirmationRequired` and exit status 1 and change nothing.
+
+Every command of these groups takes `--json`, which prints the server's objects unchanged: one object, or a list for a listing (`key create` prints the key with its secret, `policy test` and `policy apply --dry-run` the server's check, `route list` the list of exit nodes and subnet routes, each with its `kind`, and `route approve` and `revoke` the device). Root `rvs --json` does the same. Errors use the envelope and exit statuses of [Git hosting](#output-and-exit-status), with Mesh's codes, such as `MeshBetaAccessRequired`, `AdminRequired` (a change only a Mesh Admin may make), `LimitExceeded` (with `limit` and `maximum` in `details`), `ValidationError`, `NameConflict`, `DnsLabelAlreadyChanged`, `DnsVersionConflict`, `RouteNotAllowed`, `PolicyInvalid`, `PolicyVersionConflict`, `TagNotOwned`, `NotFound`, `AmbiguousNetwork`, `AmbiguousDevice`, and `MeshClientNotFound`.
+
 ## Integrations
 
 `rvs integration` holds adapters that other tools call. It is hidden from `rvs --help`; `rvs integration --help` lists the adapters.

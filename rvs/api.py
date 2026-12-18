@@ -2,10 +2,10 @@
 
 Every API resource lives below one API generation and one owning group:
 ``/v0/platform/...`` for platform identity and sign-in, and ``/v0/{product}/...``
-for product resources such as ``/v0/artifacts/...`` and ``/v0/code/...``.
-Command modules pass group-relative paths to :func:`platform_path`,
-:func:`artifacts_path`, or :func:`code_path`; they never spell the version or
-group segments themselves.
+for product resources such as ``/v0/artifacts/...``, ``/v0/code/...``, and
+``/v0/mesh/...``. Command modules pass group-relative paths to
+:func:`platform_path`, :func:`artifacts_path`, :func:`code_path`, or
+:func:`mesh_path`; they never spell the version or group segments themselves.
 """
 
 import re
@@ -21,10 +21,11 @@ API_STABILITY = "unstable"
 PLATFORM_GROUP = "platform"
 ARTIFACTS_PRODUCT = "artifacts"
 CODE_PRODUCT = "code"
+MESH_PRODUCT = "mesh"
 API_ROUTE_RETIRED = "ApiRouteRetired"
 COLLECTION_PAGE_LIMIT = 100
 
-_GROUPS = frozenset({PLATFORM_GROUP, ARTIFACTS_PRODUCT, CODE_PRODUCT})
+_GROUPS = frozenset({PLATFORM_GROUP, ARTIFACTS_PRODUCT, CODE_PRODUCT, MESH_PRODUCT})
 _ROOT_RESOURCES = frozenset({"meta"})
 _VERSION_SEGMENT = re.compile(r"v[0-9]+(?:(?:alpha|beta)[0-9]*)?")
 _MINT_TOKEN_PATH = re.compile(
@@ -45,7 +46,7 @@ def _relative(path: str) -> str:
     if first in _GROUPS:
         raise ValueError(
             "Ravenstash API resource paths must not embed a platform or product segment; "
-            "use platform_path, artifacts_path, or code_path"
+            "use platform_path, artifacts_path, code_path, or mesh_path"
         )
     return candidate
 
@@ -78,6 +79,11 @@ def artifacts_path(path: str) -> str:
 def code_path(path: str) -> str:
     """Return a Code (Git hosting) product resource path."""
     return _grouped(CODE_PRODUCT, path)
+
+
+def mesh_path(path: str) -> str:
+    """Return a Mesh (device networks) product resource path."""
+    return _grouped(MESH_PRODUCT, path)
 
 
 def is_path_segment(value: str) -> bool:

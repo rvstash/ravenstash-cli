@@ -17,6 +17,7 @@ from typer.core import TyperCommand, TyperGroup
 from .code import CODE_COMMANDS_HIDDEN
 from .identity import PACKAGE_NAME, PRODUCT_NAME
 from .installations import Installation, write_receipt
+from .mesh import MESH_COMMANDS_HIDDEN
 from .native import commands as native_commands
 from .oci import commands as oci_commands
 
@@ -34,6 +35,7 @@ CONTAINER_TOOLS_PANEL = "Container tools"
 HELM_TOOLS_PANEL = "Helm tools"
 ARTIFACT_MANAGEMENT_PANEL = "Artifact management"
 GIT_HOSTING_PANEL = "Git hosting"
+NETWORKING_PANEL = "Networking"
 ACCOUNT_CONFIGURATION_PANEL = "Account and configuration"
 SETUP_MAINTENANCE_PANEL = "Setup and maintenance"
 
@@ -45,8 +47,9 @@ _HELP_PANEL_ORDER = {
     HELM_TOOLS_PANEL: 4,
     ARTIFACT_MANAGEMENT_PANEL: 5,
     GIT_HOSTING_PANEL: 6,
-    ACCOUNT_CONFIGURATION_PANEL: 7,
-    SETUP_MAINTENANCE_PANEL: 8,
+    NETWORKING_PANEL: 7,
+    ACCOUNT_CONFIGURATION_PANEL: 8,
+    SETUP_MAINTENANCE_PANEL: 9,
 }
 
 
@@ -125,6 +128,13 @@ LAZY_COMMANDS = (
         hidden=CODE_COMMANDS_HIDDEN,
     ),
     LazyCommand(
+        "mesh",
+        "Join this device to Ravenstash Mesh networks, and manage networks, devices, "
+        "registration keys, and access policies.",
+        NETWORKING_PANEL,
+        hidden=MESH_COMMANDS_HIDDEN,
+    ),
+    LazyCommand(
         "update",
         "Check for a Ravenstash CLI update, or install it with --apply.",
         SETUP_MAINTENANCE_PANEL,
@@ -182,6 +192,10 @@ def _import(name: str) -> typer.Typer | Callable[..., Any]:
             from .code.commands import app as code_app
 
             return code_app
+        case "mesh":
+            from .mesh.commands import app as mesh_app
+
+            return mesh_app
         case "update":
             from .update import update
 

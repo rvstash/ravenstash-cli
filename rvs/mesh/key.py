@@ -1,0 +1,151 @@
+"""`rvs mesh key`: list, create, and revoke a network's registration keys.
+
+Registration keys let a device join a network without a browser, for servers
+and CI. They need a Mesh Admin. A key's secret is printed once, when it is
+created; Ravenstash keeps only a digest of it. `rvs mesh up` needs none of
+this: it mints its own one-use key.
+"""
+
+from typing import Any
+
+import typer
+
+from .. import output
+from ..code.cli import CodeTyper, confirm, yes_option
+from . import render
+from .context import (
+    account_option,
+    context,
+    json_option,
+    list_keys,
+    network_option,
+    network_path,
+    profile_option,
+    resolve_key,
+    resolve_network,
+)
+from .errors import mesh_command
+
+
+app = CodeTyper(name="key", help="Manage a Mesh network's registration keys.")
+
+TAG_PREFIX = "tag:"
+
+
+def tag(value: str) -> str:
+    """``tag:NAME`` for ``NAME`` or ``tag:NAME``."""
+    value = value.strip()
+    return value if value.startswith(TAG_PREFIX) else f"{TAG_PREFIX}{value}"
+
+
+@app.command("list")
+@mesh_command
+def key_list(
+    network: str | None = network_option(),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+    json_output: bool = json_option(),
+) -> None:
+    """List a network's registration keys, used and revoked ones included."""
+    as_json = render.use_json(json_output)
+    mesh = context(profile, account)
+    keys = list_keys(mesh, resolve_network(mesh, network, fetch=False)["ref"])
+    if as_json:
+        render.print_json(keys)
+        return
+    if not keys:
+        output.note("No registration keys. Create one with `rvs mesh key create`.")
+        return
+    render.key_table(keys)
+
+
+@app.command("create")
+@mesh_command
+def key_create(
+    network: str | None = network_option(),
+    description: str | None = typer.Option(
+        None, "--description", "-d", metavar="TEXT", help="What the key is for."
+    ),
+    reusable: bool = typer.Option(
+        False, "--reusable", help="Let the key register several devices (default: one)."
+    ),
+    ephemeral: bool = typer.Option(
+        False,
+        "--ephemeral",
+        help="Remove the devices it registers soon after they go offline.",
+    ),
+    pre_approved: bool = typer.Option(
+        False,
+        "--pre-approved",
+        help="Approve the devices it registers, when the network asks for approval.",
+    ),
+    tags: list[str] | None = typer.Option(
+        None,
+        "--tag",
+        metavar="TAG",
+        help=(
+            "Tag the devices it registers (NAME or tag:NAME); repeat for several. A tagged "
+            "device belongs to its tags, not to you, and its key does not expire."
+        ),
+    ),
+    expires_in_days: int = typer.Option(
+        1, "--expires-in-days", min=1, metavar="DAYS", help="Days until the key expires."
+    ),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+    json_output: bool = json_option(),
+) -> None:
+    """Create a registration key and print its secret, once.
+
+    The secret goes to standard output and everything else to standard error,
+    so `KEY=$(rvs mesh key create ...)` keeps only the secret. Give it to
+    `rvs-mesh up --auth-key` on the device.
+    """
+    as_json = render.use_json(json_output)
+    mesh = context(profile, account)
+    network_ref = resolve_network(mesh, network, fetch=False)["ref"]
+    payload: dict[str, Any] = {
+        "reusable": reusable,
+        "ephemeral": ephemeral,
+        "pre_approved": pre_approved,
+        "tags": [tag(value) for value in tags or []],
+        "expires_in_days": expires_in_days,
+    }
+    if description is not None:
+        payload["description"] = description
+    created = mesh.client.post(network_path(network_ref, "registration-keys"), json=payload).json()
+    secret = created.get("secret") if isinstance(created, dict) else None
+    key = created.get("key") if isinstance(created, dict) else None
+    if not isinstance(secret, str) or not secret or not isinstance(key, dict):
+        raise ValueError("the new registration key has no secret")
+    if as_json:
+        render.print_json(created)
+        return
+    output.note(f"Created registration key {key.get('ref')}. Its secret is shown only now.")
+    for line in render.key_summary(key):
+        output.err_console.print(f"  {output.plain(line)}", markup=False, highlight=False)
+    output.console.print(secret, markup=False, highlight=False, soft_wrap=True)
+
+
+@app.command("revoke")
+@mesh_command
+def key_revoke(
+    key: str = typer.Argument(..., metavar="KEY", help="The registration key's mk_... ID."),
+    network: str | None = network_option(),
+    yes: bool = yes_option(),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+    json_output: bool = json_option(),
+) -> None:
+    """Revoke a registration key: it registers no more devices; registered ones stay."""
+    as_json = render.use_json(json_output)
+    mesh = context(profile, account)
+    network_ref = resolve_network(mesh, network, fetch=False)["ref"]
+    found = resolve_key(mesh, network_ref, key)
+    described = f" ({found['description']})" if found.get("description") else ""
+    confirm(f"Revoke registration key {found['ref']}{described}?", yes=yes, what="Revoking a key")
+    mesh.client.delete(network_path(network_ref, "registration-keys", found["ref"]))
+    if as_json:
+        render.print_json(found)
+        return
+    output.success(f"Revoked registration key {found['ref']}{described}.")

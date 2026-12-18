@@ -228,6 +228,7 @@ LAZY_MODULES = {
     "rvs.code.gpg_keys",
     "rvs.code.ssh_keys",
     "rvs.integrations.commands",
+    "rvs.mesh.commands",
     "rvs.runtime.commands",
     "rvs.status",
     "rvs.update",
@@ -295,6 +296,7 @@ def test_help_completion_and_typos_load_no_lazy_command(monkeypatch) -> None:
         (["--help"], set()),
         (["code", "repo", "view", "--help"], {"rvs.code.commands"}),
         (["update", "--help"], {"rvs.update"}),
+        (["mesh", "network", "list", "--help"], {"rvs.mesh.commands"}),
         (["runtime", "--help"], {"rvs.runtime.commands"}),
         # `rvs auth` uses the account commands.
         (["auth", "--help"], {"rvs.auth.commands", "rvs.account.commands"}),

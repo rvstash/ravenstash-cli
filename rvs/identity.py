@@ -3,7 +3,9 @@
 This module is the single runtime source of the names under which the CLI is
 published, installed, and updated. Build and release tooling reads the same
 values from ``packaging/identity.env``; the test suite keeps the two files, the
-standalone installers, and every other embedded copy in agreement.
+standalone installers, and every other embedded copy in agreement. It also holds
+the published names of the Ravenstash Mesh client packages that
+``rvs mesh install`` sets up.
 
 The commands (``rvs``, ``ravenstash``, ``docker-credential-rvs``,
 ``git-credential-rvs``), the ``rvs`` Python package, ``RVS_*`` user environment
@@ -44,6 +46,23 @@ RECEIPT_NAME = "ravenstash-cli-install.json"
 # Package-manager identifiers; each is completed by a release channel.
 HOMEBREW_CASK = "ravenstash-cli"
 WINGET_PACKAGE = "Ravenstash.RavenstashCLI"
+
+# Ravenstash Mesh client packages and their signed repositories, which
+# `rvs mesh install` sets up. The Mesh client repository publishes them under
+# these names (its rvsmesh package constants); they are not the CLI's own.
+MESH_PACKAGES_URL = f"{RELEASES_URL}/mesh"
+MESH_PACKAGE = "rvs-mesh"
+MESH_TRAY_PACKAGE = "rvs-mesh-tray"
+MESH_APT_KEYRING_NAME = "rvs-mesh-archive-keyring.gpg"
+MESH_APT_KEYRING_PATH = f"/usr/share/keyrings/{MESH_APT_KEYRING_NAME}"
+MESH_APT_SOURCE_PATH = "/etc/apt/sources.list.d/rvs-mesh.list"
+MESH_RPM_KEY_NAME = "rvs-mesh.asc"
+MESH_RPM_KEY_PATH = "/etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-mesh"
+MESH_DNF_REPO_PATH = "/etc/yum.repos.d/rvs-mesh.repo"
+MESH_ZYPPER_REPO_PATH = "/etc/zypp/repos.d/rvs-mesh.repo"
+# apk finds a key by its file name, so the name is part of the trust.
+MESH_APK_KEY_NAME = "rvs-mesh-1.rsa.pub"
+MESH_APK_KEY_PATH = f"/etc/apk/keys/{MESH_APK_KEY_NAME}"
 
 
 def archive_name(version: str, target: str) -> str:

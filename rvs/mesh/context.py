@@ -1,0 +1,345 @@
+"""The API client of `rvs mesh`, its paths, and what each command acts on.
+
+Networks, devices, and registration keys are named by their stable references
+(``mn_...``, ``md_...``, ``mk_...``) or, for networks and devices, by name.
+Names are looked up in the acting account: ``--account`` first; an access
+token or CI workload then acts for its own account; otherwise
+``RVS_ACCOUNT_REF``, the shell session, or the account chosen with
+`rvs account switch`; without any of them, the server's default account of
+the sign-in. Calls on an existing network send no account: the server acts
+for the network's account.
+
+Mesh's listings are collections (``{items, next_cursor}``); the commands read
+every page.
+"""
+
+import os
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import typer
+
+from .. import config as cfg_mod
+from .. import output
+from ..api import collection_all, mesh_path, platform_path, segment
+from ..auth import control
+from ..client import ApiClient, ApiError
+from ..code.cli import interactive
+from .errors import AMBIGUOUS_DEVICE, AMBIGUOUS_NETWORK, NOT_FOUND, CodeError, UsageError
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+_REF_ID = r"[23456789abcdefghijkmnpqrstuvwxyz]{8}"
+NETWORK_REF_RE = re.compile(rf"^mn_{_REF_ID}$")
+DEVICE_REF_RE = re.compile(rf"^md_{_REF_ID}$")
+KEY_REF_RE = re.compile(rf"^mk_{_REF_ID}$")
+NAMESPACE_REF_RE = re.compile(rf"^in_{_REF_ID}$")
+_ACCOUNT_REF_RE = re.compile(rf"^ac_{_REF_ID}$")
+
+NETWORK_HELP = (
+    "Mesh network: its name or its mn_... reference. Default: the account's only "
+    "network (asked in a terminal when there are several)."
+)
+ACCOUNT_HELP = (
+    "Account whose networks a network name is looked up in: user:HANDLE, org:HANDLE, "
+    "or a bare handle. Default: the account chosen with `rvs account switch`."
+)
+
+
+def network_option() -> Any:
+    return typer.Option(None, "--network", metavar="NETWORK", help=NETWORK_HELP)
+
+
+def account_option() -> Any:
+    return typer.Option(None, "--account", help=ACCOUNT_HELP)
+
+
+def profile_option() -> Any:
+    return typer.Option(None, "--profile", help="rvs profile to use.")
+
+
+def json_option() -> Any:
+    return typer.Option(False, "--json", help="Print the result as JSON.")
+
+
+@dataclass(frozen=True)
+class Context:
+    """The API client of one command, its profile, and the acting account."""
+
+    client: ApiClient
+    profile_name: str
+    account_ref: str | None
+
+
+def context(profile: str | None, account: str | None = None) -> Context:
+    """The signed-in API client of *profile* and the account names are looked up in."""
+    profile_name = profile or cfg_mod.current_profile_name()
+    account_ref = selected_account_ref(profile_name, account)
+    return Context(mesh_client(profile_name), profile_name, account_ref)
+
+
+def mesh_client(profile: str | None = None) -> ApiClient:
+    """Return the signed-in API client of *profile*."""
+    return ApiClient.from_profile(profile)
+
+
+def selected_account_ref(profile_name: str, account: str | None = None) -> str | None:
+    """The account names are looked up in, when one is chosen (see the module help)."""
+    if account:
+        value = account.strip()
+        if _ACCOUNT_REF_RE.match(value):
+            return value
+        from ..account.commands import resolve_account
+
+        return str(resolve_account(value, profile_name)["ref"])
+    if control.credential_source() in {control.TOKEN, control.OIDC}:
+        return None
+    explicit = os.environ.get("RVS_ACCOUNT_REF", "").strip()
+    if explicit:
+        return explicit
+    session = cfg_mod.load_session()
+    if session.account_ref and session.profile in {None, profile_name}:
+        return session.account_ref
+    profile = cfg_mod.load().profiles.get(profile_name)
+    return profile.active_account_ref if profile is not None else None
+
+
+def networks_path() -> str:
+    return mesh_path("networks")
+
+
+def network_path(network_ref: str, *parts: str) -> str:
+    """``/v0/mesh/networks/<ref>[/<part>...]``; each part is one encoded segment."""
+    return mesh_path("/".join(["networks", segment(network_ref), *(segment(p) for p in parts)]))
+
+
+def list_all(ctx: Context, path: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Every item of a Mesh collection at *path*, following ``next_cursor`` to the end."""
+    items = collection_all(ctx.client, path, params)
+    if not all(isinstance(item, dict) for item in items):
+        raise ValueError("the Mesh listing is not a list of objects")
+    return items
+
+
+# ── Networks ─────────────────────────────────────────────────────────────────
+
+
+def list_networks(ctx: Context) -> list[dict[str, Any]]:
+    params = {"account_ref": ctx.account_ref} if ctx.account_ref else None
+    return list_all(ctx, networks_path(), params)
+
+
+def label(item: dict[str, Any]) -> str:
+    """``name (ref)`` of a network or device."""
+    name = item.get("name") or item.get("given_name")
+    return f"{name} ({item.get('ref')})" if name else str(item.get("ref"))
+
+
+def resolve_network(ctx: Context, selector: str | None, *, fetch: bool = True) -> dict[str, Any]:
+    """The network *selector* names, or the account's only one when it is ``None``.
+
+    An ``mn_...`` reference is read from the server, or with ``fetch=False``
+    returned as ``{"ref": ...}`` without a call.
+    """
+    if selector is not None and NETWORK_REF_RE.match(selector.strip()):
+        ref = selector.strip()
+        if not fetch:
+            return {"ref": ref}
+        return ctx.client.get(network_path(ref)).json()
+    networks = list_networks(ctx)
+    if selector is None:
+        if not networks:
+            raise CodeError(
+                "No Mesh network in this account.",
+                code=NOT_FOUND,
+                hint="Create one with `rvs mesh network create NAME`, or pass --account.",
+            )
+        if len(networks) == 1:
+            return networks[0]
+        return choose(
+            networks,
+            what="network",
+            code=AMBIGUOUS_NETWORK,
+            hint="Pass --network NAME.",
+        )
+    wanted = selector.strip().casefold()
+    matches = [item for item in networks if str(item.get("name", "")).casefold() == wanted]
+    if not matches:
+        raise CodeError(
+            f"No Mesh network {selector} in this account.",
+            code=NOT_FOUND,
+            hint="Run `rvs mesh network list` to see them, or pass --account.",
+        )
+    if len(matches) > 1:
+        return choose(matches, what="network", code=AMBIGUOUS_NETWORK, hint="Pass its mn_... ID.")
+    return matches[0]
+
+
+def choose(
+    items: list[dict[str, Any]],
+    *,
+    what: str,
+    code: str,
+    hint: str,
+    describe: Callable[[dict[str, Any]], str] = label,
+) -> dict[str, Any]:
+    """Ask which of *items* in a terminal; without one, a usage error that lists them."""
+    choices = [describe(item) for item in items]
+    if not interactive():
+        raise UsageError(
+            f"Several Mesh {what}s match; choose one:",
+            code=code,
+            hint=hint,
+            lines=choices,
+            details={"matches": [item.get("ref") for item in items]},
+        )
+    for number, text in enumerate(choices, start=1):
+        output.err_console.print(f"  {number}. {output.plain(text)}", markup=False, highlight=False)
+    answer = typer.prompt(f"Which {what}? (1-{len(items)})", err=True)
+    try:
+        index = int(answer.strip()) - 1
+    except ValueError:
+        index = -1
+    if not 0 <= index < len(items):
+        raise UsageError(f'Invalid choice "{answer}".', code=code, hint=hint)
+    return items[index]
+
+
+# ── Devices ──────────────────────────────────────────────────────────────────
+
+
+def list_devices(ctx: Context, network_ref: str) -> list[dict[str, Any]]:
+    return list_all(ctx, network_path(network_ref, "devices"))
+
+
+def resolve_device(ctx: Context, network_ref: str, selector: str) -> dict[str, Any]:
+    """The device *selector* names: its ``md_...`` ID, its name, or one of its addresses."""
+    wanted = selector.strip()
+    if DEVICE_REF_RE.match(wanted):
+        return ctx.client.get(network_path(network_ref, "devices", wanted)).json()
+    devices = list_devices(ctx, network_ref)
+    matches = [item for item in devices if item.get("given_name") == wanted.casefold()]
+    if not matches:
+        matches = [item for item in devices if wanted in {item.get("ipv4"), item.get("ipv6")}]
+    if not matches:
+        raise CodeError(
+            f"No device {selector} in this network that you can see.",
+            code=NOT_FOUND,
+            hint="Run `rvs mesh device list` to see them.",
+        )
+    if len(matches) > 1:
+        return choose(matches, what="device", code=AMBIGUOUS_DEVICE, hint="Pass its md_... ID.")
+    return matches[0]
+
+
+# ── Registration keys ────────────────────────────────────────────────────────
+
+
+def list_keys(ctx: Context, network_ref: str) -> list[dict[str, Any]]:
+    return list_all(ctx, network_path(network_ref, "registration-keys"))
+
+
+def resolve_key(ctx: Context, network_ref: str, selector: str) -> dict[str, Any]:
+    wanted = selector.strip()
+    if not KEY_REF_RE.match(wanted):
+        raise UsageError(
+            f'Invalid value "{selector}" for KEY: use the registration key\'s mk_... ID.',
+            hint="Run `rvs mesh key list` to see them.",
+        )
+    try:
+        found = ctx.client.get(network_path(network_ref, "registration-keys", wanted)).json()
+    except ApiError as exc:
+        if exc.status_code != 404:
+            raise
+        raise CodeError(
+            f"No registration key {wanted} in this network.",
+            code=NOT_FOUND,
+            hint="Run `rvs mesh key list` to see them.",
+        ) from None
+    if not isinstance(found, dict):
+        raise ValueError("the Mesh registration key is not an object")
+    return found
+
+
+# ── Namespaces ───────────────────────────────────────────────────────────────
+
+
+def resolve_namespace(ctx: Context, selector: str | None) -> dict[str, Any]:
+    """The internal namespace a new network goes to: by name or ``in_...`` ID.
+
+    Without *selector*, the default namespace of the acting account (else of the
+    personal account).
+    """
+    account_ref = ctx.account_ref
+    if (
+        selector is None
+        and account_ref is None
+        and control.credential_source()
+        not in {
+            control.TOKEN,
+            control.OIDC,
+        }
+    ):
+        profile = cfg_mod.load().profiles.get(ctx.profile_name)
+        account_ref = profile.account_ref if profile is not None else None
+    params = {"account_ref": account_ref} if account_ref else None
+    namespaces = [
+        item
+        for item in collection_all(ctx.client, platform_path("namespaces"), params)
+        if item.get("realm") == "internal"
+    ]
+    if selector is None:
+        matches = [item for item in namespaces if item.get("is_default")]
+    else:
+        wanted = selector.strip()
+        matches = [
+            item
+            for item in namespaces
+            if item.get("ref") == wanted
+            or str(item.get("name", "")).casefold() == wanted.casefold()
+        ]
+    if not matches:
+        raise CodeError(
+            f"No namespace {selector or '(default)'} you can use.",
+            code=NOT_FOUND,
+            hint="Pass --namespace NAME, or --account for another account.",
+        )
+    if len(matches) > 1:
+        return choose(
+            matches,
+            what="namespace",
+            code="NamespaceAmbiguous",
+            hint="Pass --account, or the namespace's in_... ID.",
+            describe=lambda item: (
+                f"{item.get('name')} ({item.get('ref')}, "
+                f"{(item.get('account') or {}).get('handle')})"
+            ),
+        )
+    return matches[0]
+
+
+__all__ = [
+    "Context",
+    "account_option",
+    "context",
+    "json_option",
+    "label",
+    "list_all",
+    "list_devices",
+    "list_keys",
+    "list_networks",
+    "mesh_client",
+    "network_option",
+    "network_path",
+    "networks_path",
+    "profile_option",
+    "resolve_device",
+    "resolve_key",
+    "resolve_namespace",
+    "resolve_network",
+    "selected_account_ref",
+]

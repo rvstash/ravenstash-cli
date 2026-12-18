@@ -1,0 +1,662 @@
+"""`rvs mesh network`, `device`, and `key`: the Mesh routes of the Ravenstash API."""
+
+import json
+
+import pytest
+from mesh_support import (
+    DEVICE_REF,
+    KEY_REF,
+    NAMESPACE_REF,
+    NETWORK_REF,
+    ORG_REF,
+    OTHER_DEVICE_REF,
+    OTHER_NETWORK_REF,
+    PERSONAL_REF,
+    SECRET,
+    device,
+    error,
+    network,
+    page,
+    registration_key,
+)
+from rvs import api
+from rvs.mesh import context as mesh_context
+from rvs.mesh.key import tag
+
+
+NETWORKS = "/v0/mesh/networks"
+NETWORK = f"{NETWORKS}/{NETWORK_REF}"
+DEVICES = f"{NETWORK}/devices"
+KEYS = f"{NETWORK}/registration-keys"
+
+
+def _namespace(name: str = "acme", *, ref: str = NAMESPACE_REF, **overrides):
+    item = {
+        "account": {"handle": "acme", "ref": ORG_REF, "type": "organization"},
+        "is_default": True,
+        "name": name,
+        "realm": "internal",
+        "ref": ref,
+    }
+    item.update(overrides)
+    return item
+
+
+def _envelope(result) -> dict:
+    return json.loads(result.stderr.strip().splitlines()[-1])
+
+
+# ── Paths and references ─────────────────────────────────────────────────────
+
+
+def test_mesh_paths_live_below_the_mesh_product() -> None:
+    assert api.mesh_path("networks") == "/v0/mesh/networks"
+    assert mesh_context.network_path(NETWORK_REF, "devices", "a/b") == (
+        f"/v0/mesh/networks/{NETWORK_REF}/devices/a%2Fb"
+    )
+    with pytest.raises(ValueError, match="mesh_path"):
+        api.mesh_path("mesh/networks")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("ci", "tag:ci"), ("tag:ci", "tag:ci"), (" web ", "tag:web")]
+)
+def test_tags_get_their_prefix(value, expected) -> None:
+    assert tag(value) == expected
+
+
+# ── Networks ─────────────────────────────────────────────────────────────────
+
+
+def test_network_list_prints_a_table(mesh_env) -> None:
+    mesh_env.add(
+        "GET",
+        NETWORKS,
+        params={"limit": 100},
+        json=page([network(), network("lab", ref=OTHER_NETWORK_REF)]),
+    )
+
+    result = mesh_env.invoke("network", "list")
+
+    assert result.exit_code == 0, result.output
+    assert "corp" in result.stdout and "lab" in result.stdout
+    assert NETWORK_REF in result.stdout
+    # Without a chosen account, the server's default account of the sign-in.
+    assert mesh_env.requests("GET", NETWORKS)[0].url.query == b"limit=100"
+
+
+def test_network_list_json_prints_the_server_objects(mesh_env) -> None:
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+
+    result = mesh_env.invoke("network", "list", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == [network()]
+
+
+def test_root_json_works_like_the_option(mesh_env) -> None:
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([]))
+
+    result = mesh_env.invoke("network", "list", root_json=True)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == []
+
+
+def test_network_list_sends_the_chosen_account(mesh_env, monkeypatch) -> None:
+    monkeypatch.setenv("RVS_ACCOUNT_REF", ORG_REF)
+    mesh_env.add("GET", NETWORKS, params={"account_ref": ORG_REF, "limit": 100}, json=page([]))
+
+    result = mesh_env.invoke("network", "list")
+
+    assert result.exit_code == 0, result.output
+    assert "No Mesh networks" in result.stderr
+
+
+def test_account_option_takes_an_account_reference(mesh_env) -> None:
+    mesh_env.add("GET", NETWORKS, params={"account_ref": ORG_REF, "limit": 100}, json=page([]))
+
+    result = mesh_env.invoke("network", "list", "--account", ORG_REF)
+
+    assert result.exit_code == 0, result.output
+
+
+def test_a_token_acts_for_its_own_account(mesh_env, monkeypatch) -> None:
+    monkeypatch.setenv("RVS_ACCOUNT_REF", ORG_REF)
+    monkeypatch.setattr(mesh_context.control, "credential_source", lambda: "token")
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([]))
+
+    result = mesh_env.invoke("network", "list")
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.requests("GET", NETWORKS)[0].url.query == b"limit=100"
+
+
+def test_network_get_by_name_uses_the_listing(mesh_env) -> None:
+    mesh_env.add(
+        "GET",
+        NETWORKS,
+        params={"limit": 100},
+        json=page([network(), network("lab", ref=OTHER_NETWORK_REF)]),
+    )
+
+    result = mesh_env.invoke("network", "get", "LAB", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["ref"] == OTHER_NETWORK_REF
+
+
+def test_network_get_by_reference_reads_it(mesh_env) -> None:
+    mesh_env.add("GET", NETWORK, json=network())
+
+    result = mesh_env.invoke("network", "get", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert "Device approval" in result.stdout
+    assert "corp-23456789" in result.stdout
+    assert not mesh_env.requests("GET", NETWORKS)
+
+
+def test_network_get_defaults_to_the_only_network(mesh_env) -> None:
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+
+    result = mesh_env.invoke("network", "get", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["name"] == "corp"
+
+
+def test_no_network_says_how_to_create_one(mesh_env) -> None:
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([]))
+
+    result = mesh_env.invoke("network", "get", root_json=True)
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "NotFound"
+    assert "rvs mesh network create" in envelope["hint"]
+
+
+def test_unknown_network_name_is_not_found(mesh_env) -> None:
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+
+    result = mesh_env.invoke("network", "get", "nope")
+
+    assert result.exit_code == 1
+    assert "No Mesh network nope" in result.stderr
+
+
+def test_several_networks_without_a_terminal_are_a_usage_error(mesh_env) -> None:
+    mesh_env.interactive(False)
+    mesh_env.add(
+        "GET",
+        NETWORKS,
+        params={"limit": 100},
+        json=page([network(), network("lab", ref=OTHER_NETWORK_REF)]),
+    )
+
+    result = mesh_env.invoke("network", "get", root_json=True)
+
+    assert result.exit_code == 2
+    envelope = _envelope(result)
+    assert envelope["code"] == "AmbiguousNetwork"
+    assert envelope["details"] == {"matches": [NETWORK_REF, OTHER_NETWORK_REF]}
+
+
+def test_several_networks_in_a_terminal_ask_which(mesh_env) -> None:
+    mesh_env.interactive(True)
+    mesh_env.add(
+        "GET",
+        NETWORKS,
+        params={"limit": 100},
+        json=page([network(), network("lab", ref=OTHER_NETWORK_REF)]),
+    )
+
+    result = mesh_env.invoke("network", "get", input="2\n")
+
+    assert result.exit_code == 0, result.output
+    assert f"lab ({OTHER_NETWORK_REF})" in result.stderr
+    assert OTHER_NETWORK_REF in result.stdout
+
+
+def test_network_create_uses_the_default_namespace(mesh_env) -> None:
+    mesh_env.add(
+        "GET",
+        "/v0/platform/namespaces",
+        any_params=True,
+        json=page([_namespace("other", ref="in_bcdefghi", is_default=False), _namespace()]),
+    )
+    mesh_env.add("POST", NETWORKS, status=201, json=network())
+
+    result = mesh_env.invoke(
+        "network",
+        "create",
+        "corp",
+        "--no-device-approval",
+        "--key-expiry-days",
+        "30",
+        "--ipv4-pool",
+        "100.100.0.0/16",
+        "--ipv4-pool",
+        "100.101.0.0/16",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.requests("GET", "/v0/platform/namespaces")[0].url.params["account_ref"] == (
+        PERSONAL_REF
+    )
+    assert mesh_env.request_json("POST", NETWORKS) == {
+        "name": "corp",
+        "namespace_ref": NAMESPACE_REF,
+        "account_ref": ORG_REF,
+        "device_approval": False,
+        "key_expiry_days": 30,
+        "ipv4_pool": ["100.100.0.0/16", "100.101.0.0/16"],
+    }
+    assert "Created Mesh network corp" in result.stdout
+    assert "rvs mesh up" in result.stderr
+
+
+def test_network_create_takes_a_namespace_by_name(mesh_env) -> None:
+    mesh_env.add(
+        "GET",
+        "/v0/platform/namespaces",
+        any_params=True,
+        json=page(
+            [
+                _namespace("other", ref="in_bcdefghi", is_default=False),
+                _namespace(),
+                _namespace("other", ref="gn_bcdefghi", realm="global"),
+            ]
+        ),
+    )
+    mesh_env.add("POST", NETWORKS, status=201, json=network())
+
+    result = mesh_env.invoke("network", "create", "corp", "--namespace", "other", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.request_json("POST", NETWORKS)["namespace_ref"] == "in_bcdefghi"
+    assert json.loads(result.stdout) == network()
+
+
+def test_network_create_without_beta_access_says_so(mesh_env) -> None:
+    mesh_env.add("GET", "/v0/platform/namespaces", any_params=True, json=page([_namespace()]))
+    mesh_env.add(
+        "POST",
+        NETWORKS,
+        status=403,
+        json=error(
+            "MeshBetaAccessRequired",
+            "Mesh is not turned on for this account. Contact support@ravenstash.com.",
+            {"capability": "mesh.beta_access", "reason": "mesh_beta_access_required"},
+        ),
+    )
+
+    result = mesh_env.invoke("network", "create", "corp", root_json=True)
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "MeshBetaAccessRequired"
+    assert envelope["message"].startswith("Mesh is not turned on")
+    assert envelope["http_status"] == 403
+    assert envelope["details"] == {
+        "capability": "mesh.beta_access",
+        "reason": "mesh_beta_access_required",
+    }
+    assert "private beta" in envelope["hint"]
+
+
+def test_beta_refusal_reads_plainly_in_a_terminal(mesh_env) -> None:
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+    mesh_env.add(
+        "POST",
+        f"{NETWORK}/registration-keys",
+        status=403,
+        json=error("MeshBetaAccessRequired", "Mesh is not turned on for this account."),
+    )
+
+    result = mesh_env.invoke("key", "create")
+
+    assert result.exit_code == 1
+    assert "Error: Mesh is not turned on for this account." in result.stderr
+    assert "private beta" in result.stderr
+
+
+def test_limit_refusal_names_the_limit(mesh_env) -> None:
+    mesh_env.add("GET", "/v0/platform/namespaces", any_params=True, json=page([_namespace()]))
+    mesh_env.add(
+        "POST",
+        NETWORKS,
+        status=409,
+        json=error(
+            "LimitExceeded",
+            "A Mesh limit was reached.",
+            {"limit": "networks_per_customer", "maximum": 5},
+        ),
+    )
+
+    result = mesh_env.invoke("network", "create", "corp", root_json=True)
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "LimitExceeded"
+    assert envelope["message"] == "A Mesh limit was reached (networks per customer: at most 5)."
+
+
+def test_validation_errors_name_the_fields_and_the_fix(mesh_env) -> None:
+    mesh_env.add("GET", "/v0/platform/namespaces", any_params=True, json=page([_namespace()]))
+    mesh_env.add(
+        "POST",
+        NETWORKS,
+        status=422,
+        json=error(
+            "ValidationError",
+            "The request is not valid.",
+            {
+                "reason": "account_required",
+                "errors": [{"loc": ["body", "name"], "type": "string_pattern_mismatch"}],
+            },
+        ),
+    )
+
+    result = mesh_env.invoke("network", "create", "Corp")
+
+    assert result.exit_code == 1
+    assert "The request is not valid (name: string_pattern_mismatch)." in result.stderr
+    assert "--account" in result.stderr
+
+
+def test_an_expired_sign_in_says_to_log_in(mesh_env) -> None:
+    mesh_env.add(
+        "GET",
+        NETWORKS,
+        params={"limit": 100},
+        status=401,
+        json=error("InvalidCredential", "The credential is not valid."),
+    )
+
+    result = mesh_env.invoke("network", "list", root_json=True)
+
+    assert result.exit_code == 1
+    assert _envelope(result)["code"] == "NotSignedIn"
+
+
+def test_network_set_needs_a_change(mesh_env) -> None:
+    result = mesh_env.invoke("network", "set", NETWORK_REF)
+
+    assert result.exit_code == 2
+    assert "Nothing to change" in result.stderr
+    assert not mesh_env.requests()
+
+
+def test_network_set_sends_only_the_changes(mesh_env) -> None:
+    mesh_env.add("PATCH", NETWORK, json=network("office"))
+
+    result = mesh_env.invoke("network", "set", NETWORK_REF, "--name", "office", "--device-approval")
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.request_json("PATCH", NETWORK) == {"name": "office", "device_approval": True}
+    assert "Changed Mesh network office" in result.stdout
+
+
+def test_network_delete_needs_yes_without_a_terminal(mesh_env) -> None:
+    mesh_env.interactive(False)
+    mesh_env.add("GET", NETWORK, json=network())
+
+    result = mesh_env.invoke("network", "delete", NETWORK_REF, root_json=True)
+
+    assert result.exit_code == 1
+    assert _envelope(result)["code"] == "ConfirmationRequired"
+    assert not mesh_env.requests("DELETE")
+
+
+def test_network_delete_asks_for_the_name(mesh_env) -> None:
+    mesh_env.interactive(True)
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+    mesh_env.add("DELETE", NETWORK, status=204)
+
+    result = mesh_env.invoke("network", "delete", "corp", input="corp\n")
+
+    assert result.exit_code == 0, result.output
+    assert "removes its 2 devices" in result.stderr
+    assert f"Deleted Mesh network corp ({NETWORK_REF})" in result.stdout
+
+
+def test_network_delete_with_yes_prints_the_deleted_network(mesh_env) -> None:
+    mesh_env.add("GET", NETWORK, json=network())
+    mesh_env.add("DELETE", NETWORK, status=204)
+
+    result = mesh_env.invoke("network", "delete", NETWORK_REF, "--yes", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == network()
+
+
+# ── Devices ──────────────────────────────────────────────────────────────────
+
+
+def _two_devices() -> list[dict]:
+    return [
+        device(),
+        device("build-box", ref=OTHER_DEVICE_REF, ipv4="100.64.1.3", tags=["tag:ci"], owner=None),
+    ]
+
+
+def test_device_list_prints_owners_tags_and_status(mesh_env) -> None:
+    mesh_env.add("GET", DEVICES, params={"limit": 100}, json=page(_two_devices(), "page-2"))
+    mesh_env.add(
+        "GET",
+        DEVICES,
+        params={"limit": 100, "cursor": "page-2"},
+        json=page(
+            [
+                device("new", ref="md_cdefghij", approved=False, ipv4="100.64.1.4"),
+                device("gateway", ref="md_defghijk", connected=True, online=True),
+                # Connected, but its last report is too old to count as online.
+                device("stale", ref="md_efghijkm", connected=True),
+            ]
+        ),
+    )
+
+    result = mesh_env.invoke("device", "list", "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert "laptop" in result.stdout and "ada" in result.stdout
+    assert "tag:ci" in result.stdout
+    assert "needs approval" in result.stdout
+    lines = result.stdout.splitlines()
+    assert any("gateway" in line and "online" in line and "now" in line for line in lines)
+    assert any("stale" in line and "offline" in line for line in lines)
+    # A network reference needs no lookup.
+    assert not mesh_env.requests("GET", NETWORKS)
+
+
+def test_device_get_by_name_or_address(mesh_env) -> None:
+    mesh_env.add("GET", DEVICES, params={"limit": 100}, json=page(_two_devices()), reusable=True)
+
+    by_name = mesh_env.invoke("device", "get", "build-box", "--network", NETWORK_REF, "--json")
+    by_address = mesh_env.invoke("device", "get", "100.64.1.2", "--network", NETWORK_REF, "--json")
+
+    assert json.loads(by_name.stdout)["ref"] == OTHER_DEVICE_REF
+    assert json.loads(by_address.stdout)["ref"] == DEVICE_REF
+
+
+def test_device_get_by_reference_reads_it(mesh_env) -> None:
+    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=device())
+
+    result = mesh_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert "Client version" in result.stdout
+    assert "laptop.corp-23456789.mesh.example" in result.stdout
+    assert NETWORK_REF in result.stdout
+
+
+def test_unknown_device_is_not_found(mesh_env) -> None:
+    mesh_env.add("GET", DEVICES, params={"limit": 100}, json=page(_two_devices()))
+
+    result = mesh_env.invoke("device", "get", "nope", "--network", NETWORK_REF)
+
+    assert result.exit_code == 1
+    assert "rvs mesh device list" in result.stderr
+
+
+def test_device_rename(mesh_env) -> None:
+    mesh_env.add("GET", DEVICES, params={"limit": 100}, json=page(_two_devices()))
+    mesh_env.add("PATCH", f"{DEVICES}/{DEVICE_REF}", json=device("work-laptop"))
+
+    result = mesh_env.invoke("device", "rename", "laptop", "work-laptop", "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.request_json("PATCH", f"{DEVICES}/{DEVICE_REF}") == {
+        "given_name": "work-laptop"
+    }
+    assert "Renamed device laptop to work-laptop" in result.stdout
+
+
+def test_device_approve(mesh_env) -> None:
+    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=device(approved=False))
+    mesh_env.add("POST", f"{DEVICES}/{DEVICE_REF}/approve", json=device())
+
+    result = mesh_env.invoke("device", "approve", DEVICE_REF, "--network", NETWORK_REF, "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["approved"] is True
+
+
+def test_device_approve_by_a_user_is_refused(mesh_env) -> None:
+    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=device(approved=False))
+    mesh_env.add(
+        "POST",
+        f"{DEVICES}/{DEVICE_REF}/approve",
+        status=403,
+        json=error("AdminRequired", "Only a Mesh Admin of this network can make this change."),
+    )
+
+    result = mesh_env.invoke(
+        "device", "approve", DEVICE_REF, "--network", NETWORK_REF, root_json=True
+    )
+
+    assert result.exit_code == 1
+    assert _envelope(result)["code"] == "AdminRequired"
+
+
+def test_device_expire_and_remove_confirm(mesh_env) -> None:
+    mesh_env.interactive(False)
+    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=device(), reusable=True)
+    mesh_env.add("POST", f"{DEVICES}/{DEVICE_REF}/expire", json=device(expired=True))
+    mesh_env.add("DELETE", f"{DEVICES}/{DEVICE_REF}", status=204)
+
+    refused = mesh_env.invoke("device", "remove", DEVICE_REF, "--network", NETWORK_REF)
+    expired = mesh_env.invoke("device", "expire", DEVICE_REF, "--network", NETWORK_REF, "--yes")
+    removed = mesh_env.invoke(
+        "device", "remove", DEVICE_REF, "--network", NETWORK_REF, "--yes", "--json"
+    )
+
+    assert refused.exit_code == 1
+    assert "--yes" in refused.stderr
+    assert expired.exit_code == 0, expired.output
+    assert "Expired the key of device laptop" in expired.stdout
+    assert removed.exit_code == 0, removed.output
+    assert json.loads(removed.stdout)["ref"] == DEVICE_REF
+    assert len(mesh_env.requests("DELETE")) == 1
+
+
+# ── Registration keys ────────────────────────────────────────────────────────
+
+
+def test_key_list(mesh_env) -> None:
+    mesh_env.add("GET", KEYS, params={"limit": 100}, json=page([registration_key()]))
+
+    result = mesh_env.invoke("key", "list", "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert KEY_REF in result.stdout and "ci runners" in result.stdout
+
+
+def test_key_create_prints_only_the_secret_on_stdout(mesh_env) -> None:
+    mesh_env.add(
+        "POST",
+        KEYS,
+        status=201,
+        json={"key": registration_key(), "secret": SECRET},
+    )
+
+    result = mesh_env.invoke(
+        "key",
+        "create",
+        "--network",
+        NETWORK_REF,
+        "--reusable",
+        "--ephemeral",
+        "--tag",
+        "ci",
+        "--tag",
+        "tag:web",
+        "--expires-in-days",
+        "7",
+        "-d",
+        "ci runners",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{SECRET}\n"
+    assert SECRET not in result.stderr
+    assert "shown only now" in result.stderr
+    assert mesh_env.request_json("POST", KEYS) == {
+        "reusable": True,
+        "ephemeral": True,
+        "pre_approved": False,
+        "tags": ["tag:ci", "tag:web"],
+        "expires_in_days": 7,
+        "description": "ci runners",
+    }
+
+
+def test_key_create_json_prints_the_key_and_its_secret(mesh_env) -> None:
+    created = {"key": registration_key(), "secret": SECRET}
+    mesh_env.add("POST", KEYS, status=201, json=created)
+
+    result = mesh_env.invoke("key", "create", "--network", NETWORK_REF, "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == created
+
+
+def test_key_revoke_takes_a_key_reference(mesh_env) -> None:
+    result = mesh_env.invoke("key", "revoke", "ci runners", "--network", NETWORK_REF)
+
+    assert result.exit_code == 2
+    assert "mk_" in result.stderr
+    assert not mesh_env.requests()
+
+
+def test_key_revoke(mesh_env) -> None:
+    mesh_env.add("GET", f"{KEYS}/{KEY_REF}", json=registration_key())
+    mesh_env.add("DELETE", f"{KEYS}/{KEY_REF}", status=204)
+
+    result = mesh_env.invoke("key", "revoke", KEY_REF, "--network", NETWORK_REF, "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert f"Revoked registration key {KEY_REF} (ci runners)" in result.stdout
+    # One read of the key, not the listing.
+    assert not mesh_env.requests("GET", KEYS)
+
+
+def test_unknown_key_is_not_found(mesh_env) -> None:
+    mesh_env.add("GET", f"{KEYS}/{KEY_REF}", status=404, json=error("NotFound", "Not found."))
+
+    result = mesh_env.invoke("key", "revoke", KEY_REF, "--network", NETWORK_REF, "--yes")
+
+    assert result.exit_code == 1
+    assert f"No registration key {KEY_REF}" in result.stderr
+    assert not mesh_env.requests("DELETE")
+
+
+def test_an_unexpected_listing_is_an_invalid_response(mesh_env) -> None:
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json={"networks": []})
+
+    result = mesh_env.invoke("network", "list", root_json=True)
+
+    assert result.exit_code == 1
+    assert _envelope(result)["code"] == "InvalidResponse"

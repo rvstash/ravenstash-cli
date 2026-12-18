@@ -1,0 +1,212 @@
+"""Shared harness for `rvs mesh` tests: Mesh objects, a fake API, and a fake rvs-mesh.
+
+Use the ``mesh_env`` fixture (from ``conftest.py``)::
+
+    def test_list(mesh_env):
+        mesh_env.add("GET", "/v0/mesh/networks", params={"limit": 100}, json=page([network()]))
+        result = mesh_env.invoke("network", "list", "--json")
+        assert json.loads(result.stdout) == [network()]
+
+It is ``code_env``'s isolated profile and fake API (a real
+:class:`rvs.client.ApiClient` behind ``httpx2_mock``). ``fake_client`` puts an
+``rvs-mesh`` on ``PATH`` that logs its arguments, the registration key it was
+given and that file's mode, then exits with ``FAKE_MESH_EXIT``.
+"""
+
+import json
+import os
+import stat
+import sys
+from typing import TYPE_CHECKING, Any
+
+from code_support import API_URL, ORG_REF, PERSONAL_REF, CodeEnv, error, page, runner
+from rvs import output
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+NETWORK_REF = "mn_23456789"
+OTHER_NETWORK_REF = "mn_3456789a"
+DEVICE_REF = "md_abcdefgh"
+OTHER_DEVICE_REF = "md_bcdefghi"
+KEY_REF = "mk_k2m3n4p5"
+NAMESPACE_REF = "in_abcdefgh"
+# Made up: the registration key prefix and the 34 characters of its alphabet.
+SECRET_PREFIX = "rvs-mesh-key-"
+SECRET = SECRET_PREFIX + "0123456789abcdefghijkmnpqrstuvwxyz"
+
+__all__ = [
+    "API_URL",
+    "DEVICE_REF",
+    "KEY_REF",
+    "NAMESPACE_REF",
+    "NETWORK_REF",
+    "ORG_REF",
+    "OTHER_DEVICE_REF",
+    "OTHER_NETWORK_REF",
+    "PERSONAL_REF",
+    "SECRET",
+    "MeshEnv",
+    "device",
+    "error",
+    "network",
+    "page",
+    "registration_key",
+]
+
+
+def network(name: str = "corp", *, ref: str = NETWORK_REF, **overrides: Any) -> dict[str, Any]:
+    """A network as Mesh answers it."""
+    item: dict[str, Any] = {
+        "ref": ref,
+        "name": name,
+        "dns_label": f"{name}-{ref.removeprefix('mn_')}",
+        "dns_domain": f"{name}-{ref.removeprefix('mn_')}.mesh.example",
+        "namespace_ref": NAMESPACE_REF,
+        "namespace_name": "acme",
+        "state": "active",
+        "state_reason": None,
+        "role": "admin",
+        "settings": {"device_approval": True, "key_expiry_days": 180},
+        "ipv4_pool": ["100.64.0.0/10"],
+        "ipv6_prefix": "fd7a:115c:a1e0:ab12::/64",
+        "device_count": 2,
+        "policy_version": 1,
+        "revision": 7,
+        "registrations_open": True,
+        "created_at": "2026-12-01T10:00:00Z",
+        "updated_at": "2026-12-02T10:00:00Z",
+    }
+    item.update(overrides)
+    return item
+
+
+def device(
+    name: str = "laptop", *, ref: str = DEVICE_REF, ipv4: str = "100.64.1.2", **overrides: Any
+) -> dict[str, Any]:
+    """A device as Mesh answers it."""
+    item: dict[str, Any] = {
+        "ref": ref,
+        "network_ref": NETWORK_REF,
+        "given_name": name,
+        "dns_name": f"{name}.corp-23456789.mesh.example",
+        "host_name": name.upper(),
+        "os": "linux",
+        "client_version": "1.92.0",
+        "owner": {"user_id": "u-1", "display_label": "Ada", "handle": "ada"},
+        "tags": [],
+        "ipv4": ipv4,
+        "ipv6": "fd7a:115c:a1e0:ab12::2",
+        "created_at": "2026-12-01T10:00:00Z",
+        "last_seen_at": "2026-12-03T10:00:00Z",
+        "connected": False,
+        "online": False,
+        "viewer_is_owner": True,
+        "key_expiry": "2027-06-01T10:00:00Z",
+        "key_expiry_disabled": False,
+        "expired": False,
+        "approved": True,
+        "ephemeral": False,
+        "state": "active",
+    }
+    item.update(overrides)
+    return item
+
+
+def registration_key(*, ref: str = KEY_REF, **overrides: Any) -> dict[str, Any]:
+    """A registration key as Mesh answers it (never with its secret)."""
+    item: dict[str, Any] = {
+        "ref": ref,
+        "network_ref": NETWORK_REF,
+        "kind": "admin",
+        "description": "ci runners",
+        "reusable": True,
+        "ephemeral": True,
+        "pre_approved": False,
+        "tags": ["tag:ci"],
+        "uses": 3,
+        "state": "active",
+        "created_at": "2026-12-01T10:00:00Z",
+        "expires_at": "2026-12-08T10:00:00Z",
+        "last_used_at": None,
+        "revoked_at": None,
+    }
+    item.update(overrides)
+    return item
+
+
+FAKE_CLIENT = """\
+import json, os, stat, sys
+
+arguments = sys.argv[1:]
+record = {"arguments": arguments}
+for argument in arguments:
+    if argument.startswith("--auth-key=file:"):
+        path = argument.removeprefix("--auth-key=file:")
+        record["key_file"] = path
+        record["key_mode"] = stat.S_IMODE(os.stat(path).st_mode)
+        with open(path, encoding="utf-8") as handle:
+            record["key"] = handle.read()
+with open(os.environ["FAKE_MESH_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(record) + "\\n")
+print("rvs-mesh ran", flush=True)
+sys.exit(int(os.environ.get("FAKE_MESH_EXIT", "0")))
+"""
+
+
+class MeshEnv:
+    """`code_env` with `rvs mesh` commands and an optional fake ``rvs-mesh``."""
+
+    def __init__(self, code_env: CodeEnv) -> None:
+        self.code = code_env
+        self.monkeypatch = code_env.monkeypatch
+        self.tmp_path = code_env.tmp_path
+        self.log = code_env.tmp_path / "rvs-mesh.log"
+
+    def add(self, method: str, path: str, **kwargs: Any) -> None:
+        self.code.add(method, path, **kwargs)
+
+    def requests(self, method: str | None = None, path: str | None = None) -> list[Any]:
+        return self.code.requests(method, path)
+
+    def request_json(self, method: str, path: str) -> Any:
+        return self.code.request_json(method, path)
+
+    def interactive(self, enabled: bool = True) -> None:
+        self.code.interactive(enabled)
+
+    def write_profile(self, **kwargs: Any) -> None:
+        self.code.write_profile(**kwargs)
+
+    def invoke(self, *args: str, input: str | None = None, root_json: bool = False) -> Any:
+        from rvs.cli import app
+
+        argv = ["--json"] if root_json else []
+        result = runner.invoke(app, [*argv, "mesh", *args], input=input)
+        output.set_json(False)
+        return result
+
+    def fake_client(self, exit_code: int = 0) -> Path:
+        """Put a fake ``rvs-mesh`` first on ``PATH``; return its directory."""
+        directory = self.tmp_path / "mesh-bin"
+        directory.mkdir(exist_ok=True)
+        program = directory / "rvs-mesh"
+        program.write_text(f"#!{sys.executable}\n{FAKE_CLIENT}", encoding="utf-8")
+        program.chmod(program.stat().st_mode | stat.S_IXUSR)
+        self.monkeypatch.setenv("PATH", f"{directory}{os.pathsep}/usr/bin{os.pathsep}/bin")
+        self.monkeypatch.setenv("FAKE_MESH_LOG", str(self.log))
+        self.monkeypatch.setenv("FAKE_MESH_EXIT", str(exit_code))
+        return directory
+
+    def no_client(self) -> None:
+        empty = self.tmp_path / "empty-bin"
+        empty.mkdir(exist_ok=True)
+        self.monkeypatch.setenv("PATH", str(empty))
+
+    def runs(self) -> list[dict[str, Any]]:
+        """What the fake ``rvs-mesh`` recorded, one entry per run."""
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]

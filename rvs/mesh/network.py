@@ -1,0 +1,220 @@
+"""`rvs mesh network`: list, show, create, change, and delete Mesh networks.
+
+Creating, changing, and deleting a network needs a Mesh Admin of the
+network's namespace; reading one needs a role in it.
+"""
+
+from typing import Any
+
+import typer
+
+from .. import output
+from ..code.cli import CodeTyper, confirm_typed_name, yes_option
+from . import render
+from .context import (
+    account_option,
+    context,
+    json_option,
+    list_networks,
+    network_path,
+    networks_path,
+    profile_option,
+    resolve_namespace,
+    resolve_network,
+)
+from .errors import UsageError, mesh_command
+
+
+app = CodeTyper(name="network", help="Manage Mesh networks.")
+
+NETWORK_ARGUMENT_HELP = "The network's name or mn_... ID. Default: the account's only network."
+
+
+def _network_argument() -> Any:
+    return typer.Argument(None, metavar="[NETWORK]", help=NETWORK_ARGUMENT_HELP, show_default=False)
+
+
+def _device_approval_option() -> Any:
+    return typer.Option(
+        None,
+        "--device-approval/--no-device-approval",
+        help="Whether a Mesh Admin must approve each new device.",
+        show_default=False,
+    )
+
+
+def _key_expiry_option() -> Any:
+    return typer.Option(
+        None,
+        "--key-expiry-days",
+        min=1,
+        metavar="DAYS",
+        help="Days until a device's key expires and it must sign in again.",
+    )
+
+
+def _ipv4_pool_option() -> Any:
+    return typer.Option(
+        None,
+        "--ipv4-pool",
+        metavar="CIDR",
+        help="IPv4 range devices get addresses from, inside 100.64.0.0/10; repeat for several.",
+    )
+
+
+def _settings(
+    device_approval: bool | None, key_expiry_days: int | None, ipv4_pool: list[str] | None
+) -> dict[str, Any]:
+    settings: dict[str, Any] = {}
+    if device_approval is not None:
+        settings["device_approval"] = device_approval
+    if key_expiry_days is not None:
+        settings["key_expiry_days"] = key_expiry_days
+    if ipv4_pool:
+        settings["ipv4_pool"] = ipv4_pool
+    return settings
+
+
+@app.command("list")
+@mesh_command
+def network_list(
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+    json_output: bool = json_option(),
+) -> None:
+    """List the Mesh networks of the account that you have a role in."""
+    as_json = render.use_json(json_output)
+    networks = list_networks(context(profile, account))
+    if as_json:
+        render.print_json(networks)
+        return
+    if not networks:
+        output.note("No Mesh networks. Create one with `rvs mesh network create NAME`.")
+        return
+    render.network_table(networks)
+
+
+@app.command("get")
+@mesh_command
+def network_get(
+    network: str | None = _network_argument(),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+    json_output: bool = json_option(),
+) -> None:
+    """Show a Mesh network: its settings, addresses, and your role."""
+    as_json = render.use_json(json_output)
+    mesh = context(profile, account)
+    found = resolve_network(mesh, network)
+    if "settings" not in found:
+        found = mesh.client.get(network_path(found["ref"])).json()
+    if as_json:
+        render.print_json(found)
+        return
+    render.network_view(found)
+
+
+@app.command("create")
+@mesh_command
+def network_create(
+    name: str = typer.Argument(
+        ...,
+        metavar="NAME",
+        help="Lowercase letters, digits, and single hyphens, starting with a letter.",
+    ),
+    namespace: str | None = typer.Option(
+        None,
+        "--namespace",
+        metavar="NAMESPACE",
+        help="Namespace (name or in_... ID) the network belongs to. Default: the account's default.",
+    ),
+    device_approval: bool | None = _device_approval_option(),
+    key_expiry_days: int | None = _key_expiry_option(),
+    ipv4_pool: list[str] | None = _ipv4_pool_option(),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+    json_output: bool = json_option(),
+) -> None:
+    """Create a Mesh network.
+
+    Device approval is on by default for organizations and off for personal
+    accounts. Without --key-expiry-days, device keys last Ravenstash's default.
+    """
+    as_json = render.use_json(json_output)
+    mesh = context(profile, account)
+    target = resolve_namespace(mesh, namespace)
+    payload: dict[str, Any] = {"name": name, "namespace_ref": target["ref"]}
+    account_ref = (target.get("account") or {}).get("ref")
+    if account_ref:
+        payload["account_ref"] = account_ref
+    payload.update(_settings(device_approval, key_expiry_days, ipv4_pool))
+    created = mesh.client.post(networks_path(), json=payload).json()
+    if as_json:
+        render.print_json(created)
+        return
+    output.success(f"Created Mesh network {created.get('name')} ({created.get('ref')}).")
+    render.network_view(created)
+    output.note("Join this device with `rvs mesh up`.")
+
+
+@app.command("set")
+@mesh_command
+def network_set(
+    network: str | None = _network_argument(),
+    new_name: str | None = typer.Option(None, "--name", metavar="NAME", help="New name."),
+    device_approval: bool | None = _device_approval_option(),
+    key_expiry_days: int | None = _key_expiry_option(),
+    ipv4_pool: list[str] | None = _ipv4_pool_option(),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+    json_output: bool = json_option(),
+) -> None:
+    """Change a Mesh network's name or settings."""
+    payload = _settings(device_approval, key_expiry_days, ipv4_pool)
+    if new_name is not None:
+        payload["name"] = new_name
+    if not payload:
+        raise UsageError(
+            "Nothing to change: pass --name, --device-approval or --no-device-approval, "
+            "--key-expiry-days, or --ipv4-pool."
+        )
+    as_json = render.use_json(json_output)
+    mesh = context(profile, account)
+    target = resolve_network(mesh, network, fetch=False)
+    changed = mesh.client.patch(network_path(target["ref"]), json=payload).json()
+    if as_json:
+        render.print_json(changed)
+        return
+    output.success(f"Changed Mesh network {changed.get('name')} ({changed.get('ref')}).")
+    render.network_view(changed)
+
+
+@app.command("delete")
+@mesh_command
+def network_delete(
+    network: str = typer.Argument(..., metavar="NETWORK", help="The network's name or mn_... ID."),
+    yes: bool = yes_option(),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+    json_output: bool = json_option(),
+) -> None:
+    """Delete a Mesh network with its devices and registration keys.
+
+    Its devices lose their connections at once. In a terminal, type the
+    network's name to confirm; without one, pass --yes.
+    """
+    as_json = render.use_json(json_output)
+    mesh = context(profile, account)
+    found = resolve_network(mesh, network)
+    name = str(found.get("name") or found["ref"])
+    if not yes and not as_json:
+        output.warn(
+            f"Deleting {name} removes its {found.get('device_count', 0)} devices and its "
+            "registration keys."
+        )
+    confirm_typed_name(name, action="delete Mesh network", yes=yes)
+    mesh.client.delete(network_path(found["ref"]))
+    if as_json:
+        render.print_json(found)
+        return
+    output.success(f"Deleted Mesh network {name} ({found['ref']}).")
