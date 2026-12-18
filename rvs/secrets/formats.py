@@ -21,6 +21,7 @@ import secrets as token_source
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ..identity import COMMAND
 from .envpolicy import (
     check_names,
     is_posix_name,
@@ -274,7 +275,8 @@ KUBERNETES_KEY_RE = re.compile("[-._a-zA-Z0-9]+")
 KUBERNETES_KEY_MAX = 253
 KUBERNETES_SECRET_MAX = 1_048_576
 
-KUBERNETES_MANAGED_BY = "rvs"
+# The CLI that wrote the manifest: its channel's command (``rvs``, ``rvs-insiders``).
+KUBERNETES_MANAGED_BY = COMMAND
 KUBERNETES_ANNOTATION_PREFIX = "ravenstash.com/secrets-"
 
 

@@ -3267,7 +3267,7 @@ def _write_example(
     # It holds no value, so it gets the usual mode of a file to commit.
     with terminate_after_cleanup():
         try:
-            write_file(target, data, mode=0o644, prefix=".rvs-example-")
+            write_file(target, data, mode=0o644)
         except OSError as exc:
             raise _not_written(str(output_file), exc) from None
     if output.is_json():

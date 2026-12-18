@@ -649,7 +649,7 @@ def test_export_to_a_file_is_private_and_atomic(token: FakeSecretsApi, secrets_h
     target = secrets_home / "secrets.env"
     assert target.read_bytes() == f"DB_HOST='{PLANTED}'\n".encode()
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
-    assert not [path for path in secrets_home.iterdir() if path.name.startswith(".rvs-export-")]
+    assert not [path for path in secrets_home.iterdir() if path.name.startswith(".secrets.env.")]
     assert "Wrote 1 secret to secrets.env (dotenv)." in result.stdout
     assert PLANTED not in result.output
 

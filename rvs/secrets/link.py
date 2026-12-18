@@ -39,7 +39,6 @@ MAX_LEVELS = 64
 MAX_PROJECT_NAME_LENGTH = 129
 LINK_HEADER = "# Ravenstash link for `rvs secrets`. Safe to commit: it holds no secrets."
 ALLOWED_KEYS = frozenset({"project", "project_name", "environment", "environment_slug", "path"})
-_TEMPORARY_PREFIX = ".rvs.toml."
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -320,7 +319,7 @@ def write_link(directory: Path, content: bytes) -> Path:
     from .writers import write_file
 
     target = directory / LINK_FILE_NAME
-    write_file(target, content, mode=0o644, prefix=_TEMPORARY_PREFIX)
+    write_file(target, content, mode=0o644)
     return target
 
 

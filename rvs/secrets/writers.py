@@ -147,19 +147,20 @@ def fsync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
-def write_file(
-    target: Path, data: bytes, *, mode: int = 0o600, prefix: str = ".rvs-export-"
-) -> None:
+def write_file(target: Path, data: bytes, *, mode: int = 0o600, prefix: str | None = None) -> None:
     """Replace *target* with *data* atomically.
 
-    The bytes go to a temporary file in the same directory, created private
+    The bytes go to a temporary file in the same directory (named after the
+    target, ``.<name>.<random>``, unless *prefix* is given), created private
     and set to *mode* on POSIX (on Windows it inherits the directory's access
     list), are flushed to disk, then renamed over *target*. Readers see the old
     file or the new one, never a part; on any failure, or a signal that unwinds
     rvs, the temporary file is removed.
     """
     directory = target.parent
-    descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=prefix)
+    descriptor, temporary = tempfile.mkstemp(
+        dir=directory, prefix=f".{target.name}." if prefix is None else prefix
+    )
     try:
         with os.fdopen(descriptor, "wb") as handle:
             if hasattr(os, "fchmod"):
