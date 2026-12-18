@@ -5,15 +5,12 @@ the command that needs it, so `rvs` starts quickly.
 """
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import typer
+from typer.core import TyperCommand
 
-# Typer vendors its own click; its usage errors are not ``click.UsageError``.
-from typer._click.exceptions import NoArgsIsHelpError
-from typer._click.exceptions import UsageError as ClickUsageError
-from typer.core import TyperCommand, TyperGroup
-
+from ..groups import ProductGroup
 from .context import (
     ask,
     confirm,
@@ -58,39 +55,9 @@ if TYPE_CHECKING:
     from .trust import TrustEntry
 
 
-def _usage_error_json(exc: ClickUsageError) -> None:
-    """Under root ``--json``, print a usage error of Click as the error envelope (exit 2)."""
-    from .. import output
-    from .errors import USAGE_EXIT_CODE, USAGE_INVALID
-
-    if output.is_json() and not isinstance(exc, NoArgsIsHelpError):
-        output.fatal(
-            exc.format_message(), exit_code=USAGE_EXIT_CODE, fields={"code": USAGE_INVALID}
-        )
-
-
-class SecretsGroup(TyperGroup):
-    """The `rvs secrets` group: Click's usage errors of every subcommand follow root ``--json``."""
-
-    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
-        try:
-            return super().parse_args(ctx, args)
-        except ClickUsageError as exc:
-            _usage_error_json(exc)
-            raise
-
-    def invoke(self, ctx: typer.Context) -> Any:
-        # Subgroups and commands parse their arguments inside this call.
-        try:
-            return super().invoke(ctx)
-        except ClickUsageError as exc:
-            _usage_error_json(exc)
-            raise
-
-
 app = typer.Typer(
     name="secrets",
-    cls=SecretsGroup,
+    cls=ProductGroup,
     help="Manage secrets: projects, environments, folders, and values.",
     no_args_is_help=True,
 )
@@ -476,7 +443,9 @@ def _check_paths(paths: Sequence[str] | None) -> None:
 @app.command("get")
 def get(
     key: str = typer.Argument(..., metavar="KEY", help="Name of the secret."),
-    plain: bool = typer.Option(False, "--plain", help="Print the value itself, exactly as stored."),
+    plain: bool = typer.Option(
+        False, "--plain", help="Print the value itself, exactly as stored unless on a terminal."
+    ),
     version: int | None = typer.Option(
         None, "--version", min=1, help="With --plain: print this earlier version."
     ),
@@ -494,7 +463,9 @@ def get(
     """Show one secret's details; --plain prints its value.
 
     Without --plain the value is not read. With --plain the value is written
-    exactly as stored, plus a newline only when the output is a terminal.
+    exactly as stored to a file or a pipe. On a terminal a newline follows it,
+    and control characters other than tab and line breaks, such as ESC, are
+    shown as escapes (\\x1b), with a warning.
     """
     from .. import output
     from .api import check_key, secret_body
@@ -563,8 +534,9 @@ def _print_value(
     expand: bool = True,
     includes: bool = True,
 ) -> None:
+    from .. import output
     from .api import secret_body
-    from .writers import stdout_is_terminal, write_stdout
+    from .writers import stdout_is_terminal, terminal_text, write_stdout
 
     if version is None:
         bundle = api.read_bundle(
@@ -585,7 +557,7 @@ def _print_value(
             )
         if len(matches) > 1:
             raise invalid_response("bundle")
-        value = matches[0].value
+        key, value = matches[0].key, matches[0].value
     else:
         context.not_found = (
             f"No version {version} of {key} at {where}. See rvs secrets history {key}."
@@ -596,12 +568,31 @@ def _print_value(
             body["expand"] = False
         answer = api.version_value(body)
         value = answer.get("value")
-        if not isinstance(value, str):
+        if not isinstance(value, str) or "\x00" in value:
             raise invalid_response()
-    data = value.encode("utf-8")
-    if stdout_is_terminal():
-        data += b"\n"
-    write_stdout(data)
+    try:
+        data = value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise invalid_response() from None  # half a surrogate pair is not text
+    if not stdout_is_terminal():
+        write_stdout(data)
+        return
+    visible = terminal_text(value)
+    write_stdout(visible.encode("utf-8") + b"\n")
+    if len(visible) != len(value):
+        output.warn(_escaped_warning([key]))
+
+
+def _escaped_warning(keys: Sequence[str]) -> str:
+    """The one warning after values were shown on a terminal with control characters escaped."""
+    from .envpolicy import shown
+
+    count = len(keys)
+    noun = "value was" if count == 1 else "values were"
+    return (
+        f"{count} {noun} shown with control characters escaped, as \\x1b for ESC: "
+        f"{shown(keys)}. Redirect the output to a file or a pipe to write the exact bytes."
+    )
 
 
 def _links_json(links: object, context: ErrorContext) -> list[dict]:
@@ -746,11 +737,24 @@ def _github_env_file() -> Path:
     return Path(name)
 
 
-def _not_written(target: str, exc: OSError) -> SecretsError:
+def _not_written(target: str, exc: OSError | str) -> SecretsError:
     from .errors import OUTPUT_NOT_WRITTEN
 
-    reason = exc.strerror or type(exc).__name__
+    reason = exc if isinstance(exc, str) else exc.strerror or type(exc).__name__
     return SecretsError(f"Could not write {target} ({reason}).", code=OUTPUT_NOT_WRITTEN)
+
+
+def _check_output_file(output_file: Path) -> None:
+    """Refuse a -o FILE that cannot be written before anything is asked or read."""
+    import os
+
+    target = output_file.absolute()
+    if target.is_dir() and not target.is_symlink():  # a link itself is replaced
+        raise _not_written(str(output_file), "it is a directory")
+    if not target.parent.is_dir():
+        raise _not_written(str(output_file), "its directory does not exist")
+    if not os.access(target.parent, os.W_OK):
+        raise _not_written(str(output_file), "its directory is not writable")
 
 
 def _git_warning(file: Path) -> str | None:
@@ -847,9 +851,11 @@ def export(
     """Write secrets as dotenv, JSON, YAML, a Kubernetes Secret, or into a GitHub job.
 
     The output holds secret values: keep it out of version control and logs.
-    github-env adds the secrets to the environment of the later steps of a
-    GitHub Actions job and masks every value in the job's log. kubernetes
-    writes a Secret manifest for kubectl apply --server-side.
+    A file or a pipe gets the exact bytes; on a terminal, control characters
+    such as ESC are shown as escapes (\\x1b), with a warning. github-env adds
+    the secrets to the environment of the later steps of a GitHub Actions job
+    and masks every value in the job's log. kubernetes writes a Secret
+    manifest for kubectl apply --server-side.
     """
     import os
 
@@ -890,8 +896,11 @@ def export(
                     code=FORMAT_REFUSED,
                 )
             github_env = _github_env_file()
-        elif output_file is not None and os.path.lexists(output_file):
-            confirm(f"Replace {output_file}?", yes=yes)
+        elif output_file is not None:
+            # Before the read, which is audited, and before the question.
+            _check_output_file(output_file)
+            if os.path.lexists(output_file):
+                confirm(f"Replace {output_file}?", yes=yes)
         selection, api, _credential = open_selection(
             context,
             profile=profile,
@@ -917,13 +926,21 @@ def export(
                 bundle, github_env, allowed=allow_env or (), skip_invalid_names=skip_invalid_names
             )
             return
+        from .writers import stdout_is_terminal
+
+        terminal = output_file is None and stdout_is_terminal()
         if format_name == KUBERNETES:
             assert resource_name is not None
-            encoded = _encode_kubernetes(bundle, resource_name, kube_namespace)
+            encoded = _encode_kubernetes(bundle, resource_name, kube_namespace, terminal=terminal)
         else:
             from .formats import encode
 
-            encoded = encode(format_name, bundle.pairs(), skip_invalid_names=skip_invalid_names)
+            encoded = encode(
+                format_name,
+                bundle.pairs(),
+                skip_invalid_names=skip_invalid_names,
+                terminal=terminal,
+            )
         _export_file(bundle, format_name, output_file, encoded)
 
 
@@ -983,7 +1000,9 @@ def _check_kubernetes_names(resource_name: str | None, kube_namespace: str | Non
         )
 
 
-def _encode_kubernetes(bundle: Bundle, name: str, namespace: str | None) -> Encoded:
+def _encode_kubernetes(
+    bundle: Bundle, name: str, namespace: str | None, *, terminal: bool
+) -> Encoded:
     """The Secret manifest of *bundle*; the references come from the bundle answer."""
     from .formats import KubernetesTarget, encode_kubernetes
 
@@ -993,8 +1012,13 @@ def _encode_kubernetes(bundle: Bundle, name: str, namespace: str | None) -> Enco
         if isinstance(value, int) and not isinstance(value, bool)
     }
     project_ref, environment_ref = bundle.project_ref, bundle.environment_ref
-    if project_ref is None or environment_ref is None or len(revision) != len(bundle.revision):
-        raise invalid_response("bundle")
+    if (
+        project_ref is None
+        or environment_ref is None
+        or not revision
+        or len(revision) != len(bundle.revision)
+    ):
+        raise invalid_response("bundle")  # the annotations name both and every revision
     target = KubernetesTarget(
         name=name,
         namespace=namespace,
@@ -1002,12 +1026,14 @@ def _encode_kubernetes(bundle: Bundle, name: str, namespace: str | None) -> Enco
         environment_ref=environment_ref,
         revision=revision,
     )
-    return encode_kubernetes(bundle.pairs(), target)
+    return encode_kubernetes(bundle.pairs(), target, terminal=terminal)
 
 
 def _export_github_env(
     bundle: Bundle, target: Path, *, allowed: Sequence[str], skip_invalid_names: bool
 ) -> None:
+    import os
+
     from .. import output
     from .formats import encode_github_env
     from .writers import write_stdout
@@ -1018,7 +1044,13 @@ def _export_github_env(
     # The runner registers the masks before any later step can print a value.
     write_stdout(encoded.masks)
     try:
-        with open(target, "ab") as handle:
+        with open(target, "ab+") as handle:
+            # An earlier step's `printf 'A=b' >> "$GITHUB_ENV"` leaves its line open; the
+            # first block would join it, and the runner would read value lines as names.
+            if handle.seek(0, os.SEEK_END) > 0:
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    handle.write(b"\n")
             handle.write(encoded.blocks)
             handle.flush()
     except OSError as exc:
@@ -1040,6 +1072,8 @@ def _export_file(
         write_stdout(encoded.data)
         for warning in encoded.warnings:
             output.warn(warning)
+        if encoded.escaped:
+            output.warn(_escaped_warning(encoded.escaped))
         # `export > .env` creates the file with the umask, usually readable by all.
         if (mode := stdout_file_mode()) is not None and mode & 0o077:
             output.warn(
@@ -1166,18 +1200,20 @@ def run(
     """Start a program with the secrets of an environment in its environment.
 
     Put the program after --, as in: rvs secrets run --env dev -- npm start.
-    No shell is involved and values never appear on a command line. The
-    program does not receive the credentials rvs signs in with, and it exits
-    with its own status.
+    No shell is involved (on Windows, a .cmd or .bat program runs in cmd.exe)
+    and values never appear on a command line. The program does not receive
+    the credentials rvs signs in with, and it exits with its own status.
 
     With --watch, rvs checks the revisions of the environments the read
     visited (the selected one, the sources of its includes, and the
     environments its templates reference) without reading values. After a
     change it reads the secrets again, which is audited like any read, and
-    restarts the program when its variables differ: SIGTERM, then SIGKILL
-    after 10 seconds; on Windows the program is ended at once. A change
+    restarts the program when its variables differ: SIGTERM to the program,
+    then SIGKILL after 10 seconds; the program stops the processes it started.
+    On Windows the program and its processes are ended at once. A change
     elsewhere in those environments costs a read but no restart. When a read
-    fails, the program keeps its values. Ctrl-C or SIGTERM ends the watch.
+    fails, the program keeps its values; failing checks come less often, up
+    to every 5 minutes. Ctrl-C or SIGTERM ends the watch.
     """
     from ..subprocesses import exit_like
 
@@ -1200,9 +1236,9 @@ def run(
         )
         context.environment = selection.environment_label
 
-        def read() -> Bundle:
+        def read(target: Selection = selection) -> Bundle:
             return api.read_bundle(
-                selection,
+                target,
                 client_action="run",
                 recursive=recursive,
                 includes=not no_includes,
@@ -1214,12 +1250,14 @@ def run(
         allowed = allow_env or ()
         if watch:
             interval = watch_interval or WATCH_INTERVAL_DEFAULT
+            # Re-reads name the project and environment by reference, which a rename keeps.
+            pinned = _pinned(selection, bundle)
             status = _watch(
                 api,
                 context,
                 bundle,
                 argv,
-                read=read,
+                read=lambda: read(pinned),
                 allowed=allowed,
                 preserve=preserve_env,
                 interval=interval,
@@ -1227,6 +1265,17 @@ def run(
         else:
             status = _start(bundle, argv, allowed=allowed, preserve=preserve_env)
     exit_like(status)
+
+
+def _pinned(selection: Selection, bundle: Bundle) -> Selection:
+    """*selection* with the references of the project and environment *bundle* read."""
+    import dataclasses
+
+    if bundle.project_ref is None or bundle.environment_ref is None:
+        return selection
+    return dataclasses.replace(
+        selection, project=bundle.project_ref, environment=bundle.environment_ref
+    )
 
 
 def _prepare(
@@ -2238,7 +2287,9 @@ def _import_item(
         "value": entry.value,
     }
     if references == REFERENCES_TEMPLATE and "${" in entry.value:
-        item["kind"] = REFERENCES_TEMPLATE
+        from .templates import TEMPLATE
+
+        item["kind"] = TEMPLATE
     if entry.comment is not None:
         item["comment"] = entry.comment
     if create_path:
@@ -3075,10 +3126,14 @@ def _comment_line(text: object) -> str | None:
 
 
 def _example_keys(answers: Sequence[dict], *, comments: bool) -> dict[str, str | None]:
-    """Each listed key once, with its comment; a later folder's key replaces an earlier one."""
+    """Each listed key once, with its comment; a later folder's key replaces an earlier one.
+
+    Keys are compared ignoring case, as a bundle read compares them, so
+    ``DB_HOST`` in one folder and ``db_host`` in a later one give ``db_host=``.
+    """
     from .api import SECRET_KEY_RE
 
-    keys: dict[str, str | None] = {}
+    keys: dict[str, tuple[str, str | None]] = {}
     for answer in answers:
         for secret in answer["secrets"]:
             key = secret.get("key")
@@ -3086,9 +3141,24 @@ def _example_keys(answers: Sequence[dict], *, comments: bool) -> dict[str, str |
                 raise invalid_response()
             if secret.get("state") == "deleted":
                 continue
-            keys.pop(key, None)
-            keys[key] = _comment_line(secret.get("comment_first_line")) if comments else None
-    return keys
+            comment = _comment_line(secret.get("comment_first_line")) if comments else None
+            keys[key.lower()] = (key, comment)
+    return dict(keys.values())
+
+
+def _hidden_includes(answers: Sequence[dict]) -> int:
+    """The includes that hide their keys, each counted once across the listings.
+
+    A recursive listing of a folder lists the includes of its subfolders too,
+    so ``--path /a --path /a/b --recursive`` shows /a/b's includes twice.
+    """
+    hidden: set[tuple[object, ...]] = set()
+    for answer in answers:
+        for item in answer.get("includes") or []:
+            if item.get("keys_hidden"):
+                source = obj(item.get("source"))
+                hidden.add((item.get("path"), source.get("environment_ref"), source.get("path")))
+    return len(hidden)
 
 
 def _example_bytes(keys: dict[str, str | None]) -> bytes:
@@ -3144,8 +3214,10 @@ def example_env(
                 code=USAGE_INVALID,
             )
         _check_paths(paths)
-        if output_file is not None and os.path.lexists(output_file):
-            confirm(f"Replace {output_file}?", yes=yes)
+        if output_file is not None:
+            _check_output_file(output_file)
+            if os.path.lexists(output_file):
+                confirm(f"Replace {output_file}?", yes=yes)
         selection, api, _credential = open_selection(
             context,
             profile=profile,
@@ -3168,12 +3240,7 @@ def example_env(
             for folder in dict.fromkeys(selection.paths)
         ]
         keys = _example_keys(answers, comments=not no_comments)
-        hidden = sum(
-            1
-            for answer in answers
-            for item in answer.get("includes") or []
-            if item.get("keys_hidden")
-        )
+        hidden = _hidden_includes(answers)
         warnings: list[str] = []
         if hidden:
             noun = "include hides its keys" if hidden == 1 else "includes hide their keys"

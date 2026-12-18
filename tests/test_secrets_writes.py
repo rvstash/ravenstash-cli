@@ -11,7 +11,7 @@ from rvs.cli import app
 from rvs.secrets import changes, commands
 from rvs.secrets import context as context_mod
 from rvs.secrets.selection import Selection
-from secrets_fakes import DEV_REF, PERSONAL_PAT, PROJECT_REF
+from secrets_fakes import DEV_REF, PERSONAL_PAT, PROJECT_REF, stderr_json, stdout_json
 from typer.testing import CliRunner
 
 
@@ -43,16 +43,6 @@ def terminal(monkeypatch) -> None:
 def invoke(*arguments: str, json_output: bool = False, input: str | bytes | None = None):
     root = ["--json"] if json_output else []
     return runner.invoke(app, [*root, "secrets", *arguments], input=input)
-
-
-def stderr_json(result) -> dict:
-    return json.loads([line for line in result.stderr.splitlines() if line.startswith("{")][-1])
-
-
-def stdout_json(result) -> dict:
-    lines = result.stdout.splitlines()
-    assert len(lines) == 1, result.stdout
-    return json.loads(lines[0])
 
 
 def paths(fake: FakeSecretsApi) -> list[str]:

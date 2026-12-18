@@ -23,7 +23,7 @@ from .errors import IMPORT_INVALID, SecretsError
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
 
 
 DOTENV = "dotenv"
@@ -52,6 +52,8 @@ _AFTER_QUOTE = re.compile(r"[ \t]*(?:#[^\n]*)?(?=\n|$)")
 _COMMENT_START = re.compile(r"[ \t]#")
 _DOUBLE_QUOTED_ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
 _YAML_NULLS = frozenset({"", "~", "null", "Null", "NULL"})
+# Line breaks YAML 1.1 readers accept besides CR and LF; a YAML 1.2 reader keeps them.
+_YAML_LINE_BREAK = re.compile("[\x85\u2028\u2029]")
 
 
 @dataclass(frozen=True)
@@ -73,12 +75,19 @@ class Parsed:
 
 
 def invalid(
-    message: str, *, reason: str, line: int | None = None, key: str | None = None
+    message: str,
+    *,
+    reason: str,
+    line: int | None = None,
+    key: str | None = None,
+    entry: int | None = None,
 ) -> SecretsError:
-    """An ``ImportInvalid`` refusal: ``{line?, key?, reason}`` in its details, never a value."""
+    """An ``ImportInvalid`` refusal: ``{line?, entry?, key?, reason}`` in its details, never a value."""
     details: dict[str, object] = {"reason": reason}
     if line is not None:
         details["line"] = line
+    if entry is not None:
+        details["entry"] = entry
     if key is not None:
         details["key"] = key
     return SecretsError(message, code=IMPORT_INVALID, details=details)
@@ -130,12 +139,24 @@ def _check_key(key: object, *, line: int | None = None, entry: int | None = None
     if isinstance(key, str) and SECRET_KEY_RE.fullmatch(key):
         return key
     # A key that breaks the grammar may be part of a value: it is never shown.
-    where = f"Line {line}" if line is not None else f"Entry {entry}" if entry else "A key"
+    where = f"Line {line}" if line is not None else f"Entry {entry}" if entry else "The file"
     raise invalid(
         f"{where} has a key that is not a secret name (up to 255 letters, digits, '_', '.' "
         "or '-', starting with a letter or '_').",
         reason="key_invalid",
         line=line,
+        entry=entry,
+    )
+
+
+def _not_text(what: str, key: str, line: int | None) -> SecretsError:
+    at = f" (line {line})" if line is not None else ""
+    return invalid(
+        f"The {what} of {key}{at} holds an unpaired surrogate escape such as \\ud800, "
+        "which is not text.",
+        reason="not_utf8",
+        line=line,
+        key=key,
     )
 
 
@@ -148,7 +169,11 @@ def _check_value(key: str, value: str, line: int | None) -> None:
             line=line,
             key=key,
         )
-    size = len(value.encode("utf-8"))
+    try:
+        size = len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        # JSON and YAML escapes can spell one half of a surrogate pair.
+        raise _not_text("value", key, line) from None
     if size > MAX_VALUE_BYTES:
         raise invalid(
             f"The value of {key}{at} is {size:,} bytes; the limit is {MAX_VALUE_BYTES:,}.",
@@ -156,6 +181,14 @@ def _check_value(key: str, value: str, line: int | None) -> None:
             line=line,
             key=key,
         )
+
+
+def _is_text(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def check_entries(entries: Sequence[Entry]) -> None:
@@ -169,6 +202,8 @@ def check_entries(entries: Sequence[Entry]) -> None:
     seen: dict[str, Entry] = {}
     for entry in entries:
         _check_value(entry.key, entry.value, entry.line)
+        if entry.comment is not None and not _is_text(entry.comment):
+            raise _not_text("comment", entry.key, entry.line)
         if entry.comment is not None and len(entry.comment) > MAX_COMMENT_CHARACTERS:
             raise invalid(
                 f"The comment of {entry.key} is longer than {MAX_COMMENT_CHARACTERS:,} characters.",
@@ -546,17 +581,40 @@ def parse_yaml(text: str) -> Parsed:
     tags, merge keys, nesting, a null value, and further documents are refused;
     so are names repeated ignoring case, which a YAML reader would merge.
     """
+    if (found := _YAML_LINE_BREAK.search(text)) is not None:
+        character = found.group()
+        line = text.count("\n", 0, found.start()) + 1
+        raise invalid(
+            f"Line {line} holds a raw U+{ord(character):04X} line break, which YAML "
+            f"readers handle differently; write it as \\u{ord(character):04x} inside a "
+            "double-quoted value.",
+            reason="line_break",
+            line=line,
+        )
+    return Parsed(_yaml_entries(_yaml_events(text)), YAML_SHAPE)
+
+
+def _yaml_events(text: str) -> Iterator[Any]:
+    """Parse events one at a time, so a refusal stops the parser at the first problem.
+
+    The pure-Python scanner slows down sharply on deep flow nesting, which the
+    first nested event already refuses.
+    """
     import yaml
 
-    try:
-        events = list(yaml.parse(text, Loader=yaml.SafeLoader))
-    except yaml.YAMLError as exc:
-        mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
-        line = mark.line + 1 if mark is not None else None
-        # The parser's own text quotes the document, so it is never shown.
-        where = f"Line {line}" if line is not None else "The file"
-        raise invalid(f"{where} is not valid YAML.", reason="syntax", line=line) from None
-    return Parsed(_yaml_entries(events), YAML_SHAPE)
+    events = yaml.parse(text, Loader=yaml.SafeLoader)
+    while True:
+        try:
+            event = next(events)
+        except StopIteration:
+            return
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
+            line = mark.line + 1 if mark is not None else None
+            # The parser's own text quotes the document, so it is never shown.
+            where = f"Line {line}" if line is not None else "The file"
+            raise invalid(f"{where} is not valid YAML.", reason="syntax", line=line) from None
+        yield event
 
 
 def _line(event: Any) -> int:

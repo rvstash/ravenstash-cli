@@ -20,8 +20,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..runtime.tools import find_program
-from ..subprocesses import child_environment, exit_like, spawn_and_wait, terminate_after_cleanup
+from ..subprocesses import (
+    child_environment,
+    exit_like,
+    find_program,
+    spawn_and_wait,
+    terminate_after_cleanup,
+)
 from .errors import MESH_CLIENT_NOT_FOUND, CodeError
 
 

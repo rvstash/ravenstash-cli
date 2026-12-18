@@ -9,6 +9,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NoReturn
 
+# The usage and confirmation codes are shared by every product group.
+from ..groups import CONFIRMATION_REQUIRED as CONFIRMATION_REQUIRED
+from ..groups import EXIT_USAGE
+from ..groups import USAGE_INVALID as USAGE_INVALID
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -16,7 +21,6 @@ if TYPE_CHECKING:
     from ..client import ApiError
 
 
-USAGE_EXIT_CODE = 2
 SUPPORT_EMAIL = "support@ravenstash.com"
 
 # Codes rvs raises itself.
@@ -28,16 +32,13 @@ LINK_NOT_TRUSTED = "LinkNotTrusted"
 TRUST_NOT_RECORDED = "TrustNotRecorded"
 LINK_NOT_WRITTEN = "LinkNotWritten"
 LINKED_ENVIRONMENT_RESTRICTED = "LinkedEnvironmentRestricted"
-CONFIRMATION_REQUIRED = "ConfirmationRequired"
 CANCELLED = "Cancelled"
 NETWORK_ERROR = "NetworkError"
 INVALID_RESPONSE = "InvalidResponse"
 NOT_FOUND = "NotFound"
-USAGE_INVALID = "UsageInvalid"
 KEY_INVALID = "KeyInvalid"
 PROTECTED_VARIABLE = "ProtectedVariable"
 FORMAT_REFUSED = "FormatRefused"
-ENVIRONMENT_TOO_LARGE = "EnvironmentTooLarge"
 OUTPUT_NOT_WRITTEN = "OutputNotWritten"
 VALUE_ON_COMMAND_LINE = "ValueOnCommandLine"
 INPUT_INVALID = "InputInvalid"
@@ -96,7 +97,7 @@ def invalid_response(what: str = "secrets management response") -> SecretsError:
 
 def usage_error(message: str, *, code: str) -> SecretsError:
     """A command line that cannot work as given: exit status 2."""
-    return SecretsError(message, code=code, exit_code=USAGE_EXIT_CODE)
+    return SecretsError(message, code=code, exit_code=EXIT_USAGE)
 
 
 @dataclass

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from rvs.secrets import formats
+from rvs.secrets import formats, writers
 from rvs.secrets.errors import SecretsError
 
 
@@ -231,6 +231,17 @@ def test_dotenv_export_refuses_or_skips_names_that_are_not_posix() -> None:
     ]
 
 
+def test_the_run_warning_names_only_the_keys_written() -> None:
+    pairs = [("DYLD_X.y", "1"), ("LD_PRELOAD", "2"), ("OK", "3")]
+
+    encoded = formats.encode("dotenv-export", pairs, skip_invalid_names=True)
+
+    [skipped, refused] = encoded.warnings
+    assert skipped.startswith("Skipped 1 secret")
+    assert "LD_PRELOAD" in refused
+    assert "DYLD_X.y" not in refused
+
+
 def test_yaml_escapes_controls_separators_and_the_byte_order_mark() -> None:
     assert formats.yaml_scalar('\\"\n\r\t') == '"\\\\\\"\\n\\r\\t"'
     assert formats.yaml_scalar("\x00\x1b\x7f\x85\x9f") == '"\\u0000\\u001B\\u007F\\u0085\\u009F"'
@@ -305,6 +316,178 @@ def test_a_bundle_at_the_value_cap_survives_every_format(tmp_path: Path) -> None
         [(key, lf_only) for key, _value in pairs], allowed=(), skip_invalid_names=False
     )
     assert runner_environment(encoded.blocks.decode()) == {key: lf_only for key, _value in pairs}
+
+
+# ── on a terminal ─────────────────────────────────────────────────────────────
+
+ACTED_ON = frozenset(map(chr, writers.TERMINAL_CONTROLS))
+BIDI = frozenset(map(chr, writers.BIDI_CONTROLS))
+LONE_CR = re.compile("\r(?!\n)")
+
+
+def held_controls(text: str) -> set[str]:
+    """The characters of *text* a terminal acts on, a carriage return alone as "\r"."""
+    return (set(text) & ACTED_ON) | ({"\r"} if LONE_CR.search(text) else set())
+
+
+def test_terminal_text_escapes_each_control_a_terminal_acts_on() -> None:
+    clipboard = "\x1b]52;c;aGk=\x07"
+
+    assert writers.terminal_text(clipboard) == "\\x1b]52;c;aGk=\\x07"
+    assert (
+        writers.terminal_text("\x00\x1f\x7f\x80\x9b\x9f") == "\\x00\\x1f\\x7f\\u0080\\u009b\\u009f"
+    )
+    assert writers.terminal_text("\u202a\u202e\u2066\u2069") == "\\u202a\\u202e\\u2066\\u2069"
+    assert BIDI == {*map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
+    assert ACTED_ON == (
+        {*map(chr, range(0x20)), *map(chr, range(0x7F, 0xA0)), *BIDI} - {"\t", "\n", "\r"}
+    )
+    for character in ACTED_ON:
+        assert not held_controls(writers.terminal_text(character))
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("a\rb", "a\\x0db"),
+        ("a\r", "a\\x0d"),
+        ("\r\r\n", "\\x0d\r\n"),
+        ("a\r\nb\r\n", "a\r\nb\r\n"),
+        ("a\n\rb", "a\n\\x0db"),
+    ],
+)
+def test_terminal_text_escapes_a_carriage_return_only_without_a_line_feed(
+    text: str, shown: str
+) -> None:
+    assert writers.terminal_text(text) == shown
+
+
+def test_terminal_text_keeps_tabs_line_breaks_and_printable_text() -> None:
+    kept = "".join(map(chr, range(0x20, 0x7F))) + "\t\n\r\n\xa0\u00e9\u200f\u2028\U0001f511"
+
+    assert writers.terminal_text(kept) == kept
+
+
+@pytest.mark.parametrize(
+    ("format_name", "escaped"),
+    [
+        ("dotenv", ["M_ESC", "N_BEL", "Q_RTL", "T_DEL_C1"]),
+        # dotenv writes a carriage return as \r itself; dotenv-export writes it as it is.
+        ("dotenv-export", ["H_CR", "M_ESC", "N_BEL", "Q_RTL", "T_DEL_C1"]),
+    ],
+)
+def test_a_terminal_is_shown_dotenv_controls_as_escapes(
+    format_name: str, escaped: list[str]
+) -> None:
+    exact = formats.encode(format_name, CANARIES, skip_invalid_names=True)
+    shown = formats.encode(format_name, CANARIES, skip_invalid_names=True, terminal=True)
+
+    text = shown.data.decode("utf-8")
+    assert shown.escaped == escaped
+    assert held_controls(text) == set()
+    assert "\\x1b[31mred\\x1b[0m" in text
+    assert "\\x07" in text
+    assert "\\x7f\\u0085" in text
+    assert "\\u202eabc\u200f" in text
+    assert ("export G_CRLF='a\r\nb'" in text) is (format_name == "dotenv-export")
+    assert text == writers.terminal_text(exact.data.decode("utf-8"))
+    assert (shown.count, shown.skipped, shown.warnings) == (
+        exact.count,
+        exact.skipped,
+        exact.warnings,
+    )
+    assert exact.escaped == []
+    assert exact.data == GOLDEN[format_name].encode("utf-8")
+
+
+def test_dotenv_export_on_a_terminal_escapes_only_a_lone_carriage_return() -> None:
+    shown = formats.encode(
+        "dotenv-export",
+        [("A", "a\tb"), ("B", "1\n2\n"), ("C", "a\r\nb"), ("D", "a\rb"), ("E", "a\r")],
+        skip_invalid_names=False,
+        terminal=True,
+    )
+
+    assert shown.data == (
+        b"export A='a\tb'\nexport B='1\n2\n'\nexport C='a\r\nb'\n"
+        b"export D='a\\x0db'\nexport E='a\\x0d'\n"
+    )
+    assert shown.escaped == ["D", "E"]
+
+
+def test_dotenv_on_a_terminal_counts_no_carriage_return_it_escapes_itself() -> None:
+    shown = formats.encode("dotenv", [("D", "a\rb")], skip_invalid_names=False, terminal=True)
+
+    assert shown.data == b'D="a\\rb"\n'
+    assert shown.escaped == []
+
+
+def test_the_escaped_values_are_only_those_written() -> None:
+    shown = formats.encode(
+        "dotenv-export",
+        [("a.dotted", "\x1b"), ("B", "\x9b"), ("a", "\x00"), ("C", "\u2067")],
+        skip_invalid_names=True,
+        terminal=True,
+    )
+
+    assert shown.escaped == ["a", "B", "C"]
+    assert shown.data == b"export a='\\x00'\nexport B='\\u009b'\nexport C='\\u2067'\n"
+
+
+def test_a_terminal_is_shown_json_del_c1_and_bidi_controls_as_json_escapes() -> None:
+    exact = formats.encode("json", CANARIES, skip_invalid_names=False)
+    shown = formats.encode("json", CANARIES, skip_invalid_names=False, terminal=True)
+
+    # json.dumps escapes the C0 controls, but writes DEL, C1 and bidi controls as they are.
+    assert held_controls(exact.data.decode("utf-8")) == {"\x7f", "\x85", "\u202e"}
+    assert held_controls(shown.data.decode("utf-8")) == set()
+    assert '"T_DEL_C1": "\\u007f\\u0085"' in shown.data.decode("utf-8")
+    assert '"Q_RTL": "\\u202eabc\u200f"' in shown.data.decode("utf-8")
+    assert json.loads(shown.data) == json.loads(exact.data) == dict(CANARIES)
+    assert shown.escaped == []
+
+
+def test_a_terminal_is_shown_yaml_bidi_controls_as_yaml_escapes() -> None:
+    exact = formats.encode("yaml", CANARIES, skip_invalid_names=False)
+    shown = formats.encode("yaml", CANARIES, skip_invalid_names=False, terminal=True)
+
+    # YAML escapes every C0 and C1 control and DEL, but not the bidi controls.
+    assert held_controls(exact.data.decode("utf-8")) == {"\u202e"}
+    assert held_controls(shown.data.decode("utf-8")) == set()
+    assert '"Q_RTL": "\\u202Eabc\u200f"' in shown.data.decode("utf-8")
+    assert yaml.safe_load(shown.data) == yaml.safe_load(exact.data) == dict(CANARIES)
+    assert shown.escaped == []
+
+
+def test_a_terminal_is_shown_kubernetes_bidi_controls_as_yaml_escapes() -> None:
+    target = dataclasses.replace(KUBERNETES_TARGET, project_ref="sp_\u202eabc")
+    exact = formats.encode_kubernetes(CANARIES, target)
+    shown = formats.encode_kubernetes(CANARIES, target, terminal=True)
+
+    assert held_controls(exact.data.decode("utf-8")) == {"\u202e"}
+    assert held_controls(shown.data.decode("utf-8")) == set()
+    assert yaml.safe_load(shown.data) == yaml.safe_load(exact.data)
+    assert shown.escaped == []
+    assert formats.encode_kubernetes(CANARIES, KUBERNETES_TARGET, terminal=True).data == (
+        formats.encode_kubernetes(CANARIES, KUBERNETES_TARGET).data
+    )
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("format_name", ["dotenv", "dotenv-export", "json", "yaml"])
+def test_no_terminal_output_holds_a_control_a_terminal_acts_on(seed: int, format_name: str) -> None:
+    pairs = random_values(seed)
+
+    shown = formats.encode(format_name, pairs, skip_invalid_names=False, terminal=True)
+
+    assert held_controls(shown.data.decode("utf-8")) == set()
+    if format_name == "dotenv-export":
+        held = sorted(key for key, value in pairs if held_controls(value))
+    elif format_name == "dotenv":
+        held = sorted(key for key, value in pairs if set(value) & ACTED_ON)
+    else:
+        held = []
+    assert shown.escaped == held
 
 
 # ── github-env ────────────────────────────────────────────────────────────────
@@ -554,16 +737,18 @@ def test_kubernetes_refuses_keys_over_253_characters_by_name_only() -> None:
     assert PLANTED not in str(raised.value)
 
 
-def test_kubernetes_refuses_a_manifest_over_one_mebibyte() -> None:
-    # Base64 turns 3 bytes into 4: 12 values of 65,536 bytes take about 1,048,700 bytes.
-    pairs = [(f"BIG_{index:02d}", PLANTED[0] * 65_536) for index in range(12)]
-    assert len(formats.encode_kubernetes(pairs[:11], KUBERNETES_TARGET).data) < 1_048_576
+def test_kubernetes_refuses_values_over_one_mebibyte() -> None:
+    # The API server counts decoded bytes: 16 values of 65,536 bytes fill 1 MiB exactly,
+    # though the base64 manifest is about 1.4 MB.
+    pairs = [(f"BIG_{index:02d}", PLANTED[0] * 65_536) for index in range(16)]
+    assert len(formats.encode_kubernetes(pairs, KUBERNETES_TARGET).data) > 1_048_576
 
     with pytest.raises(SecretsError) as raised:
-        formats.encode_kubernetes(pairs, KUBERNETES_TARGET)
+        formats.encode_kubernetes([*pairs, ("ONE_MORE", "x")], KUBERNETES_TARGET)
 
     assert (raised.value.code, raised.value.exit_code) == ("FormatRefused", 1)
-    assert "at most 1,048,576 bytes in one Secret" in str(raised.value)
+    assert "would take 1,048,577 bytes" in str(raised.value)
+    assert "at most 1,048,576 bytes of values in one Secret" in str(raised.value)
 
 
 @pytest.mark.parametrize(

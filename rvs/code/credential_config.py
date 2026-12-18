@@ -15,7 +15,7 @@ import subprocess
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from ..runtime.tools import find_program
+from ..subprocesses import find_program
 from .hostconfig import base_url_origin
 
 

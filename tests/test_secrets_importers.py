@@ -494,6 +494,48 @@ def test_yaml_refusals(text: str, reason: str, line: int) -> None:
     assert error.details["line"] == line
 
 
+@pytest.mark.parametrize("character", ["\x85", "\u2028", "\u2029"])
+def test_raw_unicode_line_breaks_in_yaml_are_refused(character: str) -> None:
+    # YAML 1.1 readers turn them into a space or a line feed; 1.2 readers keep them.
+    error = refusal(f"A: '1'\nB: \"a{character}b\"\n", importers.YAML)
+
+    assert error.details == {"reason": "line_break", "line": 2}
+    assert f"\\u{ord(character):04x}" in str(error)
+
+
+def test_deep_yaml_nesting_is_refused_at_once() -> None:
+    import time
+
+    started = time.monotonic()
+    error = refusal("A: " + "[" * 500_000, importers.YAML)
+
+    assert error.details["reason"] == "nested"
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize(
+    ("text", "format_name"),
+    [
+        ('{"A": "\\ud800"}', importers.JSON),
+        ('[{"key": "A", "value": "\\udfff"}]', importers.JSON),
+        ('[{"key": "A", "value": "x", "comment": "\\ud800"}]', importers.JSON),
+        ('A: "\\ud800"\n', importers.YAML),
+    ],
+)
+def test_an_unpaired_surrogate_escape_is_refused(text: str, format_name: str) -> None:
+    error = refusal(text, format_name)
+
+    assert error.details["reason"] == "not_utf8"
+    assert error.details["key"] == "A"
+
+
+def test_a_json_name_that_is_not_a_key_names_the_file_or_the_entry() -> None:
+    assert str(refusal('{"1A": "x"}', importers.JSON)).startswith("The file has a key")
+    error = refusal('[{"key": "A", "value": "x"}, {"key": "1A", "value": "x"}]', importers.JSON)
+    assert str(error).startswith("Entry 2 has a key")
+    assert error.details == {"reason": "key_invalid", "entry": 2}
+
+
 def test_yaml_anchors_and_aliases_are_refused_where_they_appear() -> None:
     assert refusal("A: '1'\nB: &y '2'\n", importers.YAML).details == {
         "reason": "anchor",

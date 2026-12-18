@@ -23,6 +23,7 @@ from secrets_fakes import (
     api_error,
     assertion,
     signed_in,
+    stderr_json,
     write_profile,
 )
 from typer.testing import CliRunner
@@ -62,10 +63,6 @@ def terminal(monkeypatch) -> None:
 def init(*arguments: str, json_output: bool = False, input: str | None = None):
     root = ["--json"] if json_output else []
     return runner.invoke(app, [*root, "secrets", "init", *arguments], input=input)
-
-
-def stderr_json(result) -> dict:
-    return json.loads([line for line in result.stderr.splitlines() if line.startswith("{")][-1])
 
 
 def linked(directory: Path) -> link_mod.Link:

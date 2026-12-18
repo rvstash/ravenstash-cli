@@ -259,12 +259,10 @@ def test_a_simulated_windows_merge_ignores_case() -> None:
     inherited = {
         "Path": r"C:\Windows",
         "DB_HOST": "inherited",
-        "RVS_TOKEN": "not here: child_environment removes it",
         "rvs_secrets_trust_link": "1",
         "Rvs_Oci_Credential_File": "x",
         "RVS_AUTH": "token",
     }
-    inherited.pop("RVS_TOKEN")
 
     child = envpolicy.windows_environment(
         [("db_host", "secret"), ("New", "n")], preserve=False, inherited=inherited

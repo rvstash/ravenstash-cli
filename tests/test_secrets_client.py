@@ -548,3 +548,16 @@ def test_invalid_responses_are_refused(token: FakeSecretsApi, reply: httpx.Respo
         SecretsApi(_client()).projects()
 
     assert failure.value.code == "InvalidResponse"
+
+
+@pytest.mark.parametrize("value", ["a\x00b", "\ud800", "x\udfff"])
+def test_a_bundle_value_that_is_not_text_is_refused(value: str) -> None:
+    from rvs.secrets.api import parse_bundle
+    from rvs.secrets.errors import SecretsError
+
+    payload = {"entries": [{"key": "A", "value": value, "path": "/"}]}
+
+    with pytest.raises(SecretsError) as failure:
+        parse_bundle(payload)
+
+    assert failure.value.code == "InvalidResponse"

@@ -221,6 +221,67 @@ def test_a_failed_read_keeps_the_values_until_the_next_change(capsys) -> None:
     assert checks.read_count == 2
     err = flat(capsys.readouterr().err)
     assert "The secrets changed, but reading them failed:" in err
+    assert "The program keeps its values until the next change." in err
+
+
+def test_a_read_that_fails_for_a_passing_reason_is_tried_again(capsys) -> None:
+    checks = Checks(
+        StubApi([listing(dev=8), listing(dev=8), listing(dev=8)]),
+        reads=[
+            httpx.ConnectError("refused"),
+            ApiError(503, {"code": "Unavailable"}),
+            bundle({DEV_REF: 8}, ("TOKEN", "two")),
+        ],
+    )
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+    assert watch.delay == 10
+    assert watch.check() is None
+    assert watch.delay == 20  # the wait doubles while checks fail
+    child = watch.check()
+
+    assert child is not None and child.variables == {"TOKEN": "two"}
+    assert watch.delay == 10
+    assert checks.read_count == 3
+    err = flat(capsys.readouterr().err)
+    assert err.count("reading them failed") == 1
+    assert "rvs tries again in 10 seconds" in err
+    assert "Read the changed secrets." in err
+
+
+def test_failing_checks_back_off_up_to_five_minutes() -> None:
+    failure = httpx.ConnectError("refused")
+    checks = Checks(StubApi([failure] * 8 + [listing(dev=7)]), reads=[])
+    watch = checks.watch(("TOKEN", "one"))
+
+    delays = []
+    for _ in range(9):
+        watch.check()
+        delays.append(watch.delay)
+
+    assert delays == [10, 20, 40, 80, 160, 300, 300, 300, 10]
+
+
+def test_a_retry_after_is_capped_at_five_minutes() -> None:
+    limited = ApiError(429, {"code": "RateLimited"}, retry_after=86_400)
+    checks = Checks(StubApi([limited]), reads=[])
+    watch = checks.watch(("TOKEN", "one"))
+
+    watch.check()
+
+    assert watch.delay == watch_mod.BACKOFF_MAX_SECONDS
+
+
+def test_an_environment_that_drops_out_of_the_project_is_reported_once(capsys) -> None:
+    checks = Checks(StubApi([listing(staging=1), listing(staging=1), listing(dev=7)]), reads=[])
+    watch = checks.watch(("TOKEN", "one"))
+
+    for _ in range(3):
+        assert watch.check() is None
+
+    err = flat(capsys.readouterr().err)
+    assert err.count(f"The project no longer lists the environment {DEV_REF}") == 1
     assert "The program keeps its values." in err
 
 
@@ -253,12 +314,13 @@ def test_a_failing_check_warns_once_and_honors_a_long_retry_after(capsys) -> Non
     assert watch.check() is None
     assert watch.delay == 30
     assert watch.check() is None
-    assert watch.delay == 10
+    assert watch.delay == 20
     assert watch.check() is None
+    assert watch.delay == 10
 
     err = flat(capsys.readouterr().err)
     assert err.count("Cannot check the secrets for changes") == 1
-    assert "rvs tries again every 30 seconds" in err
+    assert "rvs tries again in 30 seconds" in err
     assert "Checking the secrets for changes again." in err
 
 
@@ -381,7 +443,12 @@ def supervise(script: tuple[Path, Path], first: dict[str, str], watch: ScriptedW
 
 @POSIX
 def test_a_program_that_exits_on_its_own_ends_the_watch(script) -> None:
-    watch = ScriptedWatch([{"MODE": "wait"}])
+    def late_change() -> dict[str, str]:
+        # Only on a slow machine is there a check before the program exits.
+        time.sleep(2)
+        return {"MODE": "wait"}
+
+    watch = ScriptedWatch([late_change])
 
     status, restarts, log = supervise(script, {"MODE": "exit", "CODE": "3"}, watch)
 
@@ -398,6 +465,63 @@ def test_a_change_restarts_the_program_with_its_new_environment(script) -> None:
     assert status == ChildStatus(exit_code=0)
     assert restarts == ["restart"]
     assert log == ["start wait", "start exit"]
+
+
+@POSIX
+def test_rvs_stops_the_program_when_it_ends_unexpectedly(script) -> None:
+    # Writing the restart note fails, as with a closed standard error.
+    program, log = script
+    watch = ScriptedWatch([{"MODE": "wait"}], log=log)
+    started: list[Any] = []
+
+    def start(environment: dict[str, str]):
+        process = watch_mod.start_program(
+            [sys.executable, str(program), str(log)], {**os.environ, **environment}
+        )
+        started.append(process)
+        return process
+
+    def restarting() -> None:
+        raise BrokenPipeError(32, "Broken pipe")
+
+    with pytest.raises(BrokenPipeError):
+        watch_mod.supervise(start, {"MODE": "wait"}, watch, restarting=restarting)
+
+    [process] = started
+    assert process.returncode is not None
+
+
+def test_a_windows_restart_ends_the_program_with_the_processes_it_started(
+    monkeypatch, tmp_path: Path
+) -> None:
+    taskkill = tmp_path / "System32" / "taskkill.exe"
+    taskkill.parent.mkdir()
+    taskkill.write_bytes(b"")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    ran: list[list[str]] = []
+
+    def run(argv, **kwargs):
+        assert "env" in kwargs
+        ran.append(argv)
+
+    @dataclass
+    class Process:
+        pid: int = 4242
+        terminated: bool = False
+
+        def poll(self) -> int | None:
+            return None
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    monkeypatch.setattr(watch_mod.subprocess, "run", run)
+    process = Process()
+
+    watch_mod._end_tree(process)  # type: ignore[arg-type]
+
+    assert ran == [[str(taskkill), "/T", "/F", "/PID", "4242"]]
+    assert process.terminated  # the program itself, whatever taskkill did
 
 
 @POSIX
@@ -489,7 +613,8 @@ def test_sigusr1_reaches_the_running_program(script) -> None:
 
 
 @POSIX
-def test_as_pid_1_the_loop_reaps_orphans_and_waits_by_polling(monkeypatch, script) -> None:
+def test_as_pid_1_the_loop_waits_by_polling_and_still_kills_on_timeout(monkeypatch, script) -> None:
+    # Reaping a real orphan would need rvs to be PID 1 or a subreaper.
     monkeypatch.setattr(watch_mod.os, "getpid", lambda: 1)
     watch = ScriptedWatch([{"MODE": "exit", "CODE": "4"}])
 
@@ -622,8 +747,15 @@ def test_run_watch_restarts_the_program_when_a_revision_grows(
     assert log.read_text().splitlines() == ["one", "two"]
     assert paths(token).count("bundle") == 2
     assert "The secrets changed; restarting" in flat(result.output)
-    for body in [b for b in token.bodies() if b and "client_action" in b]:
+    reads = [b for b in token.bodies() if b and "client_action" in b]
+    for body in reads:
         assert body["client_action"] == "run"
+    # The first read names the environment as given; a re-read by reference, which a
+    # rename keeps.
+    assert [(body["project"], body["environment"]) for body in reads] == [
+        (PROJECT_REF, "dev"),
+        (PROJECT_REF, DEV_REF),
+    ]
 
 
 @POSIX

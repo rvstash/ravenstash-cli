@@ -538,13 +538,27 @@ def test_usage_errors_follow_root_json(arguments: list[str], message: str) -> No
     assert error["level"] == "error"
     assert error["code"] == "UsageInvalid"
     assert error["message"].startswith(message)
+    # The shared product group ends the message with the next step.
+    assert error["message"].endswith(" --help` for usage.")
+    assert "Run `rvs secrets" in error["message"]
 
 
-def test_a_group_without_a_command_still_prints_its_help_under_json() -> None:
+@pytest.mark.parametrize(
+    ("arguments", "listed"),
+    [
+        (["--json", "secrets", "folder"], "create"),
+        (["--json", "secrets"], "folder"),
+        (["secrets"], "folder"),
+    ],
+)
+def test_a_group_without_a_command_prints_its_help_and_exits_0(
+    arguments: list[str], listed: str
+) -> None:
     from rvs.cli import app
     from typer.testing import CliRunner
 
-    result = CliRunner().invoke(app, ["--json", "secrets", "folder"])
+    result = CliRunner().invoke(app, arguments)
 
+    assert result.exit_code == 0, result.output
     assert "{" not in result.stderr
-    assert "create" in result.stdout
+    assert listed in result.stdout

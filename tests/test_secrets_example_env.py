@@ -113,6 +113,38 @@ def test_each_path_is_listed_and_a_later_one_replaces_a_key(token: FakeSecretsAp
     assert [body["path"] for _route, body in requested(token)] == ["/", "/api"]
 
 
+def test_keys_that_differ_only_by_case_are_written_once(token: FakeSecretsApi) -> None:
+    # A bundle read compares keys ignoring case: the later folder's spelling wins.
+    token.replies = [
+        listing("/", secret_row("DB_HOST", comment_first_line="root")),
+        listing("/api", secret_row("db_host", "/api", comment_first_line="api")),
+    ]
+
+    result = invoke(*SELECT, "--path", "/", "--path", "/api")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "# api\ndb_host=\n"
+
+
+def test_an_include_listed_twice_is_counted_once(token: FakeSecretsApi) -> None:
+    hidden = {
+        "path": "/a/b",
+        "position": 1,
+        "source": {"environment_ref": STAGING_REF, "path": "/"},
+        "keys_hidden": True,
+    }
+    # A recursive listing of /a lists /a/b's includes too.
+    token.replies = [
+        listing("/a", secret_row("A", "/a"), includes=[hidden]),
+        listing("/a/b", secret_row("B", "/a/b"), includes=[hidden]),
+    ]
+
+    result = invoke(*SELECT, "--path", "/a", "--path", "/a/b", "--recursive")
+
+    assert result.exit_code == 0, result.output
+    assert "1 include hides its keys from you" in " ".join(result.stderr.split())
+
+
 def test_hidden_include_keys_are_reported(token: FakeSecretsApi) -> None:
     hidden = {
         "path": "/",

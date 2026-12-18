@@ -168,6 +168,17 @@ def check_key(key: str) -> str:
     return key
 
 
+def _is_text(value: str) -> bool:
+    """Whether *value* encodes as UTF-8: a JSON escape can spell half a surrogate pair."""
+    if value.isascii():
+        return True
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def parse_bundle(payload: dict[str, Any]) -> Bundle:
     """Check a bundle answer's shape; messages never contain a value."""
     entries = payload.get("entries")
@@ -184,6 +195,7 @@ def parse_bundle(payload: dict[str, Any]) -> Bundle:
             or not isinstance(value, str)
             or "\x00" in value
             or not isinstance(path, str)
+            or not _is_text(value)
         ):
             raise invalid_response("bundle")
         parsed.append(BundleEntry(key, value, path))

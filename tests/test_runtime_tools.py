@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import pytest
+from rvs import subprocesses
 from rvs.runtime import tools
 
 
@@ -30,7 +31,7 @@ def test_find_program_searches_only_absolute_path_entries(monkeypatch, tmp_path:
     entries = ["", os.curdir, "bin", str(tmp_path / "missing"), str(tmp_path / "path-bin")]
     monkeypatch.setenv("PATH", os.pathsep.join(entries))
 
-    found = tools.find_program(NAME)
+    found = subprocesses.find_program(NAME)
 
     assert found is not None and os.path.isabs(found)
     assert os.path.samefile(found, expected)
@@ -43,7 +44,7 @@ def test_find_program_finds_nothing_outside_path(monkeypatch, tmp_path: Path) ->
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
 
-    assert tools.find_program(NAME) is None
+    assert subprocesses.find_program(NAME) is None
     assert tools.resolve(NAME) is None
 
 
@@ -53,7 +54,7 @@ def test_find_program_applies_pathext_and_quoted_entries(monkeypatch, tmp_path: 
     monkeypatch.setenv("PATH", f'"{expected.parent}"')
     monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
 
-    found = tools.find_program(NAME)
+    found = subprocesses.find_program(NAME)
 
     assert found is not None and os.path.samefile(found, expected)
 
@@ -78,5 +79,20 @@ def test_programs_are_looked_up_through_find_program() -> None:
                 and any(alias.name == "which" for alias in node.names)
             )
             if uses_which and id(node) not in allowed:
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert offenders == []
+
+
+def test_find_program_is_imported_from_its_own_module() -> None:
+    """``find_program`` lives in rvs.subprocesses; nothing imports it through another module."""
+    offenders: list[str] = []
+    for path in sorted((ROOT / "rvs").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and any(alias.name == "find_program" for alias in node.names)
+                and (node.module or "").rpartition(".")[2] != "subprocesses"
+            ):
                 offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert offenders == []

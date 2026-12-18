@@ -18,7 +18,8 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .errors import ENVIRONMENT_TOO_LARGE, PROTECTED_VARIABLE, SecretsError
+from ..subprocesses import ENVIRONMENT_TOO_LARGE
+from .errors import PROTECTED_VARIABLE, SecretsError
 from .trust import TRUST_LINK_ENV
 
 
@@ -501,6 +502,8 @@ __all__ = [
     "REFUSED_NAMES",
     "RUN_REMOVED_VARIABLES",
     "ChildEnvironment",
+    "arg_max",
+    "argument_limit",
     "check_names",
     "check_posix_size",
     "check_windows_size",
@@ -509,8 +512,11 @@ __all__ = [
     "merge",
     "notes",
     "posix_environment",
+    "posix_size",
     "prepare",
     "refused_entry",
+    "shown",
     "sort_keys",
+    "too_large",
     "windows_environment",
 ]

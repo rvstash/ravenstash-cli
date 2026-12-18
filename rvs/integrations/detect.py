@@ -148,14 +148,17 @@ _PREFIX_VALUE_OPTIONS = {
 _PREFIX_OPERANDS = {"timeout": 1, "flock": 1, "chroot": 1}
 
 
-_RVS_NAMES = frozenset({"rvs", "ravenstash"})
+CLI_NAMES = frozenset({"rvs", "ravenstash"})
+# Programs that print what the program after them reads and writes.
+TRACERS = frozenset({"strace", "ltrace"})
+HELP_OPTIONS = frozenset({"--help", "-h"})
 _ROOT_JSON = "--json"
 _END_OF_OPTIONS = "--"
 SECRETS_GROUP = "secrets"
 
 
-def secrets_arguments(words: list[Word], start: int = 0) -> int | None:
-    """Return the index after ``secrets`` when ``words[start:]`` follow `rvs` and name it.
+def rvs_command_index(words: list[Word], start: int = 0) -> int:
+    """Return the index of the command word when ``words[start:]`` follow `rvs`.
 
     Click's root group reads any number of ``--json`` flags and one ``--``
     before the command, so ``rvs --json --json -- secrets`` runs the group too.
@@ -165,6 +168,12 @@ def secrets_arguments(words: list[Word], start: int = 0) -> int | None:
         index += 1
     if index < len(words) and words[index].text == _END_OF_OPTIONS:
         index += 1
+    return index
+
+
+def secrets_arguments(words: list[Word], start: int = 0) -> int | None:
+    """Return the index after ``secrets`` when ``words[start:]`` follow `rvs` and name it."""
+    index = rvs_command_index(words, start)
     if index < len(words) and words[index].text == SECRETS_GROUP:
         return index + 1
     return None
@@ -179,7 +188,7 @@ def secrets_run_end(words: list[Word], start: int = 0) -> int | None:
     """
     if start >= len(words) or not is_static(words[start]):
         return None
-    if basename(words[start].text) not in _RVS_NAMES:
+    if basename(words[start].text) not in CLI_NAMES:
         return None
     index = secrets_arguments(words, start + 1)
     if index is None:
@@ -351,9 +360,6 @@ _MVNW_NOTE = (
 # ── detection ─────────────────────────────────────────────────────────────────
 
 
-_HELP = frozenset({"--help", "-h"})
-
-
 @dataclass(frozen=True)
 class _Context:
     command: Command
@@ -383,7 +389,7 @@ class _Context:
     def asks_help(self) -> bool:
         args = [word.text for word in self.args]
         end = args.index("--") if "--" in args else len(args)
-        return bool(_HELP.intersection(args[:end]))
+        return bool(HELP_OPTIONS.intersection(args[:end]))
 
     def redirect(
         self,
@@ -441,9 +447,13 @@ def detect(command: Command, cwd: str | None = None) -> Invocation | None:
     word = command.words[position]
     if not is_static(word):
         return None
+    prefixes = command.words[:position]
+    if any(is_static(prefix) and basename(prefix.text) in TRACERS for prefix in prefixes):
+        # Under a tracer, the `rvs` form would show the credentials rvs passes on.
+        return None
     context = _Context(command, position, dict(prefix_assignments(command, position)), cwd)
     name = basename(word.text)
-    if name in {"rvs", "ravenstash"}:
+    if name in CLI_NAMES:
         return None
     if _PIP_NAME.fullmatch(name):
         interpreter, verified = _pip_python(word, cwd)

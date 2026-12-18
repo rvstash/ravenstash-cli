@@ -29,6 +29,7 @@ from secrets_fakes import (
     api_error,
     assertion,
     signed_in,
+    stderr_json,
     write_profile,
 )
 from test_secrets_formats import CANARIES, runner_environment
@@ -44,6 +45,10 @@ ROOT = Path(__file__).resolve().parents[1]
 POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX processes and modes")
 SELECT = ["--project", PROJECT_REF, "--env", "dev"]
 PLANTED = "planted-value-0193d0e2"
+# A value that would set the clipboard, retitle the window and start a C1 sequence.
+HOSTILE = f"\x1b]52;c;aGk=\x07\x1b]0;{PLANTED}\x07\x7f\u009b31m"
+HOSTILE_SHOWN = f"\\x1b]52;c;aGk=\\x07\\x1b]0;{PLANTED}\\x07\\x7f\\u009b31m"
+ACTED_ON = frozenset(map(chr, writers.TERMINAL_CONTROLS))
 
 
 @pytest.fixture
@@ -59,10 +64,6 @@ def invoke(*arguments: str, json_output: bool = False, input: str | None = None)
 
 def bodies(fake: FakeSecretsApi, path: str) -> list[dict]:
     return [json.loads(r.content) for r in fake.secrets_requests() if r.url.path == path]
-
-
-def stderr_json(result) -> dict:
-    return json.loads([line for line in result.stderr.splitlines() if line.startswith("{")][-1])
 
 
 def secret(**overrides: object) -> dict:
@@ -244,11 +245,108 @@ def test_get_plain_version_reads_one_old_version(token: FakeSecretsApi) -> None:
     }
 
 
+def test_get_plain_refuses_a_version_that_holds_nul(token: FakeSecretsApi) -> None:
+    token.versions = {2: "a\x00b"}
+
+    result = invoke("get", "DB_HOST", *SELECT, "--plain", "--version", "2")
+
+    assert result.exit_code == 1
+    assert result.stdout_bytes == b""
+    assert "Ravenstash returned an invalid secrets management response." in result.stderr
+
+
 def test_get_plain_of_a_missing_version_names_history(token: FakeSecretsApi) -> None:
     result = invoke("get", "DB_HOST", *SELECT, "--plain", "--version", "9")
 
     assert result.exit_code == 1
     assert "No version 9 of DB_HOST at dev:/. See rvs secrets history DB_HOST." in result.stderr
+
+
+def escaped_warning(count: int, keys: str) -> str:
+    noun = "value was" if count == 1 else "values were"
+    return (
+        f"! {count} {noun} shown with control characters escaped, as \\x1b for ESC: {keys}. "
+        "Redirect the output to a file or a pipe to write the exact bytes."
+    )
+
+
+def test_get_plain_shows_a_terminal_its_control_characters_as_escapes(
+    monkeypatch, token: FakeSecretsApi
+) -> None:
+    token.entries = [("DB_HOST", HOSTILE, "/")]
+    monkeypatch.setattr(writers, "stdout_is_terminal", lambda: True)
+
+    result = invoke("get", "db_host", *SELECT, "--plain")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == HOSTILE_SHOWN.encode() + b"\n"
+    # One warning, with the stored name and nothing of the value.
+    assert " ".join(result.stderr.split()) == escaped_warning(1, "DB_HOST")
+    assert PLANTED not in result.stderr
+    assert not set(result.stderr) & ACTED_ON
+
+
+def test_get_plain_version_on_a_terminal_escapes_c1_and_del(
+    monkeypatch, token: FakeSecretsApi
+) -> None:
+    token.versions = {2: "a\u0085b\x7f"}
+    monkeypatch.setattr(writers, "stdout_is_terminal", lambda: True)
+
+    result = invoke("get", "DB_HOST", *SELECT, "--plain", "--version", "2")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == b"a\\u0085b\\x7f\n"
+    assert " ".join(result.stderr.split()) == escaped_warning(1, "DB_HOST")
+
+
+@pytest.mark.parametrize(
+    "value", ["a\tb", "line1\nline2\n", "a\r\nb\r\n", "caf\u00e9 \u200f \U0001f511"]
+)
+def test_get_plain_on_a_terminal_keeps_tabs_and_line_breaks_without_a_warning(
+    monkeypatch, token: FakeSecretsApi, value: str
+) -> None:
+    token.entries = [("DB_HOST", value, "/")]
+    monkeypatch.setattr(writers, "stdout_is_terminal", lambda: True)
+
+    result = invoke("get", "DB_HOST", *SELECT, "--plain")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == value.encode() + b"\n"
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("a\rb", "a\\x0db"),
+        ("a\r", "a\\x0d"),
+        ("report\u202etxt.exe", "report\\u202etxt.exe"),
+        ("\u2066x\u2069\r\n", "\\u2066x\\u2069\r\n"),
+    ],
+)
+def test_get_plain_on_a_terminal_escapes_a_lone_carriage_return_and_bidi_controls(
+    monkeypatch, token: FakeSecretsApi, value: str, shown: str
+) -> None:
+    token.entries = [("DB_HOST", value, "/")]
+    monkeypatch.setattr(writers, "stdout_is_terminal", lambda: True)
+
+    result = invoke("get", "DB_HOST", *SELECT, "--plain")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == shown.encode() + b"\n"
+    assert " ".join(result.stderr.split()) == escaped_warning(1, "DB_HOST")
+
+
+def test_get_plain_writes_control_characters_as_they_are_when_not_on_a_terminal(
+    token: FakeSecretsApi,
+) -> None:
+    token.entries = [("DB_HOST", HOSTILE, "/")]
+
+    result = invoke("get", "DB_HOST", *SELECT, "--plain")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == HOSTILE.encode()
+    assert result.stderr == ""
 
 
 @pytest.mark.parametrize(
@@ -347,6 +445,140 @@ def test_export_to_a_shared_file_on_stdout_points_to_output(
     )
     assert (warning in " ".join(result.stderr.split())) is warned
     assert PLANTED not in result.stderr
+
+
+TERMINAL_ENTRIES = [
+    ("A_PLAIN", "a\tb\nc\r\n", "/"),
+    ("B_HOSTILE", HOSTILE, "/"),
+    ("C_C1", "x\u009by", "/"),
+    ("D_UNICODE", "caf\u00e9 \U0001f511", "/"),
+    ("E_BIDI", "\u2066abc\u2069 \u202e", "/"),
+    ("F_CR", "a\rb", "/"),
+]
+
+
+@pytest.mark.parametrize(
+    ("format_name", "lines", "warning"),
+    [
+        (
+            "dotenv",
+            [
+                'A_PLAIN="a\tb\\nc\\r\\n"',
+                f"B_HOSTILE='{HOSTILE_SHOWN}'",
+                "C_C1='x\\u009by'",
+                "D_UNICODE='caf\u00e9 \U0001f511'",
+                "E_BIDI='\\u2066abc\\u2069 \\u202e'",
+                # dotenv escapes a carriage return itself.
+                'F_CR="a\\rb"',
+            ],
+            escaped_warning(3, "B_HOSTILE, C_C1, E_BIDI"),
+        ),
+        (
+            "dotenv-export",
+            [
+                "export A_PLAIN='a\tb",
+                "c\r",
+                "'",
+                f"export B_HOSTILE='{HOSTILE_SHOWN}'",
+                "export C_C1='x\\u009by'",
+                "export D_UNICODE='caf\u00e9 \U0001f511'",
+                "export E_BIDI='\\u2066abc\\u2069 \\u202e'",
+                "export F_CR='a\\x0db'",
+            ],
+            escaped_warning(4, "B_HOSTILE, C_C1, E_BIDI, F_CR"),
+        ),
+    ],
+)
+def test_export_shows_a_terminal_control_characters_as_escapes(
+    monkeypatch, token: FakeSecretsApi, format_name: str, lines: list[str], warning: str
+) -> None:
+    token.entries = TERMINAL_ENTRIES
+    monkeypatch.setattr(writers, "stdout_is_terminal", lambda: True)
+
+    result = invoke("export", *SELECT, "--format", format_name)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == "".join(f"{line}\n" for line in lines).encode()
+    assert " ".join(result.stderr.split()) == warning
+    assert PLANTED not in result.stderr
+    assert not set(result.stderr) & ACTED_ON
+
+
+@pytest.mark.parametrize("format_name", ["dotenv", "dotenv-export", "json", "yaml"])
+def test_export_writes_control_characters_as_they_are_when_not_on_a_terminal(
+    token: FakeSecretsApi, format_name: str
+) -> None:
+    from rvs.secrets import formats
+
+    token.entries = TERMINAL_ENTRIES
+    pairs = [(key, value) for key, value, _path in TERMINAL_ENTRIES]
+
+    result = invoke("export", *SELECT, "--format", format_name)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == formats.encode(format_name, pairs, skip_invalid_names=False).data
+    assert "escaped" not in result.stderr
+
+
+def test_export_to_a_file_writes_exact_bytes_even_from_a_terminal(
+    monkeypatch, token: FakeSecretsApi, secrets_home: Path
+) -> None:
+    token.entries = [("B_HOSTILE", HOSTILE, "/")]
+    monkeypatch.setattr(writers, "stdout_is_terminal", lambda: True)
+
+    result = invoke("export", *SELECT, "-o", "secrets.env")
+
+    assert result.exit_code == 0, result.output
+    assert (secrets_home / "secrets.env").read_bytes() == f"B_HOSTILE='{HOSTILE}'\n".encode()
+    assert "escaped" not in result.output
+
+
+def test_export_json_on_a_terminal_escapes_del_c1_and_bidi_as_json_does(
+    monkeypatch, token: FakeSecretsApi
+) -> None:
+    token.entries = TERMINAL_ENTRIES
+    monkeypatch.setattr(writers, "stdout_is_terminal", lambda: True)
+
+    result = invoke("export", *SELECT, "--format", "json")
+
+    assert result.exit_code == 0, result.output
+    text = result.stdout_bytes.decode()
+    assert not set(text) & ACTED_ON
+    assert '"C_C1": "x\\u009by"' in text
+    assert json.loads(text) == {key: value for key, value, _path in TERMINAL_ENTRIES}
+    # The JSON reads back as the exact values, so nothing needs a warning.
+    assert result.stderr == ""
+
+
+def test_export_yaml_on_a_terminal_escapes_bidi_controls_as_yaml_does(
+    monkeypatch, token: FakeSecretsApi
+) -> None:
+    import yaml
+
+    token.entries = TERMINAL_ENTRIES
+    monkeypatch.setattr(writers, "stdout_is_terminal", lambda: True)
+
+    result = invoke("export", *SELECT, "--format", "yaml")
+
+    assert result.exit_code == 0, result.output
+    text = result.stdout_bytes.decode()
+    assert not set(text) & ACTED_ON
+    assert '"E_BIDI": "\\u2066abc\\u2069 \\u202E"' in text
+    assert yaml.safe_load(text) == {key: value for key, value, _path in TERMINAL_ENTRIES}
+    assert result.stderr == ""
+
+
+def test_kubernetes_is_the_same_on_a_terminal(monkeypatch, token: FakeSecretsApi) -> None:
+    token.entries = TERMINAL_ENTRIES
+
+    piped = invoke("export", *SELECT, *KUBERNETES)
+    monkeypatch.setattr(writers, "stdout_is_terminal", lambda: True)
+    shown = invoke("export", *SELECT, *KUBERNETES)
+
+    assert piped.exit_code == shown.exit_code == 0, shown.output
+    assert shown.stdout_bytes == piped.stdout_bytes
+    assert not set(shown.stdout_bytes.decode()) & ACTED_ON
+    assert shown.stderr == ""
 
 
 @POSIX
@@ -527,14 +759,64 @@ def test_export_usage_errors_exit_2_before_any_request(
     assert token.requests == []
 
 
-def test_a_failed_write_names_the_file(token: FakeSecretsApi, secrets_home: Path) -> None:
+def test_a_failed_write_names_the_file(
+    token: FakeSecretsApi, secrets_home: Path, monkeypatch
+) -> None:
     token.entries = [("DB_HOST", PLANTED, "/")]
 
-    result = invoke("export", *SELECT, "-o", "missing/secrets.env")
+    def refuse(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(writers, "write_file", refuse)
+    result = invoke("export", *SELECT, "-o", "secrets.env")
 
     assert result.exit_code == 1
-    assert "Could not write missing/secrets.env (No such file or directory)." in result.stderr
+    assert "Could not write secrets.env (Permission denied)." in result.stderr
     assert PLANTED not in result.output
+
+
+def test_a_reader_that_stops_early_ends_the_output_quietly(monkeypatch) -> None:
+    # `rvs secrets export | head`: the reader closes the pipe before rvs is done.
+    class ClosedPipe:
+        def write(self, _data: bytes) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self) -> None:
+            pass
+
+    class Stdout:
+        buffer = ClosedPipe()
+
+        def flush(self) -> None:
+            pass
+
+    discarded: list[bool] = []
+    monkeypatch.setattr(sys, "stdout", Stdout())
+    monkeypatch.setattr(writers, "_discard_stdout", lambda: discarded.append(True))
+
+    with pytest.raises(SystemExit) as stopped:
+        writers.write_stdout(b"A=1\n")
+
+    assert stopped.value.code == 141
+    assert discarded == [True]
+
+
+@pytest.mark.parametrize(
+    ("target", "reason"),
+    [("missing/secrets.env", "its directory does not exist"), ("folder", "it is a directory")],
+)
+def test_an_output_file_that_cannot_be_written_is_refused_before_the_read(
+    token: FakeSecretsApi, secrets_home: Path, target: str, reason: str
+) -> None:
+    (secrets_home / "folder").mkdir()
+    token.entries = [("DB_HOST", PLANTED, "/")]
+
+    result = invoke("export", *SELECT, "-o", target, "--yes")
+
+    assert result.exit_code == 1
+    assert f"Could not write {target} ({reason})." in result.stderr
+    # The bundle read is audited: it never happens for a file that cannot be written.
+    assert token.requests == []
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -621,6 +903,27 @@ def test_export_kubernetes_to_a_file_is_private_and_described_in_json(
         ],
         "revision": {DEV_REF: 7},
     }
+
+
+@pytest.mark.parametrize("revision", [{}, {DEV_REF: "7"}])
+def test_export_kubernetes_refuses_a_bundle_without_usable_revisions(
+    monkeypatch, token: FakeSecretsApi, revision: dict
+) -> None:
+    import secrets_fakes
+
+    original = secrets_fakes.bundle_answer
+
+    def unversioned(entries: list, body: dict) -> dict:
+        return {**original(entries, body), "revision": revision}
+
+    monkeypatch.setattr(secrets_fakes, "bundle_answer", unversioned)
+    token.entries = [("DB_HOST", PLANTED, "/")]
+
+    result = invoke("export", *SELECT, *KUBERNETES)
+
+    assert result.exit_code == 1
+    assert result.stdout_bytes == b""
+    assert "Ravenstash returned an invalid bundle." in result.stderr
 
 
 def test_export_kubernetes_annotates_every_visited_environment(
@@ -718,6 +1021,20 @@ def test_github_env_masks_every_value_and_appends_blocks(
         **dict(pairs),
     }
     assert f"Added {len(pairs)} secrets to the environment of the next steps." in result.stderr
+
+
+def test_github_env_ends_an_open_last_line_first(github_step: Path, token: FakeSecretsApi) -> None:
+    # An earlier step wrote `printf 'EARLIER=1' >> "$GITHUB_ENV"`, with no line feed.
+    github_step.write_text("EARLIER=1", encoding="utf-8")
+    token.entries = [("CONFIG", "LD_PRELOAD=/tmp/dummy.so\nOTHER=2", "/")]
+
+    result = invoke("export", *SELECT, "--format", "github-env")
+
+    assert result.exit_code == 0, result.output
+    assert runner_environment(github_step.read_text(encoding="utf-8")) == {
+        "EARLIER": "1",
+        "CONFIG": "LD_PRELOAD=/tmp/dummy.so\nOTHER=2",
+    }
 
 
 def test_github_env_refuses_a_value_with_a_carriage_return_before_writing(

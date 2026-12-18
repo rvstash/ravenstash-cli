@@ -1,19 +1,20 @@
 {
-  "comment": "Modules imported at start, from `python -X importtime`. A count above the budget by more than the tolerance fails tests/test_import_budget.py; raise a budget only with a reason. `deferred` lists modules only some secrets commands need; yaml, rich.table, getpass and tomli_w are not listed because other command groups already import them at start.",
+  "comment": "Modules imported at start, from `python -X importtime`. A count above the budget by more than the tolerance fails tests/test_import_budget.py; raise a budget only with a reason. The root command groups load lazily, so `import rvs.cli` loads none of them and the `rvs secrets run` statement names rvs.secrets.commands itself. `deferred` lists modules only some secrets commands need; rich.table, getpass and tomli_w are not listed because the start path imports them already (rvs.output, the credential vault and rvs.config).",
   "tolerance": 0.2,
   "imports": {
     "rvs": {
       "statement": "import rvs.cli",
-      "modules": 448
+      "modules": 233
     },
     "rvs secrets run": {
-      "statement": "import rvs.cli, rvs.client, rvs.subprocesses, rvs.secrets.api, rvs.secrets.context, rvs.secrets.envpolicy, rvs.secrets.link, rvs.secrets.selection, rvs.secrets.trust",
-      "modules": 453
+      "statement": "import rvs.cli, rvs.secrets.commands, rvs.client, rvs.subprocesses, rvs.secrets.api, rvs.secrets.context, rvs.secrets.envpolicy, rvs.secrets.link, rvs.secrets.selection, rvs.secrets.trust",
+      "modules": 354
     }
   },
   "deferred": [
     "rvs.secrets.changes",
     "rvs.secrets.formats",
-    "rvs.secrets.importers"
+    "rvs.secrets.importers",
+    "yaml"
   ]
 }

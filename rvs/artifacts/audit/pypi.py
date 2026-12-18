@@ -475,7 +475,7 @@ def _venv_root_of_interpreter(interpreter: Path) -> Path | None:
 
 def environment_from_python(value: str) -> Environment:
     """Return the environment ``--python`` names: a venv folder or an interpreter."""
-    from ...runtime.tools import find_program
+    from ...subprocesses import find_program
 
     separators = [os.sep, *([os.altsep] if os.altsep else [])]
     if any(separator in value for separator in separators) or Path(value).exists():

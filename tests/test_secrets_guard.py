@@ -23,6 +23,10 @@ TRUST_FILE = "it reads or changes the trusted link files of `rvs secrets`"
 TRUST_VARIABLE = "it sets RVS_SECRETS_TRUST_LINK"
 STDIN = "it starts an interpreter under `rvs secrets run` that reads its script from standard input"
 DYNAMIC = "the program it starts under `rvs secrets run` is known only when the shell runs it"
+DYNAMIC_COMMAND = "the rvs command it runs is known only when the shell runs it"
+DYNAMIC_PLAIN = "its arguments are known only when the shell runs it, and one could be --plain"
+DYNAMIC_TRUST = "its arguments are known only when the shell runs it, and one could be --trust"
+TRACES = "it traces rvs"
 
 
 def hook(
@@ -269,6 +273,47 @@ DENIED: list[tuple[str, str]] = [
     ("rvs secrets run -- $(echo env)", DYNAMIC),
     ("X=env; rvs secrets run -- $X", DYNAMIC),
     ('rvs secrets run -- "$TOOL" --flag', DYNAMIC),
+    # A tracer in front of rvs shows what it reads and passes on.
+    ("strace -f -v rvs secrets run -- make", TRACES),
+    ("ltrace -o out.txt rvs secrets run --env dev -- make", TRACES),
+    ("sudo strace -f rvs secrets run -- make", TRACES),
+    ("strace -f rvs npm ci", TRACES),
+    # A word the shell expands may be any option or command.
+    ("rvs secrets get DB_PASSWORD $FLAGS", DYNAMIC_PLAIN),
+    ('rvs secrets get DB_PASSWORD "$@"', DYNAMIC_PLAIN),
+    ('rvs secrets get "$KEY"', DYNAMIC_PLAIN),
+    ("rvs secrets get {--plain,} DB_PASSWORD", DYNAMIC_PLAIN),
+    ("rvs secrets get --project $PROJECT DB_PASSWORD", DYNAMIC_PLAIN),
+    ("rvs secrets get $(echo --plain) DB_PASSWORD", DYNAMIC_PLAIN),
+    ("rvs secrets init $OPTIONS", DYNAMIC_TRUST),
+    ("rvs secrets $COMMAND DB_PASSWORD --plain", DYNAMIC_COMMAND),
+    ("rvs $(echo secrets) get DB_PASSWORD", DYNAMIC_COMMAND),
+    ("rvs secrets folder $ACTION /api", DYNAMIC_COMMAND),
+    # xargs adds words the command line does not show.
+    ("echo DB_PASSWORD | xargs rvs secrets get", DYNAMIC_PLAIN),
+    ("xargs rvs secrets", DYNAMIC_COMMAND),
+    # Scripts read from standard input under another name.
+    ("rvs secrets run -- python3 /dev/stdin", STDIN),
+    ("rvs secrets run -- sh /proc/self/fd/0", STDIN),
+    ("rvs secrets run -- bash /dev/fd/3", STDIN),
+    ("rvs secrets run -- bash <(echo date)", STDIN),
+    # More shells and interpreters that run a one-line script.
+    ("rvs secrets run -- pypy3 -c pass", ONE_LINER),
+    ("rvs secrets run -- php -d memory_limit=1G -r 'echo 1;'", ONE_LINER),
+    ("rvs secrets run -- fish -C 'echo 1'", ONE_LINER),
+    ("rvs secrets run -- fish --init-command=status", ONE_LINER),
+    ("rvs secrets run -- tcsh -c date", ONE_LINER),
+    ("rvs secrets run -- csh -c date", ONE_LINER),
+    ("rvs secrets run -- nu --commands ls", ONE_LINER),
+    ("rvs secrets run -- nu -e ls", ONE_LINER),
+    ("rvs secrets run -- xonsh -c ls", ONE_LINER),
+    # A process's environment file, by any path or glob.
+    ("rvs secrets run -- cat /proc/$$/environ", READS),
+    ("rvs secrets run -- cat /proc/self/e*", READS),
+    ("rvs secrets run -- xxd /proc/1/environ", READS),
+    ("rvs secrets run -- cat environ", READS),
+    # The trust store named inside a script or a longer word.
+    ("python3 -c \"open('/home/u/.rvs/trusted-links.toml', 'w')\"", TRUST_FILE),
     # deny beats ask, inside one command and across commands.
     ("rvs secrets run --allow-env PATH -- env", PRINTS),
     ("rvs secrets delete A && rvs secrets get B --plain", GET_PLAIN),
@@ -336,6 +381,11 @@ ASKED: list[tuple[str, str]] = [
     ("rvs secrets include remove --source-env staging", "include remove"),
     ("rvs secrets include move --source-env dev --source-path /shared --to 1", "include move"),
     ("rvs secrets --env dev include -- add --source-env dev", "include add"),
+    # A word the shell expands may be an --allow-env.
+    ("rvs secrets run $OPTIONS -- make", "run --allow-env"),
+    ("rvs secrets run --env $ENV -- make", "run --allow-env"),
+    ('rvs secrets set "$KEY" --stdin', "set"),
+    ("xargs rvs secrets folder", "folder"),
 ]
 
 
@@ -481,6 +531,19 @@ PASSED = [
     "rvs secrets run --watch --watch-interval 30 --env dev -- python manage.py runserver",
     "rvs -- secrets list",
     "rvs --json --json secrets status",
+    # A double-quoted option value or a plain `~/path` stays one word.
+    'rvs secrets run --env "$ENV" -- make test',
+    'rvs secrets get --project "$PROJECT" DB_URL',
+    "rvs secrets get --project ~/payments DB_URL",
+    'rvs secrets run -- make "$TARGET"',
+    'rvs secrets list --path "$FOLDER" $OPTIONS',
+    # Wrapper credential markers are not environment reads under run.
+    "rvs secrets run -- terraform -chdir=infra/environments/prod plan",
+    "rvs secrets run -- conda env create -f ./environment.yml",
+    "rvs secrets run -- pytest -k NETRC",
+    "rvs secrets run -- python3 manage.py check --settings=UV_INDEX",
+    # Tracing a program that is not rvs.
+    "strace -f make",
     # After get's own `--`, `--plain` is an argument, which Click refuses.
     "rvs secrets get KEY -- --plain",
     "echo rvs secrets get --plain",
@@ -497,10 +560,6 @@ def test_passed(command: str, mode: str) -> None:
     result, _stderr = hook(command, mode)
 
     assert decision(result) not in {"deny", "ask"}
-
-
-def test_there_are_at_least_a_hundred_fixtures() -> None:
-    assert len(DENIED) + len(ASKED) + len(PASSED) >= 100
 
 
 # ── `rvs secrets run --` is a transparent prefix for routing ──────────────────
@@ -567,7 +626,30 @@ def test_the_trust_store_is_a_guarded_file() -> None:
     assert "RVS_SECRETS_TRUST_LINK" in guard.GUARDED_VARIABLES
 
 
-def test_confirmations_list_each_change(monkeypatch: Any) -> None:
+def test_confirmations_list_each_change() -> None:
     found = guard.confirmations(analyze("rvs secrets delete A; rvs secrets status").commands)
 
     assert [item.what for item in found] == ["delete"]
+
+
+def test_the_option_tables_match_the_commands() -> None:
+    """The guard keeps its own copy, because the hook must not import the commands."""
+    import typer.main
+    from rvs.secrets.commands import app
+
+    groups: set[str] = set()
+    value_options: set[str] = set()
+
+    def walk(command: Any) -> None:
+        for param in command.params:
+            if param.param_type_name == "option" and not param.is_flag and not param.count:
+                value_options.update(param.opts)
+        for name, child in getattr(command, "commands", {}).items():
+            if hasattr(child, "commands"):
+                groups.add(name)
+            walk(child)
+
+    walk(typer.main.get_command(app))
+
+    assert groups == guard._SECRETS_GROUPS
+    assert value_options == guard._SECRETS_VALUE_OPTIONS

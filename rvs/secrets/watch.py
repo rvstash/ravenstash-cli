@@ -16,8 +16,15 @@ An access or policy change raises no revision: it only decides whether the
 next read succeeds.
 
 The program keeps its values when a read fails or the new values would be
-refused; the next revision change tries again. A stop request (Ctrl-C,
-SIGTERM, a hangup) ends the watch, and rvs exits with the program's status.
+refused. A read that fails for a reason that passes, such as a network error,
+a rate limit or a server error, is tried again at the next check; any other
+failure waits for the next revision change. While checks fail, they come less
+often, up to every five minutes. A stop request (Ctrl-C, SIGTERM, a hangup)
+ends the watch, and rvs exits with the program's status.
+
+On Windows a restart ends the program and the processes it started. On POSIX
+the program receives SIGTERM, and stopping the processes it started is its
+own work, as under any supervisor that signals one process.
 """
 
 import os
@@ -39,6 +46,7 @@ from ..subprocesses import (
     _signals,
     _start,
     _terminal_state,
+    child_environment,
 )
 from .errors import ErrorContext, SecretsError, invalid_response
 
@@ -54,6 +62,8 @@ if TYPE_CHECKING:
 STOP_TIMEOUT_SECONDS = 10.0
 # As PID 1, how often orphans are reaped while the program runs.
 _REAP_SECONDS = 0.1
+# The longest wait between checks while they fail, Retry-After included.
+BACKOFF_MAX_SECONDS = 300.0
 # Signals that end the watch: the program is not started again after them.
 _STOP_SIGNALS = frozenset(_signals("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK"))
 
@@ -113,6 +123,17 @@ class Revisions:
         }
 
 
+def _passes(exc: Exception) -> bool:
+    """Whether a failure may pass by itself: the network, a rate limit, or the server."""
+    import httpx2 as httpx
+
+    from ..client import ApiError
+
+    if isinstance(exc, httpx.TransportError):
+        return True
+    return isinstance(exc, ApiError) and (exc.status_code in {408, 429} or exc.status_code >= 500)
+
+
 def _problem(exc: Exception, context: ErrorContext) -> str:
     """What went wrong, in the copy `rvs secrets` uses; never a response body."""
     import httpx2 as httpx
@@ -136,7 +157,9 @@ class SecretsWatch:
     """Polls the revisions of the visited environments; reads values only after a change.
 
     Every failure keeps the program running with the values it has: a watch
-    that stopped rvs would leave the program without its supervisor.
+    that stopped rvs would leave the program without its supervisor. Each
+    failed check in a row doubles the wait before the next, up to
+    `BACKOFF_MAX_SECONDS`, and each kind of failure is reported once.
     """
 
     api: SecretsApi
@@ -149,43 +172,74 @@ class SecretsWatch:
     interval: float
     delay: float = field(init=False)
     failing: bool = field(default=False, init=False)
+    read_failing: bool = field(default=False, init=False)
+    failures: int = field(default=0, init=False)
+    unlisted: frozenset[str] = field(default=frozenset(), init=False)
 
     def __post_init__(self) -> None:
+        self.delay = self.interval
+
+    def _failed(self, exc: Exception) -> None:
+        self.failures += 1
+        self.delay = min(self.interval * 2 ** (self.failures - 1), BACKOFF_MAX_SECONDS)
+        retry_after = getattr(exc, "retry_after", None)
+        if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):
+            self.delay = max(self.delay, min(float(retry_after), BACKOFF_MAX_SECONDS))
+
+    def _succeeded(self) -> None:
+        self.failures = 0
         self.delay = self.interval
 
     def check(self) -> ChildEnvironment | None:
         """Poll once; return the program's new environment when it must restart."""
         from .. import output
 
-        self.delay = self.interval
         try:
             listed = listed_revisions(self.api.resolve(self.project_ref))
         except Exception as exc:
-            retry_after = getattr(exc, "retry_after", None)
-            if isinstance(retry_after, (int, float)) and retry_after > self.interval:
-                self.delay = float(retry_after)
+            self._failed(exc)
             if not self.failing:
                 output.warn(
                     f"Cannot check the secrets for changes: {_problem(exc, self.context)} The "
-                    f"program keeps running; rvs tries again every {self.delay:g} seconds."
+                    f"program keeps running; rvs tries again in {self.delay:g} seconds, then "
+                    "less often while the check fails."
                 )
             self.failing = True
             return None
         if self.failing:
             output.note("Checking the secrets for changes again.")
             self.failing = False
+        self._warn_unlisted(listed)
         if not self.revisions.changed(listed):
+            self._succeeded()
             return None
         try:
             bundle = self.read()
             read_at = read_revisions(bundle)
         except Exception as exc:
+            if _passes(exc):
+                # The change is still there at the next check, which reads again.
+                self._failed(exc)
+                if not self.read_failing:
+                    output.warn(
+                        f"The secrets changed, but reading them failed: "
+                        f"{_problem(exc, self.context)} The program keeps its values; rvs "
+                        f"tries again in {self.delay:g} seconds."
+                    )
+                self.read_failing = True
+                return None
             self.revisions.seen(listed)
+            self.read_failing = False
+            self._succeeded()
             output.warn(
                 f"The secrets changed, but reading them failed: {_problem(exc, self.context)} "
-                "The program keeps its values."
+                "The program keeps its values until the next change."
             )
             return None
+        self._succeeded()
+        if self.read_failing:
+            output.note("Read the changed secrets.")
+            self.read_failing = False
         self.revisions.read_at(read_at)
         try:
             child = self.prepare(bundle)
@@ -196,6 +250,19 @@ class SecretsWatch:
             return None
         self.current = child
         return child
+
+    def _warn_unlisted(self, listed: Mapping[str, int]) -> None:
+        """Warn once when a visited environment drops out of the project's answer."""
+        from .. import output
+
+        unlisted = frozenset(ref for ref in self.revisions.baseline if ref not in listed)
+        if new := sorted(unlisted - self.unlisted):
+            noun = "environment" if len(new) == 1 else "environments"
+            output.warn(
+                f"The project no longer lists the {noun} {', '.join(new)}: deleted, or your "
+                "access changed. The program keeps its values."
+            )
+        self.unlisted = unlisted
 
 
 # ── the program ───────────────────────────────────────────────────────────────
@@ -254,11 +321,12 @@ def _stop(process: subprocess.Popen[bytes], *, as_init: bool, timeout: float) ->
     """Stop the program for a restart: SIGTERM, then SIGKILL after *timeout* seconds.
 
     Windows has no signal a console program can handle without its own process
-    group, which would cut it off from Ctrl-C, so the program is ended at once.
+    group, which would cut it off from Ctrl-C, so the program is ended at once,
+    with the processes it started.
     """
     if _WINDOWS:
         if process.poll() is None:
-            process.terminate()
+            _end_tree(process)
         return process.wait()
     _send(process, signal.SIGTERM, as_init=as_init)
     returncode = _wait(process, timeout, as_init=as_init)
@@ -267,6 +335,33 @@ def _stop(process: subprocess.Popen[bytes], *, as_init: bool, timeout: float) ->
         returncode = _wait(process, float("inf"), as_init=as_init)
     assert returncode is not None
     return returncode
+
+
+def _end_tree(process: subprocess.Popen[bytes]) -> None:
+    """End a Windows program and every process it started.
+
+    TerminateProcess ends one process: `npm start` runs npm.cmd in cmd.exe,
+    which starts node, and ending cmd.exe alone leaves node running with the
+    old values. taskkill /T follows the parent of each process. rvs holds the
+    program's handle, so its process ID is not reused meanwhile.
+    """
+    root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    taskkill = os.path.join(root, "System32", "taskkill.exe") if root else None
+    if taskkill is not None and os.path.isfile(taskkill):
+        try:
+            subprocess.run(
+                [taskkill, "/T", "/F", "/PID", str(process.pid)],
+                env=child_environment(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=False,
+            )
+        except OSError, subprocess.SubprocessError:
+            pass
+    if process.poll() is None:
+        process.terminate()
 
 
 def supervise[Environment](
@@ -319,27 +414,35 @@ def supervise[Environment](
     )
     with _SignalHandlers(handled, relay):
         process = launch(first)
-        while True:
-            returncode = _wait(process, watch.delay, as_init=as_init)
-            if returncode is not None:
-                return ChildStatus.from_returncode(returncode)
-            if state.stopping:
-                continue
-            environment = watch.check()
-            if environment is None or state.stopping:
-                continue
-            returncode = _wait(process, 0, as_init=as_init)
-            if returncode is not None:
-                return ChildStatus.from_returncode(returncode)
-            restarting()
-            returncode = _stop(process, as_init=as_init, timeout=stop_timeout)
-            state.process = None
-            if state.stopping:
-                return ChildStatus.from_returncode(returncode)
-            process = launch(environment)
+        try:
+            while True:
+                returncode = _wait(process, watch.delay, as_init=as_init)
+                if returncode is not None:
+                    return ChildStatus.from_returncode(returncode)
+                if state.stopping:
+                    continue
+                environment = watch.check()
+                if environment is None or state.stopping:
+                    continue
+                returncode = _wait(process, 0, as_init=as_init)
+                if returncode is not None:
+                    return ChildStatus.from_returncode(returncode)
+                restarting()
+                returncode = _stop(process, as_init=as_init, timeout=stop_timeout)
+                state.process = None
+                if state.stopping:
+                    return ChildStatus.from_returncode(returncode)
+                process = launch(environment)
+        except BaseException:
+            # rvs is ending unexpectedly, as when writing a note fails: never leave the
+            # program running without its supervisor.
+            if state.process is not None and state.process.poll() is None:
+                _stop(state.process, as_init=as_init, timeout=stop_timeout)
+            raise
 
 
 __all__ = [
+    "BACKOFF_MAX_SECONDS",
     "STOP_TIMEOUT_SECONDS",
     "Revisions",
     "SecretsWatch",

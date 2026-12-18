@@ -5,6 +5,14 @@ keep every key and value byte for byte; ``dotenv-export`` and ``github-env``
 need POSIX variable names. ``github-env`` applies the policy of `rvs secrets
 run`, because the runner turns its file into the environment of every later
 step. Warnings and refusals name keys, never values.
+
+For a terminal (``terminal=True``), the control characters a format would
+write as they are become escapes (see :func:`~rvs.secrets.writers.terminal_text`):
+``\\x1b`` in ``dotenv`` and ``dotenv-export``, and ``\\x0d`` for a carriage
+return without a line feed in ``dotenv-export`` (``dotenv`` writes ``\\r``).
+``json`` shows DEL and the C1 and bidirectional controls as JSON escapes, and
+``yaml`` and ``kubernetes`` the bidirectional controls as YAML escapes; these
+read back the same.
 """
 
 import base64
@@ -22,6 +30,7 @@ from .envpolicy import (
     sort_keys,
 )
 from .errors import FORMAT_REFUSED, PROTECTED_VARIABLE, SecretsError
+from .writers import BIDI_CONTROLS, TERMINAL_CONTROLS, terminal_text
 
 
 if TYPE_CHECKING:
@@ -44,10 +53,23 @@ _MASK_COMMAND = "::add-mask::"
 # C0 and C1 control, DEL, the line and paragraph separators, the byte order
 # mark, and the two noncharacters YAML readers refuse.
 _YAML_NAMED = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
-_YAML_ESCAPED = re.compile('[\\\\"\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]')
-_DOTENV_ESCAPED = re.compile('[\\\\"\n\r]')
+_YAML_ESCAPED_CHARACTERS = [
+    *_YAML_NAMED,
+    *map(chr, range(0x20)),
+    *map(chr, range(0x7F, 0xA0)),
+    *"\u2028\u2029\ufeff\ufffe\uffff",
+]
+# str.translate escapes in C: a callback per character took seconds on large values.
+_YAML_ESCAPES = {
+    ord(character): _YAML_NAMED.get(character) or f"\\u{ord(character):04X}"
+    for character in _YAML_ESCAPED_CHARACTERS
+}
+# On a terminal, the controls that JSON and YAML do not escape anyway.
+_JSON_TERMINAL_ESCAPES = {code: f"\\u{code:04x}" for code in TERMINAL_CONTROLS if code >= 0x7F}
+_YAML_TERMINAL_ESCAPES = {code: f"\\u{code:04X}" for code in BIDI_CONTROLS}
 _DOTENV_SINGLE_QUOTE_UNSAFE = re.compile("[\\\\'\n\r]")
 _DOTENV_NAMED = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r"}
+_DOTENV_ESCAPES = str.maketrans(_DOTENV_NAMED)
 
 
 @dataclass
@@ -58,6 +80,8 @@ class Encoded:
     count: int
     skipped: int = 0
     warnings: list[str] = field(default_factory=list)
+    # For a terminal: the keys whose values it is shown with control characters escaped.
+    escaped: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -120,8 +144,7 @@ def dotenv_line(key: str, value: str) -> tuple[str, bool]:
     """
     if not _DOTENV_SINGLE_QUOTE_UNSAFE.search(value):
         return f"{key}='{value}'\n", False
-    escaped = _DOTENV_ESCAPED.sub(lambda match: _DOTENV_NAMED[match.group()], value)
-    return f'{key}="{escaped}"\n', True
+    return f'{key}="{value.translate(_DOTENV_ESCAPES)}"\n', True
 
 
 def encode_dotenv(pairs: Sequence[tuple[str, str]]) -> Encoded:
@@ -163,12 +186,7 @@ def encode_json(pairs: Sequence[tuple[str, str]]) -> Encoded:
 
 def yaml_scalar(text: str) -> str:
     """A YAML double-quoted scalar that reads back as exactly *text*."""
-
-    def escape(match: re.Match[str]) -> str:
-        character = match.group()
-        return _YAML_NAMED.get(character) or f"\\u{ord(character):04X}"
-
-    return '"' + _YAML_ESCAPED.sub(escape, text) + '"'
+    return '"' + text.translate(_YAML_ESCAPES) + '"'
 
 
 def encode_yaml(pairs: Sequence[tuple[str, str]]) -> Encoded:
@@ -180,9 +198,19 @@ def encode_yaml(pairs: Sequence[tuple[str, str]]) -> Encoded:
 
 
 def encode(
-    format_name: str, pairs: Sequence[tuple[str, str]], *, skip_invalid_names: bool
+    format_name: str,
+    pairs: Sequence[tuple[str, str]],
+    *,
+    skip_invalid_names: bool,
+    terminal: bool = False,
 ) -> Encoded:
-    """Encode *pairs* in one of the file formats (not ``github-env``)."""
+    """Encode *pairs* in one of the file formats (not ``github-env``).
+
+    With *terminal*, the result is what a terminal is shown: control
+    characters that the format writes as they are become escapes, and
+    ``escaped`` names the values that held one. ``json`` and ``yaml`` escapes
+    are the format's own, which read back the same, so they name no value.
+    """
     if format_name == DOTENV:
         encoded = encode_dotenv(pairs)
     elif format_name == DOTENV_EXPORT:
@@ -194,17 +222,49 @@ def encode(
     else:
         # kubernetes needs its target: encode_kubernetes.
         raise ValueError(f"not a file format: {format_name}")
-    warning = run_refused_warning([key for key, _value in pairs])
+    # dotenv-export leaves out, with --skip-invalid-names, keys that are not POSIX names.
+    written = [
+        (key, value) for key, value in pairs if format_name != DOTENV_EXPORT or is_posix_name(key)
+    ]
+    warning = run_refused_warning([key for key, _value in written])
     if warning:
         encoded.warnings.append(warning)
+    if terminal:
+        _for_terminal(format_name, encoded, written)
     return encoded
+
+
+def _for_terminal(format_name: str, encoded: Encoded, written: Sequence[tuple[str, str]]) -> None:
+    """Escape the control characters that *format_name* writes as they are."""
+    text = encoded.data.decode("utf-8")
+    if format_name == JSON:
+        encoded.data = text.translate(_JSON_TERMINAL_ESCAPES).encode("utf-8")
+        return
+    if format_name in (YAML, KUBERNETES):
+        # Keys, values and names are double-quoted scalars, which read \uXXXX back.
+        encoded.data = text.translate(_YAML_TERMINAL_ESCAPES).encode("utf-8")
+        return
+    # Keys and the text around values hold no control character, and a value ends
+    # before a quote: escaping the whole text escapes exactly what the values hold.
+    encoded.data = terminal_text(text).encode("utf-8")
+    encoded.escaped = sort_keys(
+        key
+        for key, value in written
+        if len(terminal_text(shown := _as_written(format_name, key, value))) != len(shown)
+    )
+
+
+def _as_written(format_name: str, key: str, value: str) -> str:
+    """*value* as ``dotenv`` or ``dotenv-export`` writes it, which escapes some controls."""
+    return dotenv_line(key, value)[0] if format_name == DOTENV else shell_quote(value)
 
 
 # ── kubernetes ────────────────────────────────────────────────────────────────
 
 # Kubernetes names: a Secret's name is a DNS-1123 subdomain (at most 253
 # characters), its namespace a DNS-1123 label (at most 63). A data key is at
-# most 253 letters, digits, '-', '_' and '.'; a Secret holds at most 1 MiB.
+# most 253 letters, digits, '-', '_' and '.'; the values of a Secret take at most
+# 1 MiB, counted before base64.
 _DNS1123_LABEL = "[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
 DNS1123_SUBDOMAIN_RE = re.compile(rf"{_DNS1123_LABEL}(?:\.{_DNS1123_LABEL})*")
 DNS1123_LABEL_RE = re.compile(_DNS1123_LABEL)
@@ -238,12 +298,14 @@ class KubernetesTarget:
     revision: dict[str, int]
 
 
-def encode_kubernetes(pairs: Sequence[tuple[str, str]], target: KubernetesTarget) -> Encoded:
+def encode_kubernetes(
+    pairs: Sequence[tuple[str, str]], target: KubernetesTarget, *, terminal: bool = False
+) -> Encoded:
     """A ``v1`` ``Secret`` manifest: every value in standard base64, keys sorted.
 
     Every variable scalar is double-quoted, so a name such as ``true`` or
-    ``123`` stays a string. Keys over the Kubernetes limit and a manifest over
-    1 MiB are refused; nothing is dropped.
+    ``123`` stays a string. Keys over the Kubernetes limit and values over the
+    1 MiB that the API server accepts are refused; nothing is dropped.
     """
     ordered = sorted_pairs(pairs)
     unfit = sort_keys(
@@ -276,24 +338,26 @@ def encode_kubernetes(pairs: Sequence[tuple[str, str]], target: KubernetesTarget
         f"    {KUBERNETES_ANNOTATION_PREFIX}revision: {yaml_scalar(revisions)}\n",
         "type: Opaque\n",
     ]
-    if not ordered:
-        lines.append("data: {}\n")
-    else:
-        lines.append("data:\n")
-        for key, value in ordered:
-            encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-            lines.append(f"  {yaml_scalar(key)}: {yaml_scalar(encoded)}\n")
-    data = "".join(lines).encode("utf-8")
-    if len(data) > KUBERNETES_SECRET_MAX:
+    lines.append("data:\n" if ordered else "data: {}\n")
+    size = 0  # The API server counts the decoded bytes of the values.
+    for key, value in ordered:
+        raw = value.encode("utf-8")
+        size += len(raw)
+        encoded = base64.b64encode(raw).decode("ascii")
+        lines.append(f"  {yaml_scalar(key)}: {yaml_scalar(encoded)}\n")
+    if size > KUBERNETES_SECRET_MAX:
         raise SecretsError(
-            f"The Kubernetes Secret would take {len(data):,} bytes; Kubernetes stores at most "
-            f"{KUBERNETES_SECRET_MAX:,} bytes in one Secret. Narrow --path, or export the "
-            "folders into several Secrets.",
+            f"The values of the Kubernetes Secret would take {size:,} bytes; Kubernetes "
+            f"stores at most {KUBERNETES_SECRET_MAX:,} bytes of values in one Secret. Narrow "
+            "--path, or export the folders into several Secrets.",
             code=FORMAT_REFUSED,
         )
+    data = "".join(lines).encode("utf-8")
     encoded_secret = Encoded(data, len(ordered))
     if warning := run_refused_warning([key for key, _value in ordered]):
         encoded_secret.warnings.append(warning)
+    if terminal:
+        _for_terminal(KUBERNETES, encoded_secret, ordered)
     return encoded_secret
 
 

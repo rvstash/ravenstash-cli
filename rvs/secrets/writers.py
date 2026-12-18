@@ -1,12 +1,15 @@
 """Byte writers for `rvs secrets` results.
 
 Results are written as bytes, never through Rich, ``click.echo`` or ``print``,
-so nothing in them is reinterpreted as markup or emoji, and no character is
-replaced: a value reaches its destination exactly as it is stored.
+so nothing in them is reinterpreted as markup or emoji: a value reaches a file
+or a pipe exactly as it is stored. A terminal acts on control characters
+instead of showing them, so it is shown them as escapes (see
+:func:`terminal_text`).
 """
 
 import json
 import os
+import re
 import sys
 import tempfile
 from typing import TYPE_CHECKING, Any
@@ -14,6 +17,42 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+# The bidirectional embeddings, overrides and isolates: a terminal that applies
+# them shows the text after them in another order than the one it is stored in.
+BIDI_CONTROLS = (*range(0x202A, 0x202F), *range(0x2066, 0x206A))
+# The characters a terminal acts on instead of showing: the C0 controls except tab,
+# line feed and carriage return, then DEL, the C1 controls, and the bidirectional
+# controls. ESC, for one, starts sequences that set the clipboard, retitle the
+# window, or hide and rewrite text.
+TERMINAL_CONTROLS = (
+    *range(0x09),
+    0x0B,
+    0x0C,
+    *range(0x0E, 0x20),
+    *range(0x7F, 0xA0),
+    *BIDI_CONTROLS,
+)
+# Each becomes the escape that bash's $'...' reads back: \x1b for ESC, \x7f for
+# DEL, \u009b for the C1 control U+009B, whose UTF-8 form is two bytes, and
+# \u202e for RIGHT-TO-LEFT OVERRIDE.
+_TERMINAL_ESCAPES = {
+    code: f"\\x{code:02x}" if code < 0x80 else f"\\u{code:04x}" for code in TERMINAL_CONTROLS
+}
+# A carriage return before a line feed ends a line; alone, it returns to the start
+# of the line, and what follows overwrites what the line showed.
+_LONE_CARRIAGE_RETURN = re.compile("\r(?!\n)")
+
+
+def terminal_text(text: str) -> str:
+    """*text* as a terminal is shown it: each control it would act on, as an escape.
+
+    Tabs, line feeds and carriage returns before a line feed stay. An escape is
+    longer than the character it replaces, so a result longer than *text*
+    means that something was escaped.
+    """
+    return _LONE_CARRIAGE_RETURN.sub(r"\\x0d", text.translate(_TERMINAL_ESCAPES))
 
 
 def json_bytes(payload: Any, *, indent: int | None = None) -> bytes:
@@ -68,8 +107,23 @@ def write_stdout(data: bytes) -> None:
         sys.stdout.write(data.decode("utf-8"))
         sys.stdout.flush()
         return
-    stream.write(data)
-    stream.flush()
+    try:
+        stream.write(data)
+        stream.flush()
+    except BrokenPipeError:
+        # The reader stopped early, as `head` does: end quietly, as a program that
+        # SIGPIPE ends would, and keep the exit-time flush from failing again.
+        _discard_stdout()
+        raise SystemExit(141) from None
+
+
+def _discard_stdout() -> None:
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except AttributeError, OSError, ValueError:
+        pass
 
 
 def write_json(payload: Any) -> None:
@@ -124,12 +178,15 @@ def write_file(
 
 
 __all__ = [
+    "BIDI_CONTROLS",
+    "TERMINAL_CONTROLS",
     "fsync_directory",
     "is_terminal",
     "json_bytes",
     "stdout_file_mode",
     "stdout_is_pipe",
     "stdout_is_terminal",
+    "terminal_text",
     "write_file",
     "write_json",
     "write_stdout",

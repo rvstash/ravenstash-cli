@@ -22,6 +22,8 @@ from secrets_fakes import (
     api_error,
     assertion,
     signed_in,
+    stderr_json,
+    stdout_json,
     write_profile,
 )
 from typer.testing import CliRunner
@@ -56,16 +58,6 @@ def person(monkeypatch, fake_api: FakeSecretsApi) -> FakeSecretsApi:
 def invoke(*arguments: str, json_output: bool = False, input: str | None = None):
     root = ["--json"] if json_output else []
     return runner.invoke(app, [*root, "secrets", *arguments], input=input)
-
-
-def stderr_json(result) -> dict:
-    return json.loads([line for line in result.stderr.splitlines() if line.startswith("{")][-1])
-
-
-def stdout_json(result) -> dict:
-    lines = result.stdout.splitlines()
-    assert len(lines) == 1, result.stdout
-    return json.loads(lines[0])
 
 
 def paths(fake: FakeSecretsApi) -> list[str]:

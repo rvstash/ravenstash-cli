@@ -762,7 +762,7 @@ def test_find_program_never_searches_the_working_directory(monkeypatch, tmp_path
     assert subprocesses.find_program("") is None
 
 
-def test_find_program_reads_path_ignoring_case_on_windows(monkeypatch) -> None:
+def test_environment_values_ignore_case_on_windows(monkeypatch) -> None:
     monkeypatch.setattr(subprocesses, "_WINDOWS", True)
 
     assert subprocesses.environment_value({"Path": "C:\\Tools"}, "PATH") == "C:\\Tools"
@@ -806,8 +806,26 @@ def test_spawn_failures_map_to_shell_statuses(error, code, status, message) -> N
     assert mapped.error_fields() == {"code": code}
 
 
-def test_other_spawn_failures_are_not_mapped() -> None:
-    assert subprocesses._spawn_error(OSError(5, "I/O error"), "tool") is None
+@pytest.mark.parametrize(
+    "error",
+    [OSError(36, "File name too long"), OSError(26, "Text file busy"), OSError(5, "I/O error")],
+)
+def test_other_spawn_failures_exit_126_with_their_reason(error: OSError) -> None:
+    mapped = subprocesses._spawn_error(error, "tool")
+
+    assert (mapped.code, mapped.exit_code) == ("CommandNotExecutable", 126)
+    assert str(mapped) == f"Command not executable: tool ({error.strerror})"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX name limits")
+def test_a_name_too_long_to_exec_ends_like_a_shell(tmp_path: Path) -> None:
+    with pytest.raises(subprocesses.SpawnError) as bare:
+        subprocesses._start(["a" * 300], {"PATH": str(tmp_path)})
+    with pytest.raises(subprocesses.SpawnError) as path:
+        subprocesses._start([str(tmp_path / ("a" * 300))], {"PATH": str(tmp_path)})
+
+    assert bare.value.exit_code == 127
+    assert path.value.exit_code == 126
 
 
 @POSIX

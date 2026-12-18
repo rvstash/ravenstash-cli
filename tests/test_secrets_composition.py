@@ -24,6 +24,8 @@ from secrets_fakes import (
     STAGING_REF,
     api_error,
     resolved,
+    stderr_json,
+    stdout_json,
 )
 from typer.testing import CliRunner
 
@@ -60,16 +62,6 @@ def paths(fake: FakeSecretsApi) -> list[str]:
 
 def bodies(fake: FakeSecretsApi, path: str) -> list[dict]:
     return [json.loads(r.content) for r in fake.secrets_requests() if r.url.path == path]
-
-
-def stdout_json(result) -> dict:
-    lines = result.stdout.splitlines()
-    assert len(lines) == 1, result.stdout
-    return json.loads(lines[0])
-
-
-def stderr_json(result) -> dict:
-    return json.loads([line for line in result.stderr.splitlines() if line.startswith("{")][-1])
 
 
 BOX_CHARACTERS = frozenset("┃│┏┓┗┛┡┩└┘━─┳╇┻┴╋┼")

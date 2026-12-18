@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from .. import config as cfg_mod
 from .. import output
-from ..runtime.tools import find_program
+from ..subprocesses import find_program
 from . import credential_config, gitlocal, meta
 from .errors import GIT_FAILED, CodeError, UsageError
 from .fields import print_json

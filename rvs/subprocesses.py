@@ -106,8 +106,8 @@ def command_not_found(program: str) -> SpawnError:
     )
 
 
-def _spawn_error(exc: OSError, program: str) -> SpawnError | None:
-    """Map an exec failure to a `SpawnError`; ``None`` for anything else."""
+def _spawn_error(exc: OSError, program: str) -> SpawnError:
+    """Map an exec failure to a `SpawnError` with a shell's status."""
     if isinstance(exc, FileNotFoundError):
         return command_not_found(program)
     if exc.errno == errno.E2BIG:
@@ -122,7 +122,8 @@ def _spawn_error(exc: OSError, program: str) -> SpawnError | None:
     elif exc.errno == errno.ENOEXEC:
         reason = "not an executable format"
     else:
-        return None
+        # ENAMETOOLONG, ETXTBSY, ELOOP, ENOMEM: a shell reports 126 for these too.
+        reason = exc.strerror or type(exc).__name__
     return SpawnError(
         COMMAND_NOT_EXECUTABLE,
         COMMAND_NOT_EXECUTABLE_EXIT_CODE,
@@ -293,8 +294,6 @@ def _start(
     except OSError as exc:
         program = argv[0] if argv else ""
         error = _spawn_error(exc, program)
-        if error is None:
-            raise
         bare = not any(separator and separator in program for separator in (os.sep, os.altsep))
         found = _on_search_path(program, env) if bare else os.path.isfile(program)
         if error.code == COMMAND_NOT_EXECUTABLE and bare and not found:

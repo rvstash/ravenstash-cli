@@ -19,10 +19,14 @@ from .detect import (
     _PYTHON_NAME,
     _SHELLS,
     _UV_VALUE_OPTIONS,
+    CLI_NAMES,
+    HELP_OPTIONS,
+    SECRETS_GROUP,
+    TRACERS,
     basename,
     is_static,
     prefix_assignments,
-    secrets_arguments,
+    rvs_command_index,
     subcommand_index,
     tool_index,
 )
@@ -58,7 +62,6 @@ _PROFILE_FILE = "config.toml"
 KEYRING_SERVICE = "rvs"
 PASS_PREFIX = "ravenstash"
 
-_RVS = frozenset({"rvs", "ravenstash"})
 # The rvs launchers git and Docker run themselves; called directly, each prints a credential.
 GIT_CREDENTIAL_HELPER = "git-credential-rvs"
 DOCKER_CREDENTIAL_HELPER = "docker-credential-rvs"
@@ -123,6 +126,20 @@ _ENVIRONMENT_READS = (
     "UV_INDEX",
     "_authToken",
 )
+# Text in the words of a program `rvs secrets run` starts that reads its environment.
+_RUN_ENVIRONMENT_READS = (
+    "os.environ",
+    "os.getenv",
+    "process.env",
+    "getenv(",
+    "ENV[",
+    "$env:",
+    "Deno.env",
+)
+# A process's environment file: `/proc/self/environ`, `/proc/$$/environ`, `/proc/1/environ`.
+_PROC_ENVIRON = re.compile(r"/proc/[^/]+/environ")
+# Paths an interpreter reads its script from that are its standard input.
+_STDIN_PATH = re.compile(r"/dev/stdin|/dev/fd/\d+|/proc/[^/]+/fd/\d+")
 # Commands that read or copy every file of a directory they are given.
 _DIRECTORY_READERS = frozenset(
     {"cp", "rsync", "scp", "tar", "zip", "7z", "grep", "rg", "ag", "cat", "base64"}
@@ -323,8 +340,11 @@ def _check_command(command: Command, *, in_rvs_home: bool, depth: int = 0) -> st
             if is_assignment(word) and assignment_name(word) in GUARDED_VARIABLES:
                 return f"it sets {assignment_name(word)}"
         return None
-    if name in _RVS:
-        if (decision := _secrets_decision(args, depth)) is not None:
+    if name in CLI_NAMES:
+        if _traced(command, position):
+            return _TRACES_RVS
+        open_ended = _open_ended(command, position)
+        if (decision := _secrets_decision(args, depth, open_ended=open_ended)) is not None:
             return decision.deny
         return _check_rvs(texts)
     if name in _CREDENTIAL_HELPERS:
@@ -621,10 +641,10 @@ def _names_trust_file(word: Word, *, in_rvs_home: bool) -> bool:
     directory rather than targeting the trust file.
     """
     for text in {word.text, word.raw}:
+        if any(file in text for file in TRUST_FILES):
+            return True  # also inside a script, such as `python -c "open('…/trusted-links.toml')"`
         normalized = text.replace("\\", "/")
         name = normalized.rsplit("/", 1)[-1].strip("'\"")
-        if name in TRUST_FILES:
-            return True
         if not any(char in name for char in "*?[") or fnmatch.fnmatchcase(_PROFILE_FILE, name):
             continue
         if not any(fnmatch.fnmatchcase(file, name) for file in TRUST_FILES):
@@ -670,10 +690,9 @@ _SECRETS_VALUE_OPTIONS = frozenset(
     | {"--resource-name", "--kube-namespace", "--watch-interval", "--key"}
     | {"--description", "--tier", "--name", "--position", "--source-env", "--source-path"}
 )
-_SECRETS_HELP = frozenset({"--help", "-h"})
-# Commands that read metadata only, or run a program the run rules let through.
+# Commands that read metadata only.
 _SECRETS_READS = frozenset(
-    {("status",), ("list",), ("get",), ("history",), ("run",), ("example-env",)}
+    {("status",), ("list",), ("get",), ("history",), ("example-env",)}
     | {("change", "list"), ("change", "show"), ("project", "list"), ("project", "show")}
     | {("environment", "list"), ("folder", "list"), ("include", "list")}
 )
@@ -692,6 +711,18 @@ _RUN_DYNAMIC_PROGRAM = (
     "the program it starts under `rvs secrets run` is known only when the shell runs it; "
     "write the program's name or path literally"
 )
+_DYNAMIC_COMMAND = (
+    "the rvs command it runs is known only when the shell runs it; write it literally"
+)
+_DYNAMIC_ARGUMENTS = (
+    "its arguments are known only when the shell runs it, and one could be {option}; write "
+    "them literally"
+)
+_TRACES_RVS = (
+    "it traces rvs, which shows the credentials rvs reads and the secret values it passes on"
+)
+# Commands that an unknown word could turn into a denied one, and the option it could add.
+_UNKNOWN_WORD_DENIALS: dict[tuple[str, ...], str] = {("get",): "--plain", ("init",): "--trust"}
 
 
 def _rvs_decision(command: Command, depth: int = 0) -> _Decision | None:
@@ -699,9 +730,60 @@ def _rvs_decision(command: Command, depth: int = 0) -> _Decision | None:
     position = tool_index(command)
     if position is None or position >= len(command.words):
         return None
-    if basename(command.words[position].text) not in _RVS:
+    if basename(command.words[position].text) not in CLI_NAMES:
         return None
-    return _secrets_decision(command.words[position + 1 :], depth)
+    return _secrets_decision(
+        command.words[position + 1 :], depth, open_ended=_open_ended(command, position)
+    )
+
+
+def _prefixes(command: Command, position: int) -> set[str]:
+    return {basename(word.text) for word in command.words[:position] if is_static(word)}
+
+
+def _traced(command: Command, position: int) -> bool:
+    """Whether a tracer such as `strace` runs the program at *position*."""
+    return bool(_prefixes(command, position) & TRACERS)
+
+
+def _open_ended(command: Command, position: int) -> bool:
+    """Whether `xargs` adds words that the command line does not show."""
+    return "xargs" in _prefixes(command, position)
+
+
+def _one_word(word: Word) -> bool:
+    """Whether *word* stays one word: one double-quoted string, or a plain `~/path`.
+
+    The shell neither splits nor globs either, so it cannot become an option.
+    """
+    raw = word.raw
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"' and raw.count('"') == 2:
+        return True
+    return raw.startswith("~") and not any(char in raw for char in "$`*?[{\\\"'")
+
+
+def _unknown_words(words: list[Word]) -> bool:
+    """Whether the shell may turn a word into options or arguments the guard cannot see.
+
+    The double-quoted value of an option that takes one stays that option's
+    value; any other expansion, glob, or substitution may become anything.
+    """
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if not word.literal:
+            return True
+        text = word.text
+        if text.startswith("-") and text != "-":
+            glued = "=" in text if text.startswith("--") else len(text) > 2
+            if _option_name(text) in _SECRETS_VALUE_OPTIONS and not glued:
+                value = words[index + 1] if index + 1 < len(words) else None
+                if value is not None and not value.literal and not _one_word(value):
+                    return True
+                index += 2
+                continue
+        index += 1
+    return False
 
 
 def _option_name(text: str) -> str:
@@ -734,7 +816,7 @@ def _parse_options(words: list[Word]) -> tuple[set[str], list[Word]]:
     return names, arguments
 
 
-def _next_command(words: list[Word], index: int, names: set[str]) -> tuple[str | None, int]:
+def _next_command(words: list[Word], index: int, names: set[str]) -> tuple[Word | None, int]:
     """Return the next command word from *index* and the index after it.
 
     Options before it are recorded in *names*. A ``--`` there ends the group's
@@ -745,47 +827,65 @@ def _next_command(words: list[Word], index: int, names: set[str]) -> tuple[str |
         if text == "--":
             following = index + 1
             if following < len(words):
-                return words[following].text, following + 1
+                return words[following], following + 1
             return None, following
         if text.startswith("-") and text != "-":
             index = _skip_option(words, index, names)
             continue
-        return text, index + 1
+        return words[index], index + 1
     return None, index
 
 
-def _secrets_decision(args: list[Word], depth: int) -> _Decision | None:
+def _secrets_decision(
+    args: list[Word], depth: int, *, open_ended: bool = False
+) -> _Decision | None:
     """Decide on `rvs [--json]… [--] secrets …`; *args* follow the `rvs` word.
 
     The command line is read the way Click dispatches it: root ``--json``
     flags and one ``--`` before ``secrets``, a ``--`` before a subcommand or a
     group's subcommand, then the subcommand's own options and arguments. After
     a subcommand's ``--`` every word is an argument, except under ``run``,
-    which starts the program that follows its first ``--``.
+    which starts the program that follows its first ``--``. *open_ended* means
+    that more words follow, as `xargs` adds them.
+
+    A word the shell expands could hold anything: it makes the command
+    unknown when it names the command, and a possible ``--plain`` or
+    ``--trust`` among the arguments of `get` or `init`.
     """
-    start = secrets_arguments(args)
-    if start is None:
+    command_at = rvs_command_index(args)
+    if command_at < len(args) and not args[command_at].literal:
+        return _Decision(deny=_DYNAMIC_COMMAND)
+    if command_at >= len(args) or args[command_at].text != SECRETS_GROUP:
         return None
-    words = list(args[start:])
+    words = list(args[command_at + 1 :])
     options: set[str] = set()
-    name, index = _next_command(words, 0, options)
-    if name is None:
-        return _Decision()  # the group's help
-    command: tuple[str, ...] = (name,)
-    if name in _SECRETS_GROUPS:
+    found, index = _next_command(words, 0, options)
+    if found is not None and not found.literal:
+        return _Decision(deny=_DYNAMIC_COMMAND)
+    if found is None:
+        # The group's help, unless `xargs` names the command.
+        return _Decision(deny=_DYNAMIC_COMMAND) if open_ended else _Decision()
+    command: tuple[str, ...] = (found.text,)
+    if found.text in _SECRETS_GROUPS:
         inner, index = _next_command(words, index, options)
+        if inner is not None and not inner.literal:
+            return _Decision(deny=_DYNAMIC_COMMAND)
         if inner is None:
-            return _Decision()
-        command = (name, inner)
+            return _Decision(ask=found.text) if open_ended else _Decision()
+        command = (found.text, inner.text)
     rest = words[index:]
     split = next((position for position, word in enumerate(rest) if word.text == "--"), len(rest))
     before, after = rest[:split], rest[split + 1 :]
     more, arguments = _parse_options(before)
     options |= more
-    if options & _SECRETS_HELP:
+    if options & HELP_OPTIONS:
         return _Decision()  # help is printed before anything runs
     positional = arguments if command == ("run",) else [*arguments, *after]
     program = after if command == ("run",) else []
+    # Words after `--` are arguments: only those before it can become options.
+    unknown = open_ended or _unknown_words(before)
+    if unknown and (option := _UNKNOWN_WORD_DENIALS.get(command)) is not None:
+        return _Decision(deny=_DYNAMIC_ARGUMENTS.format(option=option))
     if command == ("get",) and "--plain" in options:
         return _Decision(deny="`rvs secrets get --plain` prints a secret value")
     if command == ("export",):
@@ -799,14 +899,13 @@ def _secrets_decision(args: list[Word], depth: int) -> _Decision | None:
     if command == ("init",) and "--trust" in options:
         return _Decision(deny="trusting a link file is the user's decision")
     if command == ("run",):
-        if program:
-            inner = _run_decision(program, depth)
-            if inner is not None and inner.deny is not None:
-                return inner
-            if "--allow-env" in options:
-                return _Decision(ask="run --allow-env")
-            return inner or _Decision()
-        return _Decision(ask="run --allow-env") if "--allow-env" in options else _Decision()
+        inner = _run_decision(program, depth) if program else None
+        if inner is not None and inner.deny is not None:
+            return inner
+        if "--allow-env" in options or unknown:
+            # An unknown word may be an --allow-env.
+            return _Decision(ask="run --allow-env")
+        return inner or _Decision()
     if command in _SECRETS_READS:
         return _Decision()
     return _Decision(ask=" ".join(command))
@@ -826,7 +925,7 @@ def _run_decision(program: list[Word], depth: int) -> _Decision | None:
         return _Decision(deny=_RUN_ONE_LINER)
     if any(_reads_script_from_stdin(layer) for layer in layers):
         return _Decision(deny=_RUN_STDIN_SCRIPT)
-    if any(marker in word.text for word in program for marker in _ENVIRONMENT_READS):
+    if any(_reads_environment(word) for word in program):
         return _Decision(deny=_RUN_READS_ENVIRONMENT)
     if any(_traces_environment(layer) for layer in layers):
         return _Decision(deny=_RUN_READS_ENVIRONMENT)
@@ -837,6 +936,19 @@ def _run_decision(program: list[Word], depth: int) -> _Decision | None:
     if (reason := _check_command(inner, in_rvs_home=False, depth=depth + 1)) is not None:
         return _Decision(deny=reason)
     return _rvs_decision(inner, depth + 1)
+
+
+def _reads_environment(word: Word) -> bool:
+    """Whether a word of the program reads its environment: code, or an environ file."""
+    text = word.text
+    if any(marker in text for marker in _RUN_ENVIRONMENT_READS) or _PROC_ENVIRON.search(text):
+        return True
+    if text.rsplit("/", 1)[-1] == "environ":
+        return True  # `cat environ` from within /proc/self
+    # A glob such as `/proc/self/e*` that the shell expands to an environ file.
+    return not word.literal and any(
+        fnmatch.fnmatchcase(path, text) for path in ("/proc/self/environ", "/proc/1/environ")
+    )
 
 
 _DOCKER_VALUE_OPTIONS = frozenset(
@@ -979,7 +1091,19 @@ def _shell_runs_program(command: Command) -> bool:
     return False
 
 
-_ONE_LINER_SHELLS = _SHELLS | {"fish"}
+_ONE_LINER_SHELLS = _SHELLS | {"fish", "tcsh", "csh", "nu", "xonsh"}
+# Options that run the text they are given, besides `-c` and `--command`.
+_SHELL_COMMAND_OPTIONS = {
+    "fish": ("-C", "--init-command"),
+    "nu": ("--commands", "-e", "--execute"),
+}
+_PYPY_NAME = re.compile(r"pypy(\d+(\.\d+)*)?")
+
+
+def _is_python(name: str) -> bool:
+    return bool(_PYTHON_NAME.fullmatch(name) or _PYPY_NAME.fullmatch(name)) or name == "py"
+
+
 _WATCH_EXEC = re.compile(r"--exec|-[bcCdegprtw]*x.*")
 # Anything but the characters of a plain word, which `sh -c` would read as syntax.
 _SHELL_SYNTAX = re.compile(r"[^\w./:=,@%+-]")
@@ -1029,12 +1153,17 @@ def _one_liner(command: Command) -> bool:
     if name == "cmd":
         return _cmd_script(texts) is not None
     if name in _ONE_LINER_SHELLS:
+        runs = _SHELL_COMMAND_OPTIONS.get(name, ())
         for text in texts:
             if text == "--" or not text.startswith(("-", "+")):
                 return False
-            if text in {"-c", "--command"} or text.startswith("--command="):
+            if text in {"-c", "--command", *runs} or text.startswith(
+                tuple(f"{option}=" for option in ("--command", *runs) if option.startswith("--"))
+            ):
                 return True
             if not text.startswith("--") and "c" in text[1:]:
+                return True
+            if name == "fish" and not text.startswith("--") and "C" in text[1:]:
                 return True
         return False
     if name in _POWERSHELL:
@@ -1049,7 +1178,7 @@ def _one_liner(command: Command) -> bool:
             ):
                 return True
         return False
-    if _PYTHON_NAME.fullmatch(name) or name == "py":
+    if _is_python(name):
         skip = False
         for text in texts:
             if skip:
@@ -1083,7 +1212,19 @@ def _one_liner(command: Command) -> bool:
     if name == "ruby":
         return any(_cluster_has(text, "e", _RUBY_VALUE_SWITCHES) for text in _options(texts))
     if name == "php":
-        return any(text == "--run" or text.startswith("-r") for text in _options(texts))
+        skip = False
+        for text in texts:
+            if skip:
+                skip = False
+                continue
+            if text == "--run" or text.startswith("-r"):
+                return True
+            if text in _PHP_VALUE_OPTIONS:
+                skip = True  # `php -d memory_limit=1G -r …`
+                continue
+            if text == "--" or not text.startswith("-") or text == "-":
+                return False
+        return False
     if name == "deno":
         return next((text for text in texts if not text.startswith("-")), None) == "eval"
     return False
@@ -1111,7 +1252,7 @@ def _interpreter_options(name: str) -> tuple[frozenset[str], frozenset[str]] | N
     """The value options and exiting options of a shell or interpreter, else ``None``."""
     if name in _ONE_LINER_SHELLS:
         return _SHELL_VALUE_OPTIONS, _SHELL_INFO_OPTIONS
-    if _PYTHON_NAME.fullmatch(name) or name == "py":
+    if _is_python(name):
         return _PYTHON_VALUE_OPTIONS, _PYTHON_INFO_OPTIONS
     if name in {"node", "nodejs"}:
         return _NODE_VALUE_OPTIONS, _INTERPRETER_INFO_OPTIONS
@@ -1132,7 +1273,8 @@ def _reads_script_from_stdin(command: Command) -> bool:
     if position is None or position >= len(command.words):
         return False
     name = basename(command.words[position].text)
-    texts = [word.text for word in command.words[position + 1 :]]
+    words = command.words[position + 1 :]
+    texts = [word.text for word in words]
     if name == "script":
         return not _SCRIPT_INFO_OPTIONS.intersection(texts)
     if name == "cmd":
@@ -1155,13 +1297,14 @@ def _reads_script_from_stdin(command: Command) -> bool:
         if text == "-":
             return True
         if not text.startswith(("-", "+") if shell else "-"):
-            return False  # a script file, a module, or a command
+            # A script file, a module, or a command; `/dev/stdin` and `<(…)` are piped text.
+            return bool(_STDIN_PATH.fullmatch(text)) or words[index].raw.startswith("<(")
         if shell and not text.startswith("--") and "s" in text[1:]:
             return True  # `bash -s` reads its commands from standard input
         if text in value_options:
             skip = True
             continue
-        if _PYTHON_NAME.fullmatch(name) and text.startswith("-m"):
+        if _is_python(name) and text.startswith("-m"):
             return False
         if name == "php" and text.startswith("-f"):
             return False

@@ -314,13 +314,18 @@ def test_maven_wrapper_advice_names_the_rvs_form() -> None:
             "chroot --userspec=1:1 /srv/root pip install x",
             "chroot --userspec=1:1 /srv/root rvs pip install x",
         ),
-        ("strace -f -o trace.txt npm ci", "strace -f -o trace.txt rvs npm ci"),
         ("setsid -w uv sync", "setsid -w rvs uv sync"),
         ("unbuffer npm ci", "unbuffer rvs npm ci"),
     ],
 )
 def test_normalized_forms_are_detected(command: str, suggestion: str) -> None:
     assert [item.suggestion for item in analyze(command).invocations] == [suggestion]
+
+
+def test_no_rvs_form_is_suggested_under_a_tracer() -> None:
+    # The guard denies tracing rvs, which would show the credentials it passes on.
+    assert _suggestions("strace -f -o trace.txt npm ci") == []
+    assert _suggestions("ltrace pip install x") == []
 
 
 def test_xargs_is_a_prefix() -> None:

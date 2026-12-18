@@ -17,11 +17,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NoReturn
 
 from .. import config as cfg_mod
-from ..runtime.tools import find_program
 from ..subprocesses import (
     child_environment,
     credential_consumer_environment,
     exit_like,
+    find_program,
     spawn_and_wait,
 )
 from . import credential_config

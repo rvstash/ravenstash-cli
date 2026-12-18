@@ -139,6 +139,18 @@ def api_error(
     return httpx.Response(status, json=body, headers=headers)
 
 
+def stderr_json(result: Any) -> dict:
+    """The last JSON line a command wrote to standard error: its error under --json."""
+    return json.loads([line for line in result.stderr.splitlines() if line.startswith("{")][-1])
+
+
+def stdout_json(result: Any) -> dict:
+    """The one JSON line a command wrote to standard output."""
+    lines = result.stdout.splitlines()
+    assert len(lines) == 1, result.stdout
+    return json.loads(lines[0])
+
+
 def assertion(audience: str = API) -> str:
     """An unsigned OIDC token shape; the fake never verifies it."""
 
