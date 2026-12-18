@@ -23,6 +23,20 @@ def derive_version(base_version: str, source_sha: str, run_id: str) -> str:
     return f"{base_version}.dev{run_id}+g{source_sha[:8]}"
 
 
+RELEASE_VERSION = re.compile(r"^(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.[0-9]+(?:rc[1-9][0-9]*)?$")
+
+
+def next_minor(version: str) -> str:
+    """The stable version after ``version`` that adds features: X.(Y+1).0.
+
+    ``version`` is a stable release or a release candidate.
+    """
+    release = RELEASE_VERSION.fullmatch(version)
+    if release is None:
+        raise ValueError("version must be X.Y.Z or X.Y.ZrcN")
+    return f"{release['major']}.{int(release['minor']) + 1}.0"
+
+
 def _replace_project_version(path: Path, version: str) -> None:
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     in_project = False
@@ -106,6 +120,8 @@ def main() -> None:
     derive.add_argument("base_version")
     derive.add_argument("source_sha")
     derive.add_argument("run_id")
+    following = subparsers.add_parser("next-minor")
+    following.add_argument("version")
     apply = subparsers.add_parser("apply")
     apply.add_argument("version")
     apply.add_argument("--root", type=Path, default=Path.cwd())
@@ -114,6 +130,8 @@ def main() -> None:
     try:
         if arguments.command == "derive":
             print(derive_version(arguments.base_version, arguments.source_sha, arguments.run_id))
+        elif arguments.command == "next-minor":
+            print(next_minor(arguments.version))
         else:
             apply_version(arguments.root, arguments.version)
     except ValueError as error:

@@ -219,15 +219,54 @@ def _python_loop(source: str, variable: str) -> tuple[str, ...]:
     return ast.literal_eval(loop.iter)
 
 
-def test_frozen_bundle_links_both_aliases_to_the_launcher() -> None:
-    build = _read("packaging/scripts/build-pyinstaller.sh")
+def _shell_build_names(profile: Path) -> list[str]:
+    """The launcher, aliases, and bundle that common.sh derives from an identity profile."""
+    source = ROOT / "packaging" / "scripts" / "common.sh"
+    script = (
+        f'ROOT_PROFILE="{profile}"\n'
+        + source.read_text(encoding="utf-8").replace(
+            'source "$ROOT/packaging/identity.env"', 'source "$ROOT_PROFILE"'
+        )
+        + '\nprintf "%s\\n" "$FROZEN_BUNDLE" "$RAVENSTASH_CLI_COMMAND" '
+        + '"${RAVENSTASH_CLI_ALIASES[@]}"\n'
+    )
+    result = subprocess.run(
+        ["bash", "-c", script, "common.sh"],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    return result.stdout.splitlines()
 
-    aliases = re.findall(r"^ln -sfn rvs dist/pyinstaller/rvs/([\w-]+)$", build, re.MULTILINE)
-    assert ("rvs", *aliases) == COMMANDS
-    assert "dist/pyinstaller/rvs/rvs --version\n" in build
-    assert "dist/pyinstaller/rvs/ravenstash --version\n" in build
-    assert "test -x dist/pyinstaller/rvs/docker-credential-rvs\n" in build
-    assert "test -x dist/pyinstaller/rvs/git-credential-rvs\n" in build
+
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None, reason="the build scripts run in POSIX bash"
+)
+@pytest.mark.parametrize("channel", ["stable", "insiders"])
+def test_shell_builds_take_every_command_from_the_identity(channel: str) -> None:
+    names = identity.CHANNELS[channel]
+    profile = (
+        ROOT / "packaging" / ("identity.env" if channel == "stable" else f"identity-{channel}.env")
+    )
+
+    bundle, command, *aliases = _shell_build_names(profile)
+
+    assert (command, *aliases) == names.executables
+    assert bundle == f"dist/pyinstaller/{names.command}"
+
+
+def test_frozen_bundle_links_every_alias_to_the_launcher() -> None:
+    build = _read("packaging/scripts/build-pyinstaller.sh")
+    spec = _read("packaging/pyinstaller/rvs.spec")
+
+    assert 'for alias in "${RAVENSTASH_CLI_ALIASES[@]}"; do' in build
+    assert 'ln -sfn "$RAVENSTASH_CLI_COMMAND" "$FROZEN_BUNDLE/$alias"' in build
+    assert '"$FROZEN_BUNDLE/$RAVENSTASH_CLI_COMMAND" --version\n' in build
+    assert 'test -x "$FROZEN_BUNDLE/$alias"\n' in build
+    # The frozen launcher and its directory carry the channel's command name.
+    assert "from release_identity import COMMAND" in spec
+    assert spec.count("name=COMMAND,") == 2
 
 
 def test_debian_build_script_links_every_command() -> None:
@@ -251,15 +290,16 @@ def test_debian_build_script_links_every_command() -> None:
 def test_glibc_tarball_build_copies_every_alias() -> None:
     build = _read("packaging/scripts/build-tarball.sh")
 
-    assert ("rvs", *_shell_loop(build, "alias")) == COMMANDS
-    assert 'install -m 0755 "$STAGING/rvs" "$STAGING/$alias"' in build
+    assert 'for alias in "${RAVENSTASH_CLI_ALIASES[@]}"; do' in build
+    assert 'install -m 0755 "$STAGING/$RAVENSTASH_CLI_COMMAND" "$STAGING/$alias"' in build
 
 
 def test_portable_build_copies_every_alias() -> None:
     build = _read("packaging/scripts/build_portable.py")
 
-    assert ("rvs", *_python_loop(build, "alias")) == COMMANDS
-    assert 'executable = bundle / f"rvs{suffix}"' in build
+    assert "from release_identity import ALIASES, ASSET_STEM, COMMAND" in build
+    assert "    for alias in ALIASES:\n" in build
+    assert 'executable = bundle / f"{COMMAND}{suffix}"' in build
     assert '_copy_alias(executable, bundle / f"{alias}{suffix}")' in build
 
 
@@ -273,7 +313,7 @@ def test_portable_smoke_test_requires_every_command() -> None:
         if isinstance(node, ast.Assign)
         and [getattr(target, "id", None) for target in node.targets] == ["COMMANDS"]
     ]
-    assert ast.literal_eval(assigned) == COMMANDS
+    assert ast.unparse(assigned) == "EXECUTABLES"
     # Once for the built bundle, once for the archive the updater unpacked.
     loops = [
         node
@@ -281,7 +321,9 @@ def test_portable_smoke_test_requires_every_command() -> None:
         if isinstance(node, ast.For) and getattr(node.iter, "id", None) == "COMMANDS"
     ]
     assert len(loops) == 2
-    assert '[str(bundle / f"ravenstash{suffix}"), "auth", "status"]' in smoke
+    assert '[str(bundle / f"{COMMAND}{suffix}"), "auth", "status"]' in smoke
+    # The bundled CLI must run with the names the build used.
+    assert "if identity.EXECUTABLES != COMMANDS:" in smoke
 
 
 _FAKE_PYINSTALLER = """\

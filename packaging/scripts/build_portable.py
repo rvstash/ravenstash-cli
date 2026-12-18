@@ -1,4 +1,4 @@
-"""Build and package one native, self-contained rvs release bundle."""
+"""Build and package one native, self-contained release bundle of the CLI."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from release_identity import ASSET_STEM
+from release_identity import ALIASES, ASSET_STEM, COMMAND
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -97,15 +97,15 @@ def main() -> None:
         cwd=ROOT,
         check=True,
     )
-    bundle = frozen / "rvs"
+    bundle = frozen / COMMAND
     suffix = ".exe" if system == "windows" else ""
-    executable = bundle / f"rvs{suffix}"
+    executable = bundle / f"{COMMAND}{suffix}"
     bundled_cryptography = list(bundle.rglob("cryptography"))
     if system == "windows" and bundled_cryptography:
         raise SystemExit("Windows bundle unexpectedly contains cryptography")
     if system != "windows" and not bundled_cryptography:
         raise SystemExit("POSIX bundle is missing encrypted-vault cryptography support")
-    for alias in ("ravenstash", "docker-credential-rvs", "git-credential-rvs"):
+    for alias in ALIASES:
         _copy_alias(executable, bundle / f"{alias}{suffix}")
     subprocess.run([str(executable), "--version"], check=True)
     subprocess.run([str(executable), "--help"], check=True, stdout=subprocess.DEVNULL)

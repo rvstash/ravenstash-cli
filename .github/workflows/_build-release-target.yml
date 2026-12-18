@@ -40,6 +40,11 @@ on:
         type: number
         required: false
         default: 1
+      # The workflow, never the source commit, selects the release channel.
+      channel:
+        type: string
+        required: false
+        default: stable
 
 permissions:
   contents: read
@@ -55,6 +60,19 @@ jobs:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
 
+      - name: Select the insiders release channel
+        if: inputs.channel == 'insiders'
+        shell: bash
+        run: |
+          python_command=python3
+          command -v "$python_command" >/dev/null 2>&1 || python_command=python
+          "$python_command" packaging/scripts/apply_channel.py insiders
+
+      - name: Refuse an unknown release channel
+        if: inputs.channel != 'stable' && inputs.channel != 'insiders'
+        shell: bash
+        run: exit 1
+
       - name: Load release identity
         shell: bash
         run: grep -E '^[A-Z_]+=' packaging/identity.env >> "$GITHUB_ENV"
@@ -64,12 +82,10 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.11.24"
-          enable-cache: true
-          cache-dependency-glob: uv.lock
+          # A build of any commit could write a shared cache that a release
+          # build later restores, so builds start from an empty cache.
+          enable-cache: false
 
-      # Derive the dependency cache from the immutable source lockfile. The
-      # test-build override changes only this project's identity, not its
-      # dependency graph, and must not create eight one-use cache keys.
       - name: Apply ephemeral test-build version
         if: inputs.version_override != ''
         shell: bash
@@ -85,8 +101,11 @@ jobs:
         shell: bash
         env:
           ARCHITECTURE: ${{ inputs.architecture }}
+          CHANNEL: ${{ inputs.channel }}
         run: |
           packaging/scripts/build-in-ubuntu20.sh
+          # Only the stable channel ships a Debian package.
+          test "$CHANNEL" = stable || exit 0
           docker run --rm \
             --env ARCHITECTURE \
             --env RAVENSTASH_CLI_PACKAGE \

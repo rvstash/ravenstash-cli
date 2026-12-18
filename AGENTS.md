@@ -26,6 +26,7 @@ Keep user identity, the local profile, the acting account, and the selected arti
 - Never add destructive APT reset behavior. The bytes and metadata of a retained APT suite are immutable; corrections receive a new patch version. This repository's tooling never removes a distribution namespace.
 - Release candidates use PEP 440 `X.Y.ZrcN` versions and GitHub prereleases. They must not be added to stable APT suites.
 - Test builds use `X.Y.Z.dev<RUN_ID>+g<SHA8>`, remain unsigned seven-day GitHub Actions artifacts, and must never create tags, releases, or APT state.
+- Insiders builds (`insiders-build.yml`) build a commit of the `insiders` branch as `rvs-insiders`, with the next minor version as their base. They stay unsigned 30-day GitHub Actions artifacts with build-provenance attestations. The workflow selects the channel with `packaging/scripts/apply_channel.py`; the attest job runs no source code and refuses archives that hold any non-insiders command. Build scripts take every executable name from `packaging/identity.env`. The install scripts must keep verifying the attestation against `insiders-build.yml@refs/heads/main`.
 - A release bump is a dedicated final commit containing the version, matching lockfile and installer updates, and release notes.
 
 ## Verification

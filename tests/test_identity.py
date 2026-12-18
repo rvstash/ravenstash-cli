@@ -861,6 +861,7 @@ def _literal_names(text: str) -> set[str]:
 def test_workflow_literals_are_the_pinned_identity_names() -> None:
     package = identity.PACKAGE_NAME
     stem = identity.ASSET_STEM
+    insiders_stem = identity.CHANNELS["insiders"].asset_stem
     # Only places that are evaluated before any step can load the identity:
     # concurrency groups, reusable-workflow inputs, and a job with no checkout.
     expected = {
@@ -869,6 +870,12 @@ def test_workflow_literals_are_the_pinned_identity_names() -> None:
         "platform-certification.yml": set(),
         "refresh-apt.yml": {f"{package}-release"},
         "release.yml": {f"{package}-release", f"{package}_", f"{stem}-v"},
+        "insiders-build.yml": {
+            f"{insiders_stem}-target",
+            f"{insiders_stem}-target-",
+            f"{insiders_stem}-build-",
+            f"{insiders_stem}-v",
+        },
         "test-build.yml": {
             f"{package}-test-target",
             f"{package}-test-target-",
@@ -1223,7 +1230,7 @@ USER_ENVIRONMENT = {
     r"RVS_HOME|RVS_INSIDERS_HOME|RVS_ENV_FILE|RVS_DIR": "locations of user state and configuration",
     r"RVS_PROFILE(?:_[A-Z_]*)?|RVS_API_URL|RVS_REPOSITORY_DOMAIN": "profile and endpoint selection",
     r"RVS_CREDENTIAL_STORE|RVS_GITHUB_TOKEN|RVS_RUNTIME_TARGET": "credential store and downloads",
-    r"RVS_INSTALL_[A-Z_]*": "options of the standalone installers",
+    r"RVS_INSTALL_[A-Z_]*|RVS_INSIDERS_INSTALL_[A-Z_]*": "options of the standalone installers",
     r"RVS_NATIVE_TOKEN|RVS_NETRC|RVS_OCI_CONFIG|RVS_OCI_CREDENTIAL_FILE|RVS_EXECUTABLE": (
         "values the CLI hands to the native tools it wraps"
     ),

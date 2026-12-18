@@ -33,7 +33,7 @@ Do not create a tag manually. The workflow refuses to overwrite an existing tag,
 
 Use a test build when maintainers need an installable binary from an exact commit without publishing a public release candidate. Dispatch `test-build.yml` from `main` with:
 
-- the exact 40-character source commit, which may be on a feature branch;
+- the exact 40-character source commit, which must be on a branch of this repository (a feature branch is fine, a commit that exists only in a fork is refused);
 - the intended next stable `X.Y.Z` version; and
 - one target for a quick test, or `all` for the eight release targets.
 
@@ -48,6 +48,34 @@ rvs --version
 ```
 
 GitHub requires repository access to download the artifact. Test builds are deliberately unsigned and are not tags, GitHub releases, release candidates, or APT publications. `rvs update` cannot discover them; install the downloaded package or portable bundle directly and replace it with a signed candidate or stable release after testing.
+
+## Insiders build
+
+An insiders build is `rvs-insiders` built from a commit of the `insiders` branch. It installs beside a stable `rvs` and shares nothing with it: it has its own commands, its own state under `~/.rvs-insiders` (`RVS_INSIDERS_HOME`), and its own keychain entries. Dispatch `insiders-build.yml` from `main`. Leave `source_sha` empty to build the `insiders` tip, or give an exact commit on `insiders`:
+
+```bash
+gh workflow run insiders-build.yml --repo rvstash/ravenstash-cli --ref main
+```
+
+The workflow comes from `main`. It picks the channel and runs `packaging/scripts/apply_channel.py` in the checkout of the chosen commit before any build step. The insiders names themselves come from that commit's `rvs/identity.py` and `packaging/identity-insiders.env`, which the test suite pins.
+
+Build jobs run the commit's code with read-only repository access. The job that attests the archives runs none of it. That job refuses an archive whose top-level commands are not all insiders commands.
+
+The version is the next minor release after the commit's stable or candidate version, for example `0.25.0.dev12345+g01234567` on top of 0.24.0. The workflow builds portable archives for Linux glibc amd64 and arm64, macOS Apple Silicon and Intel, and Windows x64. It attests the archives, the checksum inventory, and `source-identity.txt`, and keeps them as one GitHub Actions artifact for 30 days. There is no Debian package, signature, tag, release, or APT change. To retry a failed target, re-run the failed jobs. Re-running every job is refused, because it would resolve the insiders tip again; that refusal marks the run as failed, so the installers no longer accept even a run that had succeeded. Dispatch a new run instead.
+
+Install the newest successful build, or the build of one run, with an authenticated GitHub CLI:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rvstash/ravenstash-cli/main/packaging/install-insiders.sh | bash -s -- [RUN_ID]
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/rvstash/ravenstash-cli/main/packaging/install-insiders.ps1))) [-RunId RUN_ID]
+```
+
+The scripts accept only a successful `insiders-build.yml` run whose workflow commit is on `main`. They check the archive against the build's SHA-256 inventory. They then verify its attestation: it must have been signed by `insiders-build.yml` on `refs/heads/main` of this repository, on a GitHub-hosted runner. Verification needs GitHub CLI 2.68 or later; Ubuntu's own `gh` package is older.
+
+The scripts only write into an empty install root or one they created, so a misdirected root is refused instead of cleaned. On Linux and macOS a build goes to `~/.local/share/ravenstash-cli-insiders/<version>` and is linked from `~/.local/bin`; the previous build is kept for rollback. On Windows it goes to `%LOCALAPPDATA%\Ravenstash\ravenstash-cli-insiders\bin` on the user `Path`. `rvs-insiders update` refuses to run; rerun the install script instead.
 
 ## Signed release candidate
 

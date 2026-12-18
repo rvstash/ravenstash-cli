@@ -5,6 +5,12 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 require_cmd dpkg-deb
 
+# Only the stable channel ships a Debian package; other channels are portable.
+if [[ "$RAVENSTASH_CLI_CHANNEL" != stable ]]; then
+  echo "error: the ${RAVENSTASH_CLI_CHANNEL} channel ships no Debian package" >&2
+  exit 1
+fi
+
 VERSION="${RAVENSTASH_CLI_VERSION:-$(rvs_version)}"
 DEBIAN_VERSION="$(rvs_debian_version "$VERSION")"
 ARCH="${RAVENSTASH_CLI_ARCH:-$(rvs_arch)}"

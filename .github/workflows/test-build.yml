@@ -55,6 +55,12 @@ jobs:
         run: |
           test "$GITHUB_REF" = refs/heads/main
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          # Only commits pushed to this repository, never one that exists only
+          # in a fork's pull request.
+          if [[ -z "$(git branch --remotes --contains "$SOURCE_SHA")" ]]; then
+            echo "::error::$SOURCE_SHA is on no branch of this repository"
+            exit 1
+          fi
           version="$(
             python3 packaging/scripts/prepare_test_build.py derive \
               "$BASE_VERSION" "$SOURCE_SHA" "$GITHUB_RUN_ID"

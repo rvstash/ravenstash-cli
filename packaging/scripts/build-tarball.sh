@@ -12,7 +12,7 @@ if [[ "$ARCH" == "unsupported" ]]; then
   exit 1
 fi
 
-if [[ ! -x dist/pyinstaller/rvs/rvs ]]; then
+if [[ ! -x "$FROZEN_BUNDLE/$RAVENSTASH_CLI_COMMAND" ]]; then
   packaging/scripts/build-pyinstaller.sh
 fi
 
@@ -20,12 +20,12 @@ ARCHIVE_ROOT="${RAVENSTASH_CLI_ASSET_STEM}-v${VERSION}-linux-${ARCH}"
 STAGING="build/release/${ARCHIVE_ROOT}"
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
-cp -a dist/pyinstaller/rvs/. "$STAGING/"
+cp -a "$FROZEN_BUNDLE/." "$STAGING/"
 # `rvs update` refuses archives with link members, so every command alias ships
 # as a regular copy of the launcher, like the other portable archives.
-for alias in ravenstash docker-credential-rvs git-credential-rvs; do
+for alias in "${RAVENSTASH_CLI_ALIASES[@]}"; do
   rm -f -- "$STAGING/$alias"
-  install -m 0755 "$STAGING/rvs" "$STAGING/$alias"
+  install -m 0755 "$STAGING/$RAVENSTASH_CLI_COMMAND" "$STAGING/$alias"
 done
 cp README.md "$STAGING/README.md"
 cp LICENSE "$STAGING/LICENSE"
