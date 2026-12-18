@@ -18,8 +18,10 @@ origin instead of one per request; it is closed at exit.
 
 import atexit
 import importlib.metadata
+import json as jsonlib
 import random
 import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from . import auth as auth_mod
@@ -29,6 +31,7 @@ from .api import (
     ApiVersionMismatchError,
     api_url,
     is_mint_token_path,
+    is_secrets_path,
     retry_after_seconds,
     route_deprecated,
     route_sunset_date,
@@ -75,6 +78,24 @@ _READ_STATUS_BACKOFF_SECONDS = (0.5, 2.0)
 # A longer Retry-After is reported to the user instead of blocking the command.
 MAX_RETRY_AFTER_SECONDS = 30.0
 
+# Secrets routes follow their own client retry contract: reads, and writes that
+# carry an idempotency key, are resent on these statuses and on connection
+# errors, at most three times within fifteen seconds. 500 and other 4xx never.
+SECRETS_RETRY_STATUSES = frozenset({429, 502, 503, 504})
+SECRETS_MAX_RETRIES = 3
+SECRETS_RETRY_BUDGET_SECONDS = 15.0
+SECRETS_MAX_RETRY_AFTER_SECONDS = 10.0
+SECRETS_REQUEST_TIMEOUT_SECONDS = 15.0
+_SECRETS_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
+_SECRETS_JITTER_SECONDS = 0.25
+# Answered before anything is written, so any request may be resent once.
+PLATFORM_PROJECTION_PENDING = "PlatformProjectionPending"
+_PROJECTION_PENDING_MAX_WAIT_SECONDS = 2.0
+_PROJECTION_PENDING_DEFAULT_WAIT_SECONDS = 1.0
+# The largest encoded JSON body a Secrets route accepts.
+MAX_REQUEST_BODY_BYTES = 1_048_576
+REQUEST_ID_HEADER = "X-Request-Id"
+
 UPDATE_HINT = "run `rvs update` to check for a newer release"
 API_ROUTE_RETIRED_MESSAGE = (
     f"This rvs release is no longer supported by the Ravenstash API. Update rvs: {UPDATE_HINT}."
@@ -115,6 +136,39 @@ def close_http_client() -> None:
         client.close()
 
 
+def new_request_id() -> str:
+    """Return a request ID: ``rvs-`` and a hyphenated UUID4, 40 characters.
+
+    One ID names one logical request and every retry of it, so the server's
+    records and an error report can be matched.
+    """
+    return f"rvs-{uuid.uuid4()}"
+
+
+def encode_json_body(payload: Any) -> bytes:
+    """Encode a request body as compact UTF-8 JSON, the bytes that are sent."""
+    return jsonlib.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+class RequestTooLargeError(Exception):
+    """A request body is larger than the API accepts; it was never sent."""
+
+    code = "RequestTooLarge"
+
+    def __init__(self, size: int, limit: int = MAX_REQUEST_BODY_BYTES) -> None:
+        self.size = size
+        self.limit = limit
+        super().__init__(
+            f"The request is {size:,} bytes once encoded, above the "
+            f"{limit // 1_048_576} MiB request limit."
+        )
+
+    def error_fields(self) -> dict[str, object]:
+        return {"code": self.code, "details": {"size": self.size, "limit_bytes": self.limit}}
+
+
 def rvs_user_agent() -> str:
     try:
         return f"rvs/{importlib.metadata.version(PACKAGE_NAME)}"
@@ -125,10 +179,18 @@ def rvs_user_agent() -> str:
 class ApiError(Exception):
     """Raised when the API returns a non-2xx response."""
 
-    def __init__(self, status_code: int, detail: Any, *, retry_after: float | None = None) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        detail: Any,
+        *,
+        retry_after: float | None = None,
+        request_id: str | None = None,
+    ) -> None:
         self.status_code = status_code
         self.detail = detail
         self.retry_after = retry_after
+        self.request_id = request_id
         # Server text is data: strip terminal control characters from the message.
         super().__init__(plain(self._message()))
 
@@ -158,6 +220,8 @@ class ApiError(Exception):
             }
             if details:
                 fields["details"] = details
+        if self.request_id:
+            fields["request_id"] = self.request_id
         return fields
 
     def _message(self) -> str:
@@ -408,12 +472,15 @@ class ApiClient:
 
     # ── internal ──────────────────────────────────────────────────────────────
 
-    def _headers(self) -> dict[str, str]:
-        return {
+    def _headers(self, request_id: str | None = None) -> dict[str, str]:
+        headers = {
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/json",
             "User-Agent": rvs_user_agent(),
         }
+        if request_id is not None:
+            headers[REQUEST_ID_HEADER] = request_id
+        return headers
 
     def _url(self, path: str) -> str:
         return api_url(self._base, path)
@@ -421,9 +488,12 @@ class ApiClient:
     def _raise(self, resp: httpx.Response) -> None:
         if resp.is_success:
             return
+        request_id: str | None = None
         try:
             payload = resp.json()
             error = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(payload, dict) and isinstance(payload.get("request_id"), str):
+                request_id = payload["request_id"]
             if isinstance(error, dict):
                 detail = {"code": error.get("code"), "message": error.get("message")}
                 if isinstance(error.get("details"), dict):
@@ -432,7 +502,15 @@ class ApiClient:
                 detail = payload.get("detail", resp.text)
         except Exception:
             detail = resp.text or resp.reason_phrase
-        raise ApiError(resp.status_code, detail, retry_after=retry_after_seconds(resp.headers))
+        if request_id is None:
+            echoed = resp.headers.get(REQUEST_ID_HEADER)
+            request_id = echoed if isinstance(echoed, str) and echoed else None
+        raise ApiError(
+            resp.status_code,
+            detail,
+            retry_after=retry_after_seconds(resp.headers),
+            request_id=request_id,
+        )
 
     def _validate_contract(self, resp: httpx.Response) -> None:
         try:
@@ -471,10 +549,22 @@ class ApiClient:
         *,
         retry: bool = True,
         repeat: bool = True,
+        idempotent: bool = False,
         **kwargs: Any,
     ) -> httpx.Response:
         import httpx2 as httpx
 
+        # One ID for this logical request, reused by every retry and resend.
+        request_id = new_request_id()
+        if is_secrets_path(path):
+            return self._secrets_request(
+                method.upper(),
+                path,
+                request_id=request_id,
+                retry=retry,
+                repeatable=repeat and (method.upper() == "GET" or idempotent),
+                **kwargs,
+            )
         # ``repeat=False`` sends a read once: no transport retry and no back-off wait.
         idempotent_read = method.upper() == "GET" and repeat
         transport_attempts = 3 if idempotent_read else 1
@@ -484,7 +574,9 @@ class ApiClient:
         def send() -> httpx.Response:
             for attempt in range(transport_attempts):
                 try:
-                    return hx.request(method, self._url(path), headers=self._headers(), **kwargs)
+                    return hx.request(
+                        method, self._url(path), headers=self._headers(request_id), **kwargs
+                    )
                 except httpx.TransportError:
                     if attempt + 1 == transport_attempts:
                         raise
@@ -502,6 +594,106 @@ class ApiClient:
             resp = retry_rate_limited(
                 resp, send, lambda response: retry and self._refresh(hx, response)
             )
+        check_route_lifecycle(resp)
+        self._raise(resp)
+        self._validate_contract(resp)
+        return resp
+
+    def _secrets_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        request_id: str,
+        retry: bool,
+        repeatable: bool,
+        json: Any = None,
+        params: dict | None = None,
+        timeout: float | None = None,
+    ) -> httpx.Response:
+        """Send one logical Secrets request under the Secrets client retry contract.
+
+        A *repeatable* request (a read, or a write that carries an idempotency
+        key) is resent on 429, 502, 503, 504 and connection errors, at most
+        three times within fifteen seconds, honouring a ``Retry-After`` of up to
+        ten seconds. Any request is resent once after ``PlatformProjectionPending``,
+        which the API answers before writing anything, and once after a session
+        refresh or a CI workload re-exchange. Every attempt carries the same
+        request ID and the same body bytes, so an idempotency key is reused too.
+        """
+        import httpx2 as httpx
+
+        content: bytes | None = None
+        if json is not None:
+            content = encode_json_body(json)
+            if len(content) > MAX_REQUEST_BODY_BYTES:
+                raise RequestTooLargeError(len(content))
+        started = time.monotonic()
+        retries = 0
+        refreshed = False
+        projection_retried = False
+
+        def within_budget(delay: float) -> bool:
+            elapsed = time.monotonic() - started
+            return elapsed + delay <= SECRETS_RETRY_BUDGET_SECONDS
+
+        def backoff() -> float:
+            base = _SECRETS_BACKOFF_SECONDS[min(retries, len(_SECRETS_BACKOFF_SECONDS) - 1)]
+            return base + random.uniform(0, _SECRETS_JITTER_SECONDS)
+
+        request_timeout = timeout or SECRETS_REQUEST_TIMEOUT_SECONDS
+        hx = http_client()
+        if self._refresh_before_request:
+            if not self._refresh(hx):
+                raise ApiError(401, "Could not refresh the expired CLI session")
+            self._refresh_before_request = False
+        while True:
+            headers = self._headers(request_id)
+            if content is not None:
+                headers["Content-Type"] = "application/json"
+            try:
+                resp = hx.request(
+                    method,
+                    self._url(path),
+                    headers=headers,
+                    content=content,
+                    params=params,
+                    timeout=request_timeout,
+                )
+            except httpx.TransportError:
+                delay = backoff()
+                if not repeatable or retries >= SECRETS_MAX_RETRIES or not within_budget(delay):
+                    raise
+                time.sleep(delay)
+                retries += 1
+                continue
+            if resp.status_code == 401 and retry and not refreshed:
+                refreshed = True
+                if self._refresh(hx, resp):
+                    continue
+            if (
+                repeatable
+                and resp.status_code in SECRETS_RETRY_STATUSES
+                and retries < SECRETS_MAX_RETRIES
+            ):
+                delay = retry_after_seconds(resp.headers)
+                if delay is None:
+                    delay = backoff()
+                if delay <= SECRETS_MAX_RETRY_AFTER_SECONDS and within_budget(delay):
+                    time.sleep(delay)
+                    retries += 1
+                    continue
+            if resp.status_code == 409 and not projection_retried:
+                from .auth.control import response_error_code
+
+                if response_error_code(resp) == PLATFORM_PROJECTION_PENDING:
+                    projection_retried = True
+                    wait = retry_after_seconds(resp.headers)
+                    if wait is None:
+                        wait = _PROJECTION_PENDING_DEFAULT_WAIT_SECONDS
+                    time.sleep(min(wait, _PROJECTION_PENDING_MAX_WAIT_SECONDS))
+                    continue
+            break
         check_route_lifecycle(resp)
         self._raise(resp)
         self._validate_contract(resp)
@@ -526,8 +718,15 @@ class ApiClient:
     def put(self, path: str, json: Any = None, params: dict | None = None) -> httpx.Response:
         return self._request("PUT", path, json=json, params=params)
 
-    def post(self, path: str, json: Any = None, **kwargs: Any) -> httpx.Response:
-        return self._request("POST", path, json=json, **kwargs)
+    def post(
+        self, path: str, json: Any = None, *, idempotent: bool = False, **kwargs: Any
+    ) -> httpx.Response:
+        """Send a POST; ``idempotent=True`` marks a lookup or a write with an idempotency key.
+
+        On Secrets routes such a POST follows the Secrets client retry contract;
+        other POSTs are never resent on a status or a connection error.
+        """
+        return self._request("POST", path, json=json, idempotent=idempotent, **kwargs)
 
     def issue_native(self, path: str, payload: dict) -> httpx.Response:
         """Bounded retries only for temporary issuance, never arbitrary mutations."""

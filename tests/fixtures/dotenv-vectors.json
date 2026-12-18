@@ -1,0 +1,821 @@
+{
+  "description": "dotenv grammar of `rvs secrets import`: each input becomes the listed entries, in order, or is refused with the reason, line and key. `warning` marks inputs that warn about a literal backslash-n. Values are placeholders.",
+  "vectors": [
+    {
+      "name": "simple",
+      "input": "A=1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "no final newline",
+      "input": "A=1",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "empty value",
+      "input": "A=\n",
+      "entries": [
+        [
+          "A",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "empty single-quoted value",
+      "input": "A=''\n",
+      "entries": [
+        [
+          "A",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "empty double-quoted value",
+      "input": "A=\"\"\n",
+      "entries": [
+        [
+          "A",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "spaces around the equals sign",
+      "input": "A = 1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "tabs around the equals sign",
+      "input": "A\t=\t1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "trailing blanks of an unquoted value are dropped",
+      "input": "A=1  \t\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "indented line",
+      "input": "   A=1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "export prefix",
+      "input": "export A=1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "export prefix with a tab",
+      "input": "export\tA=1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "indented export prefix",
+      "input": "  export A=1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "a key named export",
+      "input": "export=1\n",
+      "entries": [
+        [
+          "export",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "a key that starts with export",
+      "input": "exporter=1\n",
+      "entries": [
+        [
+          "exporter",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "comment line",
+      "input": "# a comment\nA=1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "indented comment line",
+      "input": "   # a comment\nA=1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "blank lines",
+      "input": "\n\nA=1\n\n\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "only comments and blanks",
+      "input": "# one\n\n# two\n",
+      "entries": []
+    },
+    {
+      "name": "empty file",
+      "input": "",
+      "entries": []
+    },
+    {
+      "name": "comment after an unquoted value",
+      "input": "A=1 # note\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "comment after a tab",
+      "input": "A=x\t# note\n",
+      "entries": [
+        [
+          "A",
+          "x"
+        ]
+      ]
+    },
+    {
+      "name": "a hash inside an unquoted value",
+      "input": "A=1#2\n",
+      "entries": [
+        [
+          "A",
+          "1#2"
+        ]
+      ]
+    },
+    {
+      "name": "an unquoted value that starts with a hash",
+      "input": "A=#x\n",
+      "entries": [
+        [
+          "A",
+          "#x"
+        ]
+      ]
+    },
+    {
+      "name": "a blank then a hash is a comment",
+      "input": "A= #x\n",
+      "entries": [
+        [
+          "A",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "an equals sign inside the value",
+      "input": "A=b=c\n",
+      "entries": [
+        [
+          "A",
+          "b=c"
+        ]
+      ]
+    },
+    {
+      "name": "a value that starts with an equals sign",
+      "input": "A==x\n",
+      "entries": [
+        [
+          "A",
+          "=x"
+        ]
+      ]
+    },
+    {
+      "name": "a quote inside an unquoted value",
+      "input": "A=a'b\n",
+      "entries": [
+        [
+          "A",
+          "a'b"
+        ]
+      ]
+    },
+    {
+      "name": "dollar signs are kept",
+      "input": "A=$HOME\n",
+      "entries": [
+        [
+          "A",
+          "$HOME"
+        ]
+      ]
+    },
+    {
+      "name": "single-quoted value with blanks",
+      "input": "A='a b'\n",
+      "entries": [
+        [
+          "A",
+          "a b"
+        ]
+      ]
+    },
+    {
+      "name": "single-quoted value keeps a hash",
+      "input": "A='a # b'\n",
+      "entries": [
+        [
+          "A",
+          "a # b"
+        ]
+      ]
+    },
+    {
+      "name": "comment after a single-quoted value",
+      "input": "A='x' # note\n",
+      "entries": [
+        [
+          "A",
+          "x"
+        ]
+      ]
+    },
+    {
+      "name": "blanks after a single-quoted value",
+      "input": "A=''  \nB=1\n",
+      "entries": [
+        [
+          "A",
+          ""
+        ],
+        [
+          "B",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "single-quoted dollar is literal",
+      "input": "A='$HOME'\n",
+      "entries": [
+        [
+          "A",
+          "$HOME"
+        ]
+      ]
+    },
+    {
+      "name": "single-quoted backslash n is literal",
+      "input": "A='a\\nb'\n",
+      "entries": [
+        [
+          "A",
+          "a\\nb"
+        ]
+      ],
+      "warning": true
+    },
+    {
+      "name": "unquoted backslash n is literal",
+      "input": "A=a\\nb\n",
+      "entries": [
+        [
+          "A",
+          "a\\nb"
+        ]
+      ],
+      "warning": true
+    },
+    {
+      "name": "single-quoted value spans lines",
+      "input": "A='l1\nl2'\nB=2\n",
+      "entries": [
+        [
+          "A",
+          "l1\nl2"
+        ],
+        [
+          "B",
+          "2"
+        ]
+      ]
+    },
+    {
+      "name": "the quote idiom of sh",
+      "input": "A='it'\\''s'\n",
+      "entries": [
+        [
+          "A",
+          "it's"
+        ]
+      ]
+    },
+    {
+      "name": "single-quoted value holds a double quote",
+      "input": "A='say \"hi\"'\n",
+      "entries": [
+        [
+          "A",
+          "say \"hi\""
+        ]
+      ]
+    },
+    {
+      "name": "comment after a multi-line single-quoted value",
+      "input": "A='x\ny' # note\nB=1\n",
+      "entries": [
+        [
+          "A",
+          "x\ny"
+        ],
+        [
+          "B",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted value",
+      "input": "A=\"x\"\n",
+      "entries": [
+        [
+          "A",
+          "x"
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted newline escape",
+      "input": "A=\"a\\nb\"\n",
+      "entries": [
+        [
+          "A",
+          "a\nb"
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted carriage return and tab escapes",
+      "input": "A=\"a\\rb\\tc\"\n",
+      "entries": [
+        [
+          "A",
+          "a\rb\tc"
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted backslash escape",
+      "input": "A=\"C:\\\\dir\"\n",
+      "entries": [
+        [
+          "A",
+          "C:\\dir"
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted quote escape",
+      "input": "A=\"say \\\"hi\\\"\"\n",
+      "entries": [
+        [
+          "A",
+          "say \"hi\""
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted value spans lines",
+      "input": "A=\"l1\nl2\"\nB=2\n",
+      "entries": [
+        [
+          "A",
+          "l1\nl2"
+        ],
+        [
+          "B",
+          "2"
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted dollar is not expanded",
+      "input": "A=\"$HOME\"\n",
+      "entries": [
+        [
+          "A",
+          "$HOME"
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted braces are not expanded",
+      "input": "A=\"${B}\"\n",
+      "entries": [
+        [
+          "A",
+          "${B}"
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted value keeps a hash",
+      "input": "A=\"a # b\"\n",
+      "entries": [
+        [
+          "A",
+          "a # b"
+        ]
+      ]
+    },
+    {
+      "name": "comment after a double-quoted value",
+      "input": "A=\"x\" # note\n",
+      "entries": [
+        [
+          "A",
+          "x"
+        ]
+      ]
+    },
+    {
+      "name": "double-quoted value holds a single quote",
+      "input": "A=\"it's\"\n",
+      "entries": [
+        [
+          "A",
+          "it's"
+        ]
+      ]
+    },
+    {
+      "name": "CRLF line ends",
+      "input": "A=1\r\nB=2\r\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ],
+        [
+          "B",
+          "2"
+        ]
+      ]
+    },
+    {
+      "name": "CRLF inside a double-quoted value",
+      "input": "A=\"l1\r\nl2\"\r\n",
+      "entries": [
+        [
+          "A",
+          "l1\nl2"
+        ]
+      ]
+    },
+    {
+      "name": "a lone carriage return stays",
+      "input": "A=a\rb\n",
+      "entries": [
+        [
+          "A",
+          "a\rb"
+        ]
+      ]
+    },
+    {
+      "name": "byte order mark",
+      "input": "\ufeffA=1\n",
+      "entries": [
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "dotted key",
+      "input": "a.b=1\n",
+      "entries": [
+        [
+          "a.b",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "dashed key",
+      "input": "a-b=1\n",
+      "entries": [
+        [
+          "a-b",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "underscore first",
+      "input": "_A=1\n",
+      "entries": [
+        [
+          "_A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "lower-case key",
+      "input": "db_host=x\n",
+      "entries": [
+        [
+          "db_host",
+          "x"
+        ]
+      ]
+    },
+    {
+      "name": "non-ASCII value",
+      "input": "A=caf\u00e9 \ud83d\udd11\n",
+      "entries": [
+        [
+          "A",
+          "caf\u00e9 \ud83d\udd11"
+        ]
+      ]
+    },
+    {
+      "name": "a no-break space is not a blank",
+      "input": "A=\u00a0x\n",
+      "entries": [
+        [
+          "A",
+          "\u00a0x"
+        ]
+      ]
+    },
+    {
+      "name": "order is kept",
+      "input": "B=2\nA=1\n",
+      "entries": [
+        [
+          "B",
+          "2"
+        ],
+        [
+          "A",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "a key of 255 characters",
+      "input": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=1\n",
+      "entries": [
+        [
+          "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+          "1"
+        ]
+      ]
+    },
+    {
+      "name": "no equals sign",
+      "input": "A\n",
+      "error": {
+        "reason": "syntax",
+        "line": 1
+      }
+    },
+    {
+      "name": "a blank inside the key",
+      "input": "A B=1\n",
+      "error": {
+        "reason": "syntax",
+        "line": 1
+      }
+    },
+    {
+      "name": "a broken third line",
+      "input": "A=1\n\nnot a line\n",
+      "error": {
+        "reason": "syntax",
+        "line": 3
+      }
+    },
+    {
+      "name": "export alone",
+      "input": "export\n",
+      "error": {
+        "reason": "syntax",
+        "line": 1
+      }
+    },
+    {
+      "name": "an empty key",
+      "input": "=x\n",
+      "error": {
+        "reason": "syntax",
+        "line": 1
+      }
+    },
+    {
+      "name": "a quoted key",
+      "input": "'A'=1\n",
+      "error": {
+        "reason": "syntax",
+        "line": 1
+      }
+    },
+    {
+      "name": "a key that starts with a digit",
+      "input": "1A=x\n",
+      "error": {
+        "reason": "key_invalid",
+        "line": 1
+      }
+    },
+    {
+      "name": "a key with a dollar sign",
+      "input": "A$=x\n",
+      "error": {
+        "reason": "key_invalid",
+        "line": 1
+      }
+    },
+    {
+      "name": "a key of 256 characters",
+      "input": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=1\n",
+      "error": {
+        "reason": "key_invalid",
+        "line": 1
+      }
+    },
+    {
+      "name": "unterminated single quote",
+      "input": "A='x\nB=1\n",
+      "error": {
+        "reason": "unterminated_quote",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "unterminated double quote",
+      "input": "A=\"x\n",
+      "error": {
+        "reason": "unterminated_quote",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "unterminated quote on line 2",
+      "input": "A=1\nB='x\ny\n",
+      "error": {
+        "reason": "unterminated_quote",
+        "line": 2,
+        "key": "B"
+      }
+    },
+    {
+      "name": "unknown escape",
+      "input": "A=\"\\x\"\n",
+      "error": {
+        "reason": "escape_invalid",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "unknown escape on a later line",
+      "input": "A=\"l1\nl2\\q\"\n",
+      "error": {
+        "reason": "escape_invalid",
+        "line": 2,
+        "key": "A"
+      }
+    },
+    {
+      "name": "a backslash at the end of the file",
+      "input": "A=\"x\\",
+      "error": {
+        "reason": "escape_invalid",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "text after a single quote",
+      "input": "A='x'y\n",
+      "error": {
+        "reason": "text_after_quote",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "text after a double quote",
+      "input": "A=\"x\" y\n",
+      "error": {
+        "reason": "text_after_quote",
+        "line": 1,
+        "key": "A"
+      }
+    },
+    {
+      "name": "text after a multi-line value",
+      "input": "A='l1\nl2'x\n",
+      "error": {
+        "reason": "text_after_quote",
+        "line": 2,
+        "key": "A"
+      }
+    },
+    {
+      "name": "a repeated key",
+      "input": "A=1\nA=2\n",
+      "error": {
+        "reason": "duplicate_key",
+        "line": 2,
+        "key": "A"
+      }
+    },
+    {
+      "name": "keys that differ only by case",
+      "input": "a=1\nA=2\n",
+      "error": {
+        "reason": "duplicate_key",
+        "line": 2,
+        "key": "A"
+      }
+    },
+    {
+      "name": "a NUL character",
+      "input": "A=a\u0000b\n",
+      "error": {
+        "reason": "value_nul",
+        "line": 1,
+        "key": "A"
+      }
+    }
+  ]
+}

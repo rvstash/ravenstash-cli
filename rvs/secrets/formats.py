@@ -1,0 +1,278 @@
+"""Export formats of `rvs secrets export`: the exact bytes each one writes.
+
+Keys are sorted ignoring case. ``dotenv``, ``json`` and ``yaml`` keep every key
+and value byte for byte; ``dotenv-export`` and ``github-env`` need POSIX
+variable names. ``github-env`` applies the policy of `rvs secrets run`, because
+the runner turns its file into the environment of every later step. Warnings
+and refusals name keys, never values.
+"""
+
+import re
+import secrets as token_source
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from .envpolicy import (
+    check_names,
+    is_posix_name,
+    is_reserved,
+    refused_entry,
+    shown,
+    sort_keys,
+)
+from .errors import FORMAT_REFUSED, PROTECTED_VARIABLE, SecretsError
+
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Sequence
+
+
+DOTENV = "dotenv"
+DOTENV_EXPORT = "dotenv-export"
+JSON = "json"
+YAML = "yaml"
+GITHUB_ENV = "github-env"
+FORMATS = (DOTENV, DOTENV_EXPORT, JSON, YAML, GITHUB_ENV)
+POSIX_ONLY_FORMATS = frozenset({DOTENV_EXPORT, GITHUB_ENV})
+
+GITHUB_DELIMITER_PREFIX = "RVS_EOF_"
+GITHUB_RESERVED_PREFIXES = ("GITHUB_", "RUNNER_")
+_MASK_COMMAND = "::add-mask::"
+
+# YAML double-quoted escapes: the five named ones, then \uXXXX for every other
+# C0 and C1 control, DEL, the line and paragraph separators, the byte order
+# mark, and the two noncharacters YAML readers refuse.
+_YAML_NAMED = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_YAML_ESCAPED = re.compile('[\\\\"\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]')
+_DOTENV_ESCAPED = re.compile('[\\\\"\n\r]')
+_DOTENV_NAMED = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r"}
+
+
+@dataclass
+class Encoded:
+    """What an export writes, and what it says about it."""
+
+    data: bytes
+    count: int
+    skipped: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class GithubEnv:
+    """The mask commands for standard output, then the blocks for ``$GITHUB_ENV``."""
+
+    masks: bytes
+    blocks: bytes
+    count: int
+    skipped: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
+def sorted_pairs(pairs: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    return sorted(pairs, key=lambda pair: (pair[0].lower(), pair[0]))
+
+
+def run_refused_warning(keys: Sequence[str]) -> str | None:
+    """The one warning of a lossless format about names `run` refuses."""
+    refused = sort_keys(key for key in keys if is_reserved(key) or refused_entry(key))
+    if not refused:
+        return None
+    return (
+        "These keys are refused by rvs secrets run because they can load code or redirect "
+        f"tools: {shown(refused)}. Whatever loads this file into a process environment "
+        "applies them."
+    )
+
+
+def _posix_only(
+    pairs: list[tuple[str, str]], *, format_name: str, skip_invalid_names: bool
+) -> tuple[list[tuple[str, str]], int, list[str]]:
+    invalid = sort_keys(key for key, _value in pairs if not is_posix_name(key))
+    if not invalid:
+        return pairs, 0, []
+    if not skip_invalid_names:
+        raise SecretsError(
+            f"{format_name} needs POSIX variable names, and these keys contain . or -: "
+            f"{shown(invalid, 20)}. Pass --skip-invalid-names to leave them out.",
+            code=FORMAT_REFUSED,
+            details={"keys": invalid},
+        )
+    kept = [(key, value) for key, value in pairs if is_posix_name(key)]
+    count = len(invalid)
+    noun = "secret whose name is" if count == 1 else "secrets whose names are"
+    warning = f"Skipped {count} {noun} not a POSIX variable name: {shown(invalid)}."
+    return kept, count, [warning]
+
+
+# ── the lossless formats and dotenv-export ────────────────────────────────────
+
+
+def dotenv_line(key: str, value: str) -> tuple[str, bool]:
+    """One ``KEY=...`` line, and whether it is double-quoted."""
+    if "'" not in value and "\n" not in value and "\r" not in value:
+        return f"{key}='{value}'\n", False
+    escaped = _DOTENV_ESCAPED.sub(lambda match: _DOTENV_NAMED[match.group()], value)
+    return f'{key}="{escaped}"\n', True
+
+
+def encode_dotenv(pairs: Sequence[tuple[str, str]]) -> Encoded:
+    lines: list[str] = []
+    expanding: list[str] = []
+    for key, value in sorted_pairs(pairs):
+        line, double_quoted = dotenv_line(key, value)
+        lines.append(line)
+        if double_quoted and "$" in value:
+            expanding.append(key)
+    warnings: list[str] = []
+    if expanding:
+        warnings.append(
+            "Some tools expand $ in double-quoted dotenv values; use run or json for these "
+            f"keys: {shown(sort_keys(expanding))}."
+        )
+    return Encoded("".join(lines).encode("utf-8"), len(lines), warnings=warnings)
+
+
+def encode_dotenv_export(pairs: Sequence[tuple[str, str]], *, skip_invalid_names: bool) -> Encoded:
+    kept, skipped, warnings = _posix_only(
+        sorted_pairs(pairs), format_name=DOTENV_EXPORT, skip_invalid_names=skip_invalid_names
+    )
+    lines = [f"export {key}={shell_quote(value)}\n" for key, value in kept]
+    return Encoded("".join(lines).encode("utf-8"), len(lines), skipped, warnings)
+
+
+def shell_quote(value: str) -> str:
+    """Single-quote *value* for POSIX ``sh``: each ``'`` becomes ``'\\''``."""
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def encode_json(pairs: Sequence[tuple[str, str]]) -> Encoded:
+    from .writers import json_bytes
+
+    ordered = sorted_pairs(pairs)
+    return Encoded(json_bytes(dict(ordered), indent=2), len(ordered))
+
+
+def yaml_scalar(text: str) -> str:
+    """A YAML double-quoted scalar that reads back as exactly *text*."""
+
+    def escape(match: re.Match[str]) -> str:
+        character = match.group()
+        return _YAML_NAMED.get(character) or f"\\u{ord(character):04X}"
+
+    return '"' + _YAML_ESCAPED.sub(escape, text) + '"'
+
+
+def encode_yaml(pairs: Sequence[tuple[str, str]]) -> Encoded:
+    ordered = sorted_pairs(pairs)
+    if not ordered:
+        return Encoded(b"{}\n", 0)
+    lines = [f"{yaml_scalar(key)}: {yaml_scalar(value)}\n" for key, value in ordered]
+    return Encoded("".join(lines).encode("utf-8"), len(lines))
+
+
+def encode(
+    format_name: str, pairs: Sequence[tuple[str, str]], *, skip_invalid_names: bool
+) -> Encoded:
+    """Encode *pairs* in one of the file formats (not ``github-env``)."""
+    if format_name == DOTENV:
+        encoded = encode_dotenv(pairs)
+    elif format_name == DOTENV_EXPORT:
+        encoded = encode_dotenv_export(pairs, skip_invalid_names=skip_invalid_names)
+    elif format_name == JSON:
+        encoded = encode_json(pairs)
+    elif format_name == YAML:
+        encoded = encode_yaml(pairs)
+    else:
+        raise ValueError(f"not a file format: {format_name}")
+    warning = run_refused_warning([key for key, _value in pairs])
+    if warning:
+        encoded.warnings.append(warning)
+    return encoded
+
+
+# ── github-env ────────────────────────────────────────────────────────────────
+
+
+def mask_commands(values: Sequence[str]) -> bytes:
+    """``::add-mask::`` for every non-blank line of every value, ``%`` escaped."""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        for line in value.split("\n"):
+            if not line.strip() or line in seen:
+                continue
+            seen.add(line)
+            lines.append(f"{_MASK_COMMAND}{line.replace('%', '%25')}\n")
+    return "".join(lines).encode("utf-8")
+
+
+def heredoc_delimiter(value: str) -> str:
+    """A random delimiter that does not occur in *value*."""
+    while True:
+        delimiter = GITHUB_DELIMITER_PREFIX + token_source.token_hex(20)
+        if delimiter not in value:
+            return delimiter
+
+
+def encode_github_env(
+    pairs: Sequence[tuple[str, str]],
+    *,
+    allowed: Collection[str],
+    skip_invalid_names: bool,
+) -> GithubEnv:
+    """Check every secret, then build the masks and the ``$GITHUB_ENV`` blocks.
+
+    Nothing is produced unless every secret passes: values with a carriage
+    return, ``GITHUB_*``, ``RUNNER_*`` and ``RVS_*`` keys, names `run` refuses
+    that ``--allow-env`` does not admit, and (without ``--skip-invalid-names``)
+    names that are not POSIX variable names.
+    """
+    ordered = sorted_pairs(pairs)
+    with_cr = sort_keys(key for key, value in ordered if "\r" in value)
+    if with_cr:
+        raise SecretsError(
+            "github-env cannot carry values that contain a carriage return: "
+            f"{shown(with_cr, 20)}. Use rvs secrets run for these keys.",
+            code=FORMAT_REFUSED,
+            details={"keys": with_cr},
+        )
+    runner = sort_keys(
+        key for key, _value in ordered if key.upper().startswith(GITHUB_RESERVED_PREFIXES)
+    )
+    if runner:
+        raise SecretsError(
+            "Secrets named GITHUB_* or RUNNER_* would change the GitHub Actions runner and are "
+            f"never written to $GITHUB_ENV: {shown(runner, 20)}. Rename them.",
+            code=PROTECTED_VARIABLE,
+            details={"keys": runner},
+        )
+    check_names([key for key, _value in ordered], allowed)
+    kept, skipped, warnings = _posix_only(
+        ordered, format_name=GITHUB_ENV, skip_invalid_names=skip_invalid_names
+    )
+    blocks = []
+    for key, value in kept:
+        delimiter = heredoc_delimiter(value)
+        blocks.append(f"{key}<<{delimiter}\n{value}\n{delimiter}\n")
+    return GithubEnv(
+        masks=mask_commands([value for _key, value in kept]),
+        blocks="".join(blocks).encode("utf-8"),
+        count=len(kept),
+        skipped=skipped,
+        warnings=warnings,
+    )
+
+
+__all__ = [
+    "FORMATS",
+    "Encoded",
+    "GithubEnv",
+    "dotenv_line",
+    "encode",
+    "encode_github_env",
+    "heredoc_delimiter",
+    "mask_commands",
+    "run_refused_warning",
+    "yaml_scalar",
+]

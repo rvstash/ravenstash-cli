@@ -668,3 +668,213 @@ def test_the_runner_imports_no_other_rvs_module() -> None:
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "['rvs', 'rvs.subprocesses']"
+
+
+# ── Byte environments, program lookup, and spawn failures ────────────────────
+
+
+@POSIX
+def test_child_environment_bytes_keeps_inherited_bytes(monkeypatch) -> None:
+    monkeypatch.setattr(
+        os,
+        "environb",
+        {
+            b"LATIN1": b"caf\xe9",
+            b"RVS_TOKEN": b"secret",
+            b"RVS_OIDC_TOKEN": b"assertion",
+            b"ACTIONS_ID_TOKEN_REQUEST_TOKEN": b"request",
+            b"ACTIONS_ID_TOKEN_REQUEST_URL": b"https://token.example.test",
+            b"DROP_ME": b"1",
+            b"drop_me": b"case differs",
+            b"RVS_AUTH": b"token",
+        },
+    )
+
+    env = subprocesses.child_environment_bytes(remove=("DROP_ME",))
+
+    # Every program rvs starts carries the wrapped-tool marker, as with child_environment.
+    assert env == {
+        b"LATIN1": b"caf\xe9",
+        b"drop_me": b"case differs",
+        b"RVS_AUTH": b"token",
+        b"RVS_WRAPPED_TOOL": b"1",
+    }
+
+
+@POSIX
+@pytest.mark.parametrize(
+    ("caller", "expected"),
+    [
+        ({b"LD_LIBRARY_PATH": b"/bundle"}, None),
+        ({b"LD_LIBRARY_PATH": b"/bundle:/opt", b"LD_LIBRARY_PATH_ORIG": b"/opt"}, b"/opt"),
+    ],
+)
+def test_child_environment_bytes_undoes_the_frozen_library_path(
+    monkeypatch, caller, expected
+) -> None:
+    monkeypatch.setattr(os, "environb", dict(caller))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    env = subprocesses.child_environment_bytes()
+
+    assert env.get(b"LD_LIBRARY_PATH") == expected
+    assert b"LD_LIBRARY_PATH_ORIG" not in env
+
+
+def test_child_environment_bytes_is_posix_only(monkeypatch) -> None:
+    monkeypatch.setattr(subprocesses, "_WINDOWS", True)
+
+    with pytest.raises(NotImplementedError):
+        subprocesses.child_environment_bytes()
+
+
+@POSIX
+def test_a_byte_environment_reaches_the_child_unchanged(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    code = f"import os; open({str(out)!r}, 'wb').write(os.environb[b'LATIN1'])"
+
+    status = subprocesses.spawn_and_wait(
+        [sys.executable, "-c", code], {b"LATIN1": b"caf\xe9", b"PATH": os.environb[b"PATH"]}
+    )
+
+    assert status.succeeded
+    assert out.read_bytes() == b"caf\xe9"
+
+
+@POSIX
+def test_find_program_never_searches_the_working_directory(monkeypatch, tmp_path: Path) -> None:
+    here = tmp_path / "here"
+    tools = tmp_path / "tools"
+    for directory in (here, tools):
+        directory.mkdir()
+        tool = directory / "tool"
+        tool.write_text("#!/bin/sh\n", encoding="utf-8")
+        tool.chmod(0o755)
+    monkeypatch.chdir(here)
+
+    found_nowhere = subprocesses.find_program("tool", {"PATH": f":.:relative{os.pathsep}"})
+    found = subprocesses.find_program("tool", {"PATH": f".{os.pathsep}{tools}"})
+
+    assert found_nowhere is None
+    assert found == str(tools / "tool")
+    assert subprocesses.find_program("./tool") == str(here / "tool")
+    assert subprocesses.find_program("") is None
+
+
+def test_find_program_reads_path_ignoring_case_on_windows(monkeypatch) -> None:
+    monkeypatch.setattr(subprocesses, "_WINDOWS", True)
+
+    assert subprocesses.environment_value({"Path": "C:\\Tools"}, "PATH") == "C:\\Tools"
+    assert subprocesses.environment_value({}, "PATH") is None
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "status", "message"),
+    [
+        (FileNotFoundError(2, "No such file"), "CommandNotFound", 127, "Command not found: tool"),
+        (
+            PermissionError(13, "Denied"),
+            "CommandNotExecutable",
+            126,
+            "Command not executable: tool (permission denied)",
+        ),
+        (
+            OSError(8, "Exec format error"),
+            "CommandNotExecutable",
+            126,
+            "Command not executable: tool (not an executable format)",
+        ),
+        (
+            OSError(7, "Argument list too long"),
+            "EnvironmentTooLarge",
+            1,
+            "The environment and arguments are too large to start tool.",
+        ),
+    ],
+)
+def test_spawn_failures_map_to_shell_statuses(error, code, status, message) -> None:
+    mapped = subprocesses._spawn_error(error, "tool")
+
+    assert mapped is not None
+    assert (mapped.code, mapped.exit_code, str(mapped), mapped.program) == (
+        code,
+        status,
+        message,
+        "tool",
+    )
+    assert mapped.error_fields() == {"code": code}
+
+
+def test_other_spawn_failures_are_not_mapped() -> None:
+    assert subprocesses._spawn_error(OSError(5, "I/O error"), "tool") is None
+
+
+@POSIX
+def test_spawn_and_wait_raises_spawn_errors(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o000)
+    plain = tmp_path / "bin"
+    plain.mkdir()
+    (plain / "script").write_text("echo\n", encoding="utf-8")
+    try:
+        with pytest.raises(subprocesses.SpawnError) as missing:
+            subprocesses.spawn_and_wait(["rvs-missing-0193"], {"PATH": f"{locked}:{plain}"})
+        with pytest.raises(subprocesses.SpawnError) as denied:
+            subprocesses.spawn_and_wait(["script"], {"PATH": f"{locked}:{plain}"})
+    finally:
+        locked.chmod(0o755)
+
+    # An unsearchable PATH entry is not a found command, as in a shell.
+    assert (missing.value.code, missing.value.exit_code) == ("CommandNotFound", 127)
+    assert (denied.value.code, denied.value.exit_code) == ("CommandNotExecutable", 126)
+
+
+@POSIX
+def test_a_missing_interpreter_is_not_a_missing_command(tmp_path: Path) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    script = tools / "script"
+    script.write_text("#!/nonexistent/rvs-interpreter-0193\necho\n", encoding="utf-8")
+    script.chmod(0o755)
+
+    with pytest.raises(subprocesses.SpawnError) as by_path:
+        subprocesses.spawn_and_wait([str(script)], {"PATH": "/usr/bin:/bin"})
+    with pytest.raises(subprocesses.SpawnError) as by_name:
+        subprocesses.spawn_and_wait(["script"], {"PATH": str(tools)})
+
+    # A shell says "bad interpreter" and exits 126 for both.
+    assert (by_path.value.code, by_path.value.exit_code) == ("CommandNotExecutable", 126)
+    assert str(by_path.value) == f"Command not executable: {script} (bad interpreter)"
+    assert (by_name.value.code, by_name.value.exit_code) == ("CommandNotExecutable", 126)
+    assert str(by_name.value) == "Command not executable: script (bad interpreter)"
+
+
+@POSIX
+def test_the_entry_point_reports_a_spawn_error_with_its_status(cli_env) -> None:
+    code = textwrap.dedent(
+        """
+        import sys
+        import typer
+        import rvs.cli
+        from rvs.subprocesses import spawn_and_wait
+
+        app = typer.Typer()
+
+        @app.command()
+        def start() -> None:
+            spawn_and_wait(["rvs-missing-0193"], {"PATH": "/nonexistent"})
+
+        rvs.cli.app = app
+        sys.argv = ["rvs"]
+        from rvs.entrypoint import main
+        main()
+        """
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=cli_env, capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 127, result.stderr
+    assert "Command not found: rvs-missing-0193" in result.stderr

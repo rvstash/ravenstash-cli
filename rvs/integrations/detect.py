@@ -36,6 +36,9 @@ class Invocation:
     # `sudo`, no tool path, and no dropped interpreter option. Only such an
     # invocation may be rewritten in place.
     exact: bool = True
+    # The `rvs` form without its prefixes when the tool runs under `rvs secrets
+    # run`, which removes Ravenstash credentials from the program it starts.
+    under_secrets_run: str | None = None
 
 
 @dataclass(frozen=True)
@@ -120,14 +123,65 @@ _PREFIX_VALUE_OPTIONS = {
 }
 
 
-def tool_index(command: Command) -> int | None:
+_RVS_NAMES = frozenset({"rvs", "ravenstash"})
+_ROOT_JSON = "--json"
+_END_OF_OPTIONS = "--"
+SECRETS_GROUP = "secrets"
+
+
+def secrets_arguments(words: list[Word], start: int = 0) -> int | None:
+    """Return the index after ``secrets`` when ``words[start:]`` follow `rvs` and name it.
+
+    Click's root group reads any number of ``--json`` flags and one ``--``
+    before the command, so ``rvs --json --json -- secrets`` runs the group too.
+    """
+    index = start
+    while index < len(words) and words[index].text == _ROOT_JSON:
+        index += 1
+    if index < len(words) and words[index].text == _END_OF_OPTIONS:
+        index += 1
+    if index < len(words) and words[index].text == SECRETS_GROUP:
+        return index + 1
+    return None
+
+
+def secrets_run_end(words: list[Word], start: int = 0) -> int | None:
+    """Return the index after ``--`` when *words* start ``rvs [--json] secrets run … --``.
+
+    `rvs secrets run` splits its command line at the first ``--``: what follows
+    is the program it starts, with the secrets in its environment. A ``--``
+    between ``secrets`` and ``run`` only ends the group's options.
+    """
+    if start >= len(words) or not is_static(words[start]):
+        return None
+    if basename(words[start].text) not in _RVS_NAMES:
+        return None
+    index = secrets_arguments(words, start + 1)
+    if index is None:
+        return None
+    if index < len(words) and words[index].text == _END_OF_OPTIONS:
+        index += 1
+    if index >= len(words) or words[index].text != "run":
+        return None
+    for position in range(index + 1, len(words)):
+        if words[position].text == _END_OF_OPTIONS:
+            return position + 1
+    return None
+
+
+def tool_index(command: Command, *, through_secrets_run: bool = False) -> int | None:
     """Return the index of the word that names the program, after prefixes.
 
     ``None`` means the command runs nothing, for example ``command -v pip``.
+    With *through_secrets_run*, `rvs secrets run [options] --` is one more
+    prefix: the program after it is the one that runs.
     """
     words = command.words
     index = 0
     while index < len(words):
+        if through_secrets_run and (end := secrets_run_end(words, index)) is not None:
+            index = end
+            continue
         name = basename(words[index].text) if is_static(words[index]) else ""
         value_options = _PREFIX_VALUE_OPTIONS.get(name)
         if value_options is None:
@@ -151,10 +205,14 @@ def tool_index(command: Command) -> int | None:
     return None
 
 
-def prefix_assignments(command: Command) -> list[tuple[str, str]]:
-    """Return ``NAME=value`` pairs set for the program: leading ones and `env` arguments."""
+def prefix_assignments(command: Command, position: int | None = None) -> list[tuple[str, str]]:
+    """Return ``NAME=value`` pairs set for the program: leading ones and `env` arguments.
+
+    *position* is the program's index when the caller found it another way.
+    """
     found = [(assignment_name(word), word.text.split("=", 1)[1]) for word in command.assignments]
-    position = tool_index(command)
+    if position is None:
+        position = tool_index(command)
     for word in command.words[: len(command.words) if position is None else position]:
         if is_assignment(word):
             found.append((assignment_name(word), word.text.split("=", 1)[1]))
@@ -319,14 +377,22 @@ class _Context:
         tool path unless *keeps_path* says the suggestion keeps it.
         """
         has_path = "/" in self.tool_word.text.replace("\\", "/")
+        # `rvs secrets run … --` alone before the tool keeps the rewrite exact.
+        bare = self.position in {0, secrets_run_end(self.command.words)}
         return Invocation(
             action="redirect",
             tool=tool,
             original=self.original(),
             suggestion=self.suggest(tokens),
             runs_code=runs_code,
-            exact=exact and self.position == 0 and (keeps_path or not has_path),
+            exact=exact and bare and (keeps_path or not has_path),
+            under_secrets_run=" ".join(tokens) if self.under_secrets_run else None,
         )
+
+    @property
+    def under_secrets_run(self) -> bool:
+        words = self.command.words
+        return any(secrets_run_end(words, index) is not None for index in range(self.position))
 
     def advise(self, tool: str, note: str, suggestion: str | None = None) -> Invocation:
         return Invocation(
@@ -345,13 +411,13 @@ def detect(command: Command, cwd: str | None = None) -> Invocation | None:
     *cwd* resolves a relative tool path when looking for the interpreter next
     to a pip; it is only read, never trusted for anything else.
     """
-    position = tool_index(command)
+    position = tool_index(command, through_secrets_run=True)
     if position is None or position >= len(command.words):
         return None
     word = command.words[position]
     if not is_static(word):
         return None
-    context = _Context(command, position, dict(prefix_assignments(command)), cwd)
+    context = _Context(command, position, dict(prefix_assignments(command, position)), cwd)
     name = basename(word.text)
     if name in {"rvs", "ravenstash"}:
         return None
@@ -771,7 +837,7 @@ def expand(commands: list[Command], depth: int = 0) -> tuple[list[Command], bool
     indirect = False
     for command in commands:
         found.append(command)
-        position = tool_index(command)
+        position = tool_index(command, through_secrets_run=True)
         if position is None or position >= len(command.words):
             continue
         word = command.words[position]

@@ -1,31 +1,9 @@
 """Resolve rvs-managed runtimes before falling back to PATH."""
 
 import os
-import shutil
 from pathlib import Path
 
-
-def find_program(name: str) -> str | None:
-    """Return the absolute path of the program that the bare *name* runs, or None.
-
-    Each absolute PATH entry is tried in turn, with PATHEXT on Windows. Empty and
-    relative entries are skipped, so a bare name never runs a program from the
-    working directory, as in PowerShell. `shutil.which(name)` is not used: on
-    Windows it tries the working directory first, also when given `path=`.
-    """
-    separators = [os.sep, *([os.altsep] if os.altsep else [])]
-    if not name or any(separator in name for separator in separators):
-        return None
-    for directory in os.environ.get("PATH", os.defpath).split(os.pathsep):
-        if os.name == "nt":
-            # cmd.exe accepts quoted entries such as "C:\Program Files\Tool".
-            directory = directory.strip('"')
-        if not os.path.isabs(directory):
-            continue
-        found = shutil.which(os.path.join(directory, name))
-        if found is not None:
-            return os.path.abspath(found)
-    return None
+from ..subprocesses import find_program
 
 
 def _managed_node_dir() -> Path | None:

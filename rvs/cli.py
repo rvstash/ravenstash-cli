@@ -8,6 +8,7 @@ command it runs.
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from difflib import get_close_matches
 from pathlib import Path  # noqa: TC003 - Typer resolves command annotations at runtime.
 from typing import TYPE_CHECKING, Any
 
@@ -36,21 +37,27 @@ HELM_TOOLS_PANEL = "Helm tools"
 ARTIFACT_MANAGEMENT_PANEL = "Artifact management"
 GIT_HOSTING_PANEL = "Git hosting"
 NETWORKING_PANEL = "Networking"
+SECRETS_MANAGEMENT_PANEL = "Secrets management"
 ACCOUNT_CONFIGURATION_PANEL = "Account and configuration"
 SETUP_MAINTENANCE_PANEL = "Setup and maintenance"
 
-_HELP_PANEL_ORDER = {
-    PYTHON_TOOLS_PANEL: 0,
-    NODE_TOOLS_PANEL: 1,
-    JVM_TOOLS_PANEL: 2,
-    CONTAINER_TOOLS_PANEL: 3,
-    HELM_TOOLS_PANEL: 4,
-    ARTIFACT_MANAGEMENT_PANEL: 5,
-    GIT_HOSTING_PANEL: 6,
-    NETWORKING_PANEL: 7,
-    ACCOUNT_CONFIGURATION_PANEL: 8,
-    SETUP_MAINTENANCE_PANEL: 9,
-}
+# Root help panels in display order. A panel shows only when a visible command
+# uses it; a new product panel goes after the Git hosting panel, before the
+# account panel.
+_HELP_PANELS = (
+    PYTHON_TOOLS_PANEL,
+    NODE_TOOLS_PANEL,
+    JVM_TOOLS_PANEL,
+    CONTAINER_TOOLS_PANEL,
+    HELM_TOOLS_PANEL,
+    ARTIFACT_MANAGEMENT_PANEL,
+    GIT_HOSTING_PANEL,
+    NETWORKING_PANEL,
+    SECRETS_MANAGEMENT_PANEL,
+    ACCOUNT_CONFIGURATION_PANEL,
+    SETUP_MAINTENANCE_PANEL,
+)
+_HELP_PANEL_ORDER = {panel: position for position, panel in enumerate(_HELP_PANELS)}
 
 
 @dataclass(frozen=True)
@@ -135,6 +142,12 @@ LAZY_COMMANDS = (
         hidden=MESH_COMMANDS_HIDDEN,
     ),
     LazyCommand(
+        "secrets",
+        "Manage secrets: projects, environments, folders and values.",
+        SECRETS_MANAGEMENT_PANEL,
+        hidden=True,
+    ),
+    LazyCommand(
         "update",
         "Check for a Ravenstash CLI update, or install it with --apply.",
         SETUP_MAINTENANCE_PANEL,
@@ -196,6 +209,10 @@ def _import(name: str) -> typer.Typer | Callable[..., Any]:
             from .mesh.commands import app as mesh_app
 
             return mesh_app
+        case "secrets":
+            from .secrets.commands import app as secrets_app
+
+            return secrets_app
         case "update":
             from .update import update
 
@@ -264,6 +281,28 @@ class CategorizedHelpGroup(TyperGroup):
             return (panel_order, command_name.casefold())
 
         return sorted(command_names, key=help_order)
+
+    def resolve_command(
+        self, ctx: typer.Context, args: list[str]
+    ) -> tuple[str | None, Any, list[str]]:
+        """Suggest only visible commands for a typo, so a hidden group stays unmentioned.
+
+        Typer's own suggestions list every registered command, hidden ones too.
+        """
+        suggest = self.suggest_commands
+        self.suggest_commands = False
+        try:
+            return super().resolve_command(ctx, args)
+        except typer.TyperException as exc:  # Typer's bundled Click raises its UsageError
+            message = getattr(exc, "message", None)
+            if suggest and args and isinstance(message, str):
+                visible = [name for name, command in self.commands.items() if not command.hidden]
+                if matches := get_close_matches(args[0], visible):
+                    suggestions = ", ".join(f"{match!r}" for match in matches)
+                    exc.message = f"{message.rstrip('.')}. Did you mean {suggestions}?"  # type: ignore[attr-defined]
+            raise
+        finally:
+            self.suggest_commands = suggest
 
 
 app = typer.Typer(

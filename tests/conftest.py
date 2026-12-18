@@ -9,6 +9,10 @@ from rvs.account import commands as account_cmd
 from rvs.auth import credentials, migrations, os_keyring
 
 
+# Fixtures shared by the `rvs secrets` tests.
+pytest_plugins = ("secrets_fakes",)
+
+
 @pytest.fixture(autouse=True)
 def _forget_verified_identities():
     """The CLI verifies an identity once per process; each test is its own process."""

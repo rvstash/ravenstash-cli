@@ -1,0 +1,3020 @@
+"""`rvs secrets` commands.
+
+This module imports only Typer and light modules; everything else loads inside
+the command that needs it, so `rvs` starts quickly.
+"""
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import typer
+from typer.core import TyperCommand
+
+from .context import (
+    ask,
+    confirm,
+    connect,
+    environment_of,
+    find_environment,
+    interactive,
+    learn,
+    link_summary,
+    linked_entry,
+    missing_environment,
+    note_renamed_caches,
+    obj,
+    open_selection,
+    owner_ref,
+    project_label,
+)
+from .errors import ErrorContext, SecretsError, reported
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from ..subprocesses import ChildStatus
+    from . import changes as changes_mod
+    from . import importers as importers_mod
+    from .api import Bundle, Credential, SecretsApi
+    from .link import Link
+    from .selection import Selection
+    from .trust import TrustEntry
+
+
+app = typer.Typer(
+    name="secrets",
+    help="Manage secrets: projects, environments, folders and values.",
+    no_args_is_help=True,
+)
+
+PROJECT_HELP = "Project: a reference (sp_...), NAMESPACE/NAME, or NAME."
+ENV_HELP = "Environment slug, such as dev, or a reference (se_...)."
+ACCOUNT_HELP = "Typed account handle (user:USERNAME or org:HANDLE) or a bare handle."
+PATH_HELP = "Folder, such as /api. Default: the linked folder, else /."
+PATHS_HELP = (
+    "Folder, such as /api; repeat for several (at most 20). Default: the linked folder, else /."
+)
+RECURSIVE_HELP = "Include the folders below each path."
+LINK_NOT_WRITTEN = "LinkNotWritten"
+
+
+# ── init ──────────────────────────────────────────────────────────────────────
+
+
+@app.command("init")
+def init(
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(
+        None, "--env", "-e", help=f"{ENV_HELP} Never a restricted one."
+    ),
+    path: str | None = typer.Option(
+        None, "--path", help="Folder the link selects, such as /api. Default: /."
+    ),
+    trust_link: bool = typer.Option(
+        False, "--trust", help="Trust the nearest rvs.toml after showing what it selects."
+    ),
+    clear: bool = typer.Option(
+        False, "--clear", help="Delete the secrets-only rvs.toml here and forget its trust."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Answer yes to every question."),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Link this directory to a project and environment in rvs.toml.
+
+    rvs.toml holds references only and is safe to commit. A link is used only
+    on computers where it was trusted, and it never selects a restricted
+    environment.
+    """
+    context = ErrorContext()
+    with reported(context):
+        if clear:
+            if project or environment or path or trust_link:
+                from .errors import SELECTION_INVALID, usage_error
+
+                raise usage_error(
+                    "--clear cannot be combined with --project, --env, --path or --trust.",
+                    code=SELECTION_INVALID,
+                )
+            _clear(yes=yes)
+            return
+        from .api import current_credential
+
+        credential = current_credential(profile)
+        context.credential_source = credential.source
+        if trust_link and project is None and environment is None and path is None:
+            _trust_nearest(context, credential, yes=yes, account=account, account_ref=account_ref)
+            return
+        _link_here(
+            context,
+            credential,
+            project=project,
+            environment=environment,
+            path=path,
+            yes=yes,
+            account=account,
+            account_ref=account_ref,
+        )
+
+
+def _clear(*, yes: bool) -> None:
+    import os
+    from pathlib import Path
+
+    from .. import output
+    from . import link as link_mod
+    from . import trust
+
+    directory = Path(os.getcwd())
+    target = directory / link_mod.LINK_FILE_NAME
+    file = link_mod.read_link_file(target)
+    deletable = file is not None and file.only_secrets
+    if deletable:
+        # A declined question changes nothing, not even the trust entry.
+        confirm(f"Delete rvs.toml in {directory}?", yes=yes)
+    try:
+        forgotten = trust.forget(target)
+    except trust.TrustStoreError as exc:
+        output.warn(f"Could not forget the trust of {target} ({exc}).")
+        forgotten = False
+    if file is not None and not deletable:
+        raise SecretsError(
+            f"rvs.toml in {directory} has other settings; remove its [secrets] table yourself.",
+            code=LINK_NOT_WRITTEN,
+        )
+    if deletable:
+        target.unlink()
+    if output.is_json():
+        from .writers import write_json
+
+        write_json({"file": str(target), "deleted": file is not None, "trust_forgotten": forgotten})
+    elif file is None:
+        output.info(f"There is no rvs.toml in {directory}.")
+    else:
+        output.success(f"Deleted rvs.toml in {directory}.")
+
+
+def _init_result(file: Path, trusted: bool, resolved: dict, entry: dict, path: str) -> dict:
+    environment = environment_of(entry)
+    return {
+        "file": str(file),
+        "trusted": trusted,
+        "project": {
+            "ref": obj(resolved.get("project")).get("ref"),
+            "name": project_label(resolved),
+        },
+        "environment": {"ref": environment.get("ref"), "slug": environment.get("slug")},
+        "path": path,
+    }
+
+
+def _trust_nearest(
+    context: ErrorContext,
+    credential: Credential,
+    *,
+    yes: bool,
+    account: str | None,
+    account_ref: str | None,
+) -> None:
+    from .. import output
+    from . import link as link_mod
+    from . import trust
+    from .errors import LINK_NOT_TRUSTED, SELECTION_REQUIRED, TRUST_NOT_RECORDED, usage_error
+
+    link = link_mod.discover()
+    if link is None:
+        raise usage_error(
+            "No rvs.toml with a [secrets] table was found here or in a parent directory. "
+            "Run rvs secrets init --project PROJECT --env ENV to create one.",
+            code=SELECTION_REQUIRED,
+        )
+    if credential.automation:
+        # A token or CI workload session writes nothing under the rvs home,
+        # except the trust of a link that init itself wrote.
+        raise SecretsError(
+            "With RVS_TOKEN or a CI workload session, rvs secrets init --trust records nothing. "
+            "In CI, pass --project and --env, or set "
+            f"{trust.TRUST_LINK_ENV}=1 for the job. To trust the file on this computer, unset "
+            "RVS_TOKEN and RVS_WORKLOAD and run the command again signed in.",
+            code=LINK_NOT_TRUSTED,
+        )
+    api = connect(context, credential, account=account, account_ref=account_ref)
+    resolved = api.resolve(link.project)
+    learn(context, resolved)
+    entry = linked_entry(context, link, resolved)
+    note_renamed_caches(link, resolved, entry)
+    confirm(
+        f"{link_summary(link.directory, resolved, entry, link.path)}\n"
+        "Trust this file for `rvs secrets` commands?",
+        yes=yes,
+    )
+    try:
+        trust.record(link, profile=credential.profile, account=owner_ref(resolved))
+    except trust.TrustStoreError as exc:
+        raise SecretsError(
+            f"Could not record trust for rvs.toml in {link.directory} ({exc}). Fix the rvs "
+            f"home, or pass --project and --env; in CI, set {trust.TRUST_LINK_ENV}=1 for the job.",
+            code=TRUST_NOT_RECORDED,
+        ) from None
+    if output.is_json():
+        from .writers import write_json
+
+        write_json(_init_result(link.file, True, resolved, entry, link.path))
+        return
+    output.success(f"Trusted rvs.toml in {link.directory} for rvs secrets commands.")
+
+
+def _pick_project(api: SecretsApi) -> str:
+    from .. import output
+    from ..interactive import select_index
+    from .api import MAX_PICKER_PROJECTS
+
+    items = api.projects(max_items=MAX_PICKER_PROJECTS)
+    projects = [item["project"] for item in items if isinstance(item.get("project"), dict)]
+    if not projects:
+        raise SecretsError(
+            "No projects are visible to this account. Create one in the Ravenstash web app, "
+            "or pass --account to choose another account.",
+            code="NotFound",
+        )
+
+    def label(project: dict) -> str:
+        namespace = obj(project.get("namespace"))
+        return f"{namespace.get('name', '?')}/{project.get('name', '?')} ({project.get('ref')})"
+
+    def render(index: int) -> str:
+        from rich.markup import escape
+
+        lines = ["Choose a project (arrow keys, Enter):"]
+        for position, project in enumerate(projects):
+            marker = ">" if position == index else " "
+            lines.append(f"{marker} {escape(output.plain(label(project)))}")
+        return "\n".join(lines)
+
+    index = select_index(
+        item_count=len(projects),
+        initial_index=0,
+        render=render,
+        unavailable_message="Cannot open the project selector. Pass --project and --env.",
+    )
+    return str(projects[index]["ref"])
+
+
+def _pick_environment(resolved: dict) -> dict:
+    from .. import output
+    from ..interactive import select_index
+
+    listed = resolved.get("environments")
+    entries = (
+        [item for item in listed if isinstance(item, dict)] if isinstance(listed, list) else []
+    )
+    selectable = [entry for entry in entries if not environment_of(entry).get("restricted")]
+    restricted = [
+        str(environment_of(entry).get("slug")) for entry in entries if entry not in selectable
+    ]
+    if restricted:
+        output.note(
+            f"Not selectable: {', '.join(restricted)} (restricted; pass --env on each command)."
+        )
+    if not selectable:
+        raise SecretsError(
+            f"{project_label(resolved)} has no environment a link may select; every one is "
+            "restricted. Pass --project and --env on each command instead.",
+            code="NotFound",
+        )
+
+    def render(index: int) -> str:
+        from rich.markup import escape
+
+        lines = ["Choose an environment (arrow keys, Enter):"]
+        for position, entry in enumerate(selectable):
+            environment = environment_of(entry)
+            marker = ">" if position == index else " "
+            text = f"{environment.get('slug')} ({environment.get('tier')})"
+            lines.append(f"{marker} {escape(output.plain(text))}")
+        return "\n".join(lines)
+
+    index = select_index(
+        item_count=len(selectable),
+        initial_index=0,
+        render=render,
+        unavailable_message="Cannot open the environment selector. Pass --env.",
+    )
+    return selectable[index]
+
+
+def _link_here(
+    context: ErrorContext,
+    credential: Credential,
+    *,
+    project: str | None,
+    environment: str | None,
+    path: str | None,
+    yes: bool,
+    account: str | None,
+    account_ref: str | None,
+) -> None:
+    import hashlib
+    import os
+    from pathlib import Path
+
+    from .. import output
+    from . import link as link_mod
+    from . import trust
+    from .errors import LINKED_ENVIRONMENT_RESTRICTED, SELECTION_REQUIRED, usage_error
+    from .selection import ROOT_PATH, normalize_path, validate_environment, validate_project
+    from .writers import write_json, write_stdout
+
+    can_ask = interactive()
+    if project is not None:
+        validate_project(project)
+    if environment is not None:
+        validate_environment(environment)
+    if not can_ask and (project is None or environment is None):
+        raise usage_error(
+            "Without a terminal, rvs secrets init needs --project and --env.",
+            code=SELECTION_REQUIRED,
+        )
+    chosen_path = normalize_path(path) if path is not None else None
+    directory = Path(os.getcwd())
+    existing = link_mod.read_link_file(directory / link_mod.LINK_FILE_NAME)
+
+    api = connect(context, credential, account=account, account_ref=account_ref)
+    selector = project if project is not None else _pick_project(api)
+    context.project = selector
+    resolved = api.resolve(selector)
+    learn(context, resolved)
+    if environment is not None:
+        entry = find_environment(resolved, environment)
+        if entry is None:
+            raise missing_environment(environment, resolved)
+    else:
+        entry = _pick_environment(resolved)
+    chosen = environment_of(entry)
+    slug = chosen.get("slug") if isinstance(chosen.get("slug"), str) else None
+    context.environment = slug or environment
+    if chosen.get("restricted"):
+        shown = slug or environment
+        raise SecretsError(
+            f"{shown} is a restricted environment, and a link file never selects one. "
+            f"Pass --env {shown} on each command instead.",
+            code=LINKED_ENVIRONMENT_RESTRICTED,
+        )
+    if chosen_path is None:
+        chosen_path = ROOT_PATH
+        if project is None or environment is None:
+            chosen_path = normalize_path(typer.prompt("Folder path", default=ROOT_PATH, err=True))
+
+    project_ref = obj(resolved.get("project")).get("ref")
+    environment_ref = chosen.get("ref")
+    if not isinstance(project_ref, str) or not isinstance(environment_ref, str):
+        raise SecretsError(
+            "Ravenstash returned an invalid project description.", code="InvalidResponse"
+        )
+    content = link_mod.render(
+        project=project_ref,
+        project_name=project_label(resolved),
+        environment=environment_ref,
+        environment_slug=slug,
+        path=chosen_path,
+    )
+    if existing is not None and not existing.only_secrets:
+        if not output.is_json():
+            write_stdout(content)
+        raise SecretsError(
+            "rvs.toml has other settings; add this [secrets] table yourself, then run "
+            "rvs secrets init --trust.",
+            code=LINK_NOT_WRITTEN,
+            details={"table": content.decode("utf-8")} if output.is_json() else None,
+        )
+    if existing is None or existing.sha256 != hashlib.sha256(content).hexdigest():
+        if existing is not None:
+            confirm(f"Replace rvs.toml in {directory}?", yes=yes)
+        link_mod.write_link(directory, content)
+    written = link_mod.read_link_file(directory / link_mod.LINK_FILE_NAME)
+    link = link_mod.parse_link(written) if written is not None else None
+    if link is None:  # pragma: no cover - the file was just written
+        raise SecretsError("rvs.toml could not be read back.", code="LinkInvalid")
+    trusted = True
+    try:
+        trust.record(link, profile=credential.profile, account=owner_ref(resolved))
+    except trust.TrustStoreError as exc:
+        trusted = False
+        output.warn(
+            f"Wrote rvs.toml but could not record trust ({exc}). Pass --project and --env, "
+            f"or set {trust.TRUST_LINK_ENV}=1 in CI."
+        )
+    if output.is_json():
+        write_json(_init_result(link.file, trusted, resolved, entry, chosen_path))
+        return
+    output.success(f"Linked {link.file} to {project_label(resolved)} / {slug} : {chosen_path}.")
+    if trusted:
+        output.info("rvs secrets commands in this directory use it on this computer.")
+
+
+# ── values: get, export, run ──────────────────────────────────────────────────
+
+
+def _check_paths(paths: Sequence[str] | None) -> None:
+    from .api import MAX_BUNDLE_PATHS
+    from .errors import PATH_INVALID, usage_error
+
+    if paths and len(paths) > MAX_BUNDLE_PATHS:
+        raise usage_error(f"Pass at most {MAX_BUNDLE_PATHS} --path values.", code=PATH_INVALID)
+
+
+def _environment_label(selection: Selection) -> str:
+    """The environment for messages: the link's display name, else the selector."""
+    from .selection import LINK
+
+    link = selection.link
+    if selection.environment_source == LINK and link is not None and link.environment_slug:
+        return link.environment_slug
+    return selection.environment
+
+
+def _invalid_answer() -> SecretsError:
+    from .errors import INVALID_RESPONSE
+
+    return SecretsError(
+        "Ravenstash returned an invalid secrets management response.", code=INVALID_RESPONSE
+    )
+
+
+@app.command("get")
+def get(
+    key: str = typer.Argument(..., metavar="KEY", help="Name of the secret."),
+    plain: bool = typer.Option(False, "--plain", help="Print the value itself, exactly as stored."),
+    version: int | None = typer.Option(
+        None, "--version", min=1, help="With --plain: print this earlier version."
+    ),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Show one secret's details; --plain prints its value.
+
+    Without --plain the value is not read. With --plain the value is written
+    exactly as stored, plus a newline only when the output is a terminal.
+    """
+    from .. import output
+    from .api import SECRET_KEY_RE, secret_body
+    from .errors import KEY_INVALID, USAGE_INVALID, usage_error
+
+    context = ErrorContext()
+    with reported(context):
+        if SECRET_KEY_RE.fullmatch(key) is None:
+            raise usage_error(
+                "KEY must be a secret name: up to 255 letters, digits, '_', '.' or '-', "
+                "starting with a letter or '_'.",
+                code=KEY_INVALID,
+            )
+        if version is not None and not plain:
+            raise usage_error(
+                f"--version needs --plain; rvs secrets history {key} lists the versions.",
+                code=USAGE_INVALID,
+            )
+        if plain and output.is_json():
+            raise usage_error(
+                "--plain writes raw bytes and cannot be combined with --json; use rvs secrets "
+                "export --format json -o FILE.",
+                code=USAGE_INVALID,
+            )
+        selection, api, _credential = open_selection(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            paths=() if path is None else (path,),
+            account=account,
+            account_ref=account_ref,
+        )
+        context.key = key
+        context.environment = _environment_label(selection)
+        where = f"{context.environment}:{selection.paths[0]}"
+        if plain:
+            _print_value(api, selection, context, key=key, version=version, where=where)
+            return
+        context.not_found = (
+            f"No secret named {key} at {where}. It may be in another folder: "
+            "rvs secrets list --recursive."
+        )
+        _show_secret(api.describe(secret_body(selection, key)), key)
+
+
+def _print_value(
+    api: SecretsApi,
+    selection: Selection,
+    context: ErrorContext,
+    *,
+    key: str,
+    version: int | None,
+    where: str,
+) -> None:
+    from .api import secret_body
+    from .errors import INVALID_RESPONSE, NOT_FOUND
+    from .writers import stdout_is_terminal, write_stdout
+
+    if version is None:
+        bundle = api.read_bundle(selection, client_action="get", recursive=False, keys=[key])
+        matches = [entry for entry in bundle.entries if entry.key.lower() == key.lower()]
+        if not matches:
+            label = f"{bundle.environment_slug}:{selection.paths[0]}"
+            raise SecretsError(
+                f"No secret named {key} at {label if bundle.environment_slug else where}. "
+                "It may be in another folder: rvs secrets list --recursive.",
+                code=NOT_FOUND,
+            )
+        if len(matches) > 1:
+            raise SecretsError("Ravenstash returned an invalid bundle.", code=INVALID_RESPONSE)
+        value = matches[0].value
+    else:
+        context.not_found = (
+            f"No version {version} of {key} at {where}. See rvs secrets history {key}."
+        )
+        answer = api.version_value({**secret_body(selection, key), "version": version})
+        value = answer.get("value")
+        if not isinstance(value, str):
+            raise _invalid_answer()
+    data = value.encode("utf-8")
+    if stdout_is_terminal():
+        data += b"\n"
+    write_stdout(data)
+
+
+def _show_secret(answer: dict, key: str) -> None:
+    from .. import output
+    from .writers import write_json
+
+    secret = obj(answer.get("secret"))
+    if not isinstance(secret.get("key"), str):
+        raise _invalid_answer()
+    actor = obj(secret.get("updated_by"))
+    if output.is_json():
+        write_json(
+            {
+                "key": secret["key"],
+                "path": secret.get("path"),
+                "masked": True,
+                "kind": secret.get("kind"),
+                "version": secret.get("version"),
+                "origin": secret.get("origin") or "own",
+                "comment": secret.get("comment"),
+                "updated_at": secret.get("updated_at"),
+                "updated_by": actor or None,
+            }
+        )
+        return
+    updated = output.utc_time(secret.get("updated_at"))
+    label = actor.get("label")
+    if updated and isinstance(label, str) and label:
+        updated = f"{updated} by {label}"
+    comment = secret.get("comment")
+    output.kv(
+        {
+            "Key": secret["key"],
+            "Path": str(secret.get("path") or "/"),
+            "Kind": str(secret.get("kind") or "literal"),
+            "Version": str(secret.get("version") or "-"),
+            "Comment": comment if isinstance(comment, str) and comment else None,
+            "Updated": updated,
+            "Value": "not shown",
+        }
+    )
+    if secret["key"] != key:
+        output.note(f"Stored as {secret['key']}; you typed {key}.")
+
+
+# ── export ────────────────────────────────────────────────────────────────────
+
+
+def _github_env_file() -> Path:
+    """``$GITHUB_ENV`` when this is a GitHub Actions step whose output goes to the runner."""
+    import os
+    import stat
+
+    from .errors import FORMAT_REFUSED
+
+    refusal = SecretsError(
+        "github-env runs only inside a GitHub Actions step whose output goes to the runner.",
+        code=FORMAT_REFUSED,
+    )
+    name = os.environ.get("GITHUB_ENV")
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not name:
+        raise refusal
+    try:
+        is_file = stat.S_ISREG(os.stat(name).st_mode)
+    except OSError:
+        is_file = False
+    if not is_file or not _stdout_goes_to_runner():
+        raise refusal
+    return Path(name)
+
+
+def _stdout_goes_to_runner() -> bool:
+    """Standard output is neither a terminal nor a regular file (the runner reads a pipe)."""
+    import os
+    import stat
+    import sys
+
+    try:
+        descriptor = sys.stdout.fileno()
+        if os.isatty(descriptor):
+            return False
+        return not stat.S_ISREG(os.fstat(descriptor).st_mode)
+    except AttributeError, OSError, ValueError:
+        return False
+
+
+def _not_written(target: str, exc: OSError) -> SecretsError:
+    from .errors import OUTPUT_NOT_WRITTEN
+
+    reason = exc.strerror or type(exc).__name__
+    return SecretsError(f"Could not write {target} ({reason}).", code=OUTPUT_NOT_WRITTEN)
+
+
+def _git_warning(file: Path) -> str | None:
+    """Warn when *file* sits in a Git work tree and no ignore rule covers it."""
+    import subprocess
+
+    from ..subprocesses import child_environment, find_program
+
+    directory = file.parent
+    if not any((candidate / ".git").exists() for candidate in (directory, *directory.parents)):
+        return None
+    git = find_program("git")
+    if git is None:
+        return None
+    try:
+        result = subprocess.run(
+            [
+                git,
+                "-c",
+                "core.fsmonitor=false",
+                "check-ignore",
+                "--no-index",
+                "-q",
+                "--",
+                file.name,
+            ],
+            cwd=directory,
+            env=child_environment({"GIT_TERMINAL_PROMPT": "0"}),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    if result.returncode == 1:
+        return f"{file} is not ignored by Git; do not commit it."
+    return None
+
+
+@app.command("export")
+def export(
+    format_name: str = typer.Option(
+        "dotenv", "--format", help="dotenv (default), dotenv-export, json, yaml, or github-env."
+    ),
+    output_file: Path | None = typer.Option(
+        None, "--output", "-o", help="Write this file, readable only by you, instead of stdout."
+    ),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    paths: list[str] | None = typer.Option(None, "--path", help=PATHS_HELP),
+    recursive: bool = typer.Option(False, "--recursive", help=RECURSIVE_HELP),
+    skip_invalid_names: bool = typer.Option(
+        False,
+        "--skip-invalid-names",
+        help="dotenv-export and github-env: leave out keys that are not POSIX variable names.",
+    ),
+    allow_env: list[str] | None = typer.Option(
+        None,
+        "--allow-env",
+        metavar="NAME",
+        help="github-env: admit a secret whose name rvs secrets run refuses; repeat for each.",
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Replace an existing file without asking."),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Write the secrets of an environment as dotenv, JSON, YAML, or into a GitHub job.
+
+    The output holds secret values: keep it out of version control and logs.
+    github-env adds the secrets to the environment of the later steps of a
+    GitHub Actions job and masks every value in the job's log.
+    """
+    import os
+
+    from .. import output
+    from .errors import FORMAT_REFUSED, USAGE_INVALID, usage_error
+    from .formats import FORMATS, GITHUB_ENV
+
+    context = ErrorContext()
+    with reported(context):
+        if format_name not in FORMATS:
+            raise usage_error(f"--format must be one of: {', '.join(FORMATS)}.", code=USAGE_INVALID)
+        if allow_env and format_name != GITHUB_ENV:
+            raise usage_error(
+                "--allow-env applies only to --format github-env; the other formats keep "
+                "every key.",
+                code=USAGE_INVALID,
+            )
+        if output.is_json() and output_file is None:
+            raise usage_error(
+                "With --json, rvs secrets export needs -o FILE: the JSON result describes the "
+                "file and never holds values.",
+                code=USAGE_INVALID,
+            )
+        _check_paths(paths)
+        github_env: Path | None = None
+        if format_name == GITHUB_ENV:
+            if output_file is not None:
+                raise SecretsError(
+                    "github-env writes to $GITHUB_ENV and cannot write to -o.",
+                    code=FORMAT_REFUSED,
+                )
+            github_env = _github_env_file()
+        elif output_file is not None and os.path.lexists(output_file):
+            confirm(f"Replace {output_file}?", yes=yes)
+        selection, api, _credential = open_selection(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            paths=paths or (),
+            account=account,
+            account_ref=account_ref,
+        )
+        context.environment = _environment_label(selection)
+        bundle = api.read_bundle(selection, client_action="export", recursive=recursive)
+        if github_env is not None:
+            _export_github_env(
+                bundle, github_env, allowed=allow_env or (), skip_invalid_names=skip_invalid_names
+            )
+            return
+        _export_file(bundle, format_name, output_file, skip_invalid_names=skip_invalid_names)
+
+
+def _export_github_env(
+    bundle: Bundle, target: Path, *, allowed: Sequence[str], skip_invalid_names: bool
+) -> None:
+    from .. import output
+    from .formats import encode_github_env
+    from .writers import write_stdout
+
+    encoded = encode_github_env(
+        bundle.pairs(), allowed=allowed, skip_invalid_names=skip_invalid_names
+    )
+    # The runner registers the masks before any later step can print a value.
+    write_stdout(encoded.masks)
+    try:
+        with open(target, "ab") as handle:
+            handle.write(encoded.blocks)
+            handle.flush()
+    except OSError as exc:
+        raise _not_written("$GITHUB_ENV", exc) from None
+    for warning in encoded.warnings:
+        output.warn(warning)
+    noun = "secret" if encoded.count == 1 else "secrets"
+    output.note(f"Added {encoded.count} {noun} to the environment of the next steps.")
+
+
+def _export_file(
+    bundle: Bundle, format_name: str, output_file: Path | None, *, skip_invalid_names: bool
+) -> None:
+    from .. import output
+    from ..subprocesses import terminate_after_cleanup
+    from .formats import encode
+    from .writers import write_file, write_json, write_stdout
+
+    encoded = encode(format_name, bundle.pairs(), skip_invalid_names=skip_invalid_names)
+    if output_file is None:
+        write_stdout(encoded.data)
+        for warning in encoded.warnings:
+            output.warn(warning)
+        return
+    target = output_file.absolute()
+    # A signal while the file is written removes the temporary file first.
+    with terminate_after_cleanup():
+        try:
+            write_file(target, encoded.data)
+        except OSError as exc:
+            raise _not_written(str(output_file), exc) from None
+    warnings = list(encoded.warnings)
+    if (unignored := _git_warning(target)) is not None:
+        warnings.append(unignored)
+    if output.is_json():
+        write_json(
+            {
+                "output": str(target),
+                "format": format_name,
+                "count": encoded.count,
+                "skipped": encoded.skipped,
+                "warnings": warnings,
+                "revision": bundle.revision,
+            }
+        )
+        return
+    for warning in warnings:
+        output.warn(warning)
+    noun = "secret" if encoded.count == 1 else "secrets"
+    output.success(f"Wrote {encoded.count} {noun} to {output_file} ({format_name}).")
+
+
+# ── run ───────────────────────────────────────────────────────────────────────
+
+_RUN_PROGRAM = "rvs_secrets_run_program"
+_RUN_STRAY = "rvs_secrets_run_stray"
+RUN_USAGE = "rvs secrets run [options] -- CMD"
+
+
+class RunCommand(TyperCommand):
+    """`rvs secrets run [options] -- CMD`: options end at the first ``--``.
+
+    Click drops the separator, so the command line is split here: what comes
+    before the first ``--`` is parsed as `run`'s options, and what follows is
+    the program and its arguments, untouched.
+    """
+
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:  # type: ignore[override]
+        program: list[str] | None = None
+        if "--" in args:
+            split = args.index("--")
+            args, program = args[:split], args[split + 1 :]
+        super().parse_args(ctx, args)
+        ctx.meta[_RUN_PROGRAM] = program
+        ctx.meta[_RUN_STRAY] = bool(ctx.args)
+        ctx.args = []
+        return ctx.args
+
+    def collect_usage_pieces(self, ctx: typer.Context) -> list[str]:  # type: ignore[override]
+        return [*super().collect_usage_pieces(ctx), "-- CMD [ARGS]..."]
+
+
+def _run_program(ctx: typer.Context) -> list[str]:
+    from .errors import USAGE_INVALID, usage_error
+
+    program = ctx.meta.get(_RUN_PROGRAM)
+    if program is None or ctx.meta.get(_RUN_STRAY):
+        raise usage_error(f"Put -- before the command: {RUN_USAGE}", code=USAGE_INVALID)
+    if not program or not program[0]:
+        raise usage_error(f"Put the command after --: {RUN_USAGE}", code=USAGE_INVALID)
+    return list(program)
+
+
+@app.command(
+    "run",
+    cls=RunCommand,
+    context_settings={"allow_extra_args": True},
+)
+def run(
+    ctx: typer.Context,
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    paths: list[str] | None = typer.Option(None, "--path", help=PATHS_HELP),
+    recursive: bool = typer.Option(False, "--recursive", help=RECURSIVE_HELP),
+    preserve_env: bool = typer.Option(
+        False,
+        "--preserve-env",
+        help="Keep inherited variables instead of replacing them with secrets of the same name.",
+    ),
+    allow_env: list[str] | None = typer.Option(
+        None,
+        "--allow-env",
+        metavar="NAME",
+        help="Admit a secret whose name run refuses, such as NODE_OPTIONS; repeat for each.",
+    ),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Start a program with the secrets of an environment in its environment.
+
+    Put the program after --, as in: rvs secrets run --env dev -- npm start.
+    No shell is involved and values never appear on a command line. The
+    program does not receive the credentials rvs signs in with, and it exits
+    with its own status.
+    """
+    from ..subprocesses import exit_like
+
+    context = ErrorContext()
+    with reported(context):
+        argv = _run_program(ctx)
+        _check_paths(paths)
+        selection, api, _credential = open_selection(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            paths=paths or (),
+            account=account,
+            account_ref=account_ref,
+        )
+        context.environment = _environment_label(selection)
+        bundle = api.read_bundle(selection, client_action="run", recursive=recursive)
+        context.environment = bundle.environment_slug or context.environment
+        status = _start(bundle, argv, allowed=allow_env or (), preserve=preserve_env)
+    exit_like(status)
+
+
+def _start(
+    bundle: Bundle, argv: list[str], *, allowed: Sequence[str], preserve: bool
+) -> ChildStatus:
+    """Check the bundle against the policy, then start the program and wait for it."""
+    import os
+
+    from .. import output
+    from ..subprocesses import (
+        ENVIRONMENT_TOO_LARGE,
+        SpawnError,
+        command_not_found,
+        find_program,
+        spawn_and_wait,
+    )
+    from . import envpolicy
+
+    child = envpolicy.prepare(bundle.pairs(), argv, allowed=allowed, preserve=preserve)
+    try:
+        if os.name == "nt":
+            # Windows would search rvs.exe's directory and the working directory first.
+            program = find_program(argv[0], child.variables)  # type: ignore[arg-type]
+            if program is None:
+                raise command_not_found(argv[0])
+            argv = [program, *argv[1:]]
+        for line in envpolicy.notes(child):
+            output.note(line)
+        return spawn_and_wait(argv, child.variables)
+    except SpawnError as exc:
+        if exc.code == ENVIRONMENT_TOO_LARGE and os.name != "nt":
+            size = envpolicy.posix_size(child.variables, argv)  # type: ignore[arg-type]
+            limit = envpolicy.argument_limit(envpolicy.arg_max())
+            raise envpolicy.too_large(size, limit) from None
+        raise SecretsError(str(exc), code=exc.code, exit_code=exc.exit_code) from None
+
+
+# ── writes: set, delete, rollback ─────────────────────────────────────────────
+
+MESSAGE_HELP = "Change-set message, up to 500 characters."
+CHANGE_SET_HELP = "Change set reference (sc_...)."
+
+
+def _write_target(
+    context: ErrorContext,
+    *,
+    profile: str | None,
+    project: str | None,
+    environment: str | None,
+    path: str | None,
+    account: str | None,
+    account_ref: str | None,
+) -> tuple[Selection, SecretsApi]:
+    """Select the one folder a write changes, and connect for it."""
+    selection, api, _credential = open_selection(
+        context,
+        profile=profile,
+        project=project,
+        environment=environment,
+        paths=() if path is None else (path,),
+        account=account,
+        account_ref=account_ref,
+    )
+    context.environment = _environment_label(selection)
+    context.path = selection.paths[0]
+    return selection, api
+
+
+_SET_GLUED_OPTION = "rvs_secrets_set_glued_option"
+
+
+class ValueRefusingCommand(TyperCommand):
+    """`rvs secrets set`: extra words are collected only to be refused, so usage omits them.
+
+    A short option with text glued to it, such as ``-pVALUE``, would be read as
+    ``--profile VALUE``, and a later error could repeat that text. It may be a
+    value, so it is taken out before Click reads the command line and refused
+    like any other value on the command line.
+    """
+
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:  # type: ignore[override]
+        end = args.index("--") if "--" in args else len(args)
+        glued = {
+            position
+            for position, text in enumerate(args[:end])
+            if text.startswith("-") and not text.startswith("--") and len(text) > 2
+        }
+        ctx.meta[_SET_GLUED_OPTION] = bool(glued)
+        kept = [text for position, text in enumerate(args) if position not in glued]
+        return super().parse_args(ctx, kept)
+
+    def collect_usage_pieces(self, ctx: typer.Context) -> list[str]:  # type: ignore[override]
+        pieces: list[str] = []
+        for param in self.get_params(ctx):
+            if not getattr(param, "hidden", False):
+                pieces.extend(param.get_usage_pieces(ctx))
+        return [self.options_metavar or "", *pieces] if self.options_metavar else pieces
+
+
+@app.command(
+    "set",
+    cls=ValueRefusingCommand,
+    # An unknown option may be a value that starts with "-": it is refused, never echoed.
+    context_settings={"ignore_unknown_options": True},
+)
+def set_secret(
+    ctx: typer.Context,
+    key: str = typer.Argument(..., metavar="KEY", help="Name of the secret."),
+    values: list[str] | None = typer.Argument(None, hidden=True, show_default=False),
+    stdin: bool = typer.Option(
+        False, "--stdin", help="Read the value from standard input; trailing line ends are dropped."
+    ),
+    file: Path | None = typer.Option(
+        None, "--file", help="Read the value from this file, byte for byte."
+    ),
+    comment: str | None = typer.Option(
+        None, "--comment", help='Comment shown with the secret, not secret itself; "" clears it.'
+    ),
+    keep_value: bool = typer.Option(
+        False, "--keep-value", help="With --comment: change only the comment."
+    ),
+    create_path: bool = typer.Option(
+        False, "--create-path", help="Create the folder and its parents when they are missing."
+    ),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Update a secret whose name differs only by case without asking; it keeps its name.",
+    ),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Store a secret, reading its value from a hidden prompt, standard input, or a file.
+
+    Values are never accepted on the command line. Without --stdin or --file,
+    rvs asks for the value with hidden input. Each change makes a new version.
+    """
+    from . import changes
+    from .errors import VALUE_ON_COMMAND_LINE, usage_error
+
+    context = ErrorContext()
+    with reported(context):
+        if values or "=" in key or ctx.meta.get(_SET_GLUED_OPTION):
+            # The message never repeats the arguments: they may be the value.
+            raise usage_error(changes.VALUE_ON_COMMAND_LINE_MESSAGE, code=VALUE_ON_COMMAND_LINE)
+        changes.check_key(key)
+        changes.check_comment(comment)
+        changes.check_message(message)
+        changes.check_value_sources(stdin=stdin, file=file, keep_value=keep_value, comment=comment)
+        selection, api = _write_target(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+        context.key = key
+        value = None if keep_value else changes.read_value(key, stdin=stdin, file=file)
+        item: dict[str, object] = {"op": "secret.set", "path": selection.paths[0], "key": key}
+        if value is not None:
+            item["value"] = value
+        if comment is not None:
+            item["comment"] = comment
+        if create_path:
+            item["create_path"] = True
+        result = _set_with_case_rule(api, selection, context, item, message=message, yes=yes)
+        _report_set(result, selection, key=key, comment_only=keep_value)
+
+
+def _stored_key(details: object) -> str | None:
+    if not isinstance(details, dict):
+        return None
+    stored = details.get("stored_key")
+    conflicts = details.get("conflicts")
+    if not isinstance(stored, str) and isinstance(conflicts, list) and conflicts:
+        first = conflicts[0]
+        stored = first.get("stored_key") if isinstance(first, dict) else None
+    return stored if isinstance(stored, str) and stored else None
+
+
+def _set_with_case_rule(
+    api: SecretsApi,
+    selection: Selection,
+    context: ErrorContext,
+    item: dict[str, object],
+    *,
+    message: str | None,
+    yes: bool,
+) -> changes_mod.ChangeResult:
+    """Write one secret; a name that matches a stored one only by case needs a yes.
+
+    ``--yes`` allows it at once. On a terminal the question names the stored
+    key; the resend carries a new idempotency key because its body changed.
+    """
+    from ..client import ApiError
+    from . import changes
+    from .errors import CANCELLED
+
+    if yes:
+        item["allow_case_mismatch"] = True
+    try:
+        return changes.send(api, selection, [item], dry_run=False, message=message)
+    except ApiError as exc:
+        if exc.code != "KeyCaseConflict" or yes or not interactive():
+            raise
+        stored = _stored_key(exc.detail) or "a secret"
+    place = f"{context.environment}:{selection.paths[0]}"
+    if not ask(
+        f"A secret named {stored} already exists at {place} (you typed {item['key']}). "
+        f"Update {stored}? It keeps its name."
+    ):
+        raise SecretsError("Cancelled.", code=CANCELLED)
+    item["allow_case_mismatch"] = True
+    return changes.send(api, selection, [item], dry_run=False, message=message)
+
+
+def _report_set(
+    result: changes_mod.ChangeResult, selection: Selection, *, key: str, comment_only: bool
+) -> None:
+    from .. import output
+    from . import changes
+    from .writers import write_json
+
+    if output.is_json():
+        write_json(changes.result_json(result, selection))
+        return
+    item = result.items[0] if result.items else {}
+    stored = item.get("key") if isinstance(item.get("key"), str) else key
+    verb = {"create": "Created", "unchanged": "Unchanged"}.get(str(item.get("result")), "Updated")
+    version = changes.version_of(item)
+    suffix = f" (version {version})" if version is not None else ""
+    what = f"the comment of {stored}" if comment_only and verb == "Updated" else stored
+    output.success(f"{verb} {what} in {changes.where(selection, result)}{suffix}.")
+    if stored != key:
+        output.note(f"Stored as {stored}; you typed {key}.")
+
+
+@app.command("delete")
+def delete(
+    keys: list[str] = typer.Argument(..., metavar="KEY...", help="Names of the secrets."),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Delete without asking."),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Delete secrets from one folder in a single change set.
+
+    rvs shows what it would delete and asks first. A deleted secret can be
+    restored with rvs secrets rollback or rvs secrets change revert.
+    """
+    from .. import output
+    from . import changes
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        names = changes.check_keys(keys)
+        changes.check_message(message)
+        selection, api = _write_target(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+        if len(names) == 1:
+            context.key = names[0]
+        folder = selection.paths[0]
+        items = [{"op": "secret.delete", "path": folder, "key": key} for key in names]
+        preview = changes.send(api, selection, items, dry_run=True, message=message)
+        changes.stop_on_problems(preview)
+        shown = [
+            str(item["key"]) for item in preview.items if isinstance(item.get("key"), str)
+        ] or names
+        noun = "secret" if len(shown) == 1 else "secrets"
+        confirm(
+            "They can be restored with rvs secrets rollback or rvs secrets change revert.\n"
+            f"Delete {len(shown)} {noun} ({changes.listed(shown)}) from "
+            f"{changes.where(selection)}?",
+            yes=yes,
+        )
+        result = changes.send(
+            api,
+            selection,
+            items,
+            dry_run=False,
+            message=message,
+            expected_revision=preview.revision,
+        )
+        if output.is_json():
+            write_json(changes.result_json(result, selection))
+            return
+        reference = f" (change set {result.ref})" if result.ref else ""
+        output.success(
+            f"Deleted {len(shown)} {noun} ({changes.listed(shown)}) from "
+            f"{changes.where(selection, result)}{reference}."
+        )
+
+
+@app.command("rollback")
+def rollback(
+    key: str = typer.Argument(..., metavar="KEY", help="Name of the secret."),
+    to: int = typer.Option(
+        ..., "--to", min=1, help="Version to restore; rvs secrets history KEY lists them."
+    ),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Roll back without asking."),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Restore an earlier version of a secret by writing it as a new version.
+
+    Rolling back to a version that was a deletion deletes the secret.
+    """
+    from .. import output
+    from . import changes
+    from .errors import NOT_FOUND
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        changes.check_key(key)
+        changes.check_message(message)
+        selection, api = _write_target(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+        context.key = key
+        items = [
+            {"op": "secret.rollback", "path": selection.paths[0], "key": key, "to_version": to}
+        ]
+        preview = changes.send(api, selection, items, dry_run=True, message=message)
+        if preview.with_result("missing"):
+            raise SecretsError(
+                f"{key} has no version {to}. See rvs secrets history {key}.",
+                code=NOT_FOUND,
+                details={"keys": [key]},
+            )
+        changes.stop_on_problems(preview)
+        item = preview.items[0] if preview.items else {}
+        stored = item.get("key") if isinstance(item.get("key"), str) else key
+        after = item.get("after_version")
+        writes = (
+            f"this writes version {after}"
+            if isinstance(after, int)
+            else "this writes a new version"
+        )
+        deletes = item.get("result") == "delete"
+        target = f"{stored} to version {to}" + (", which deletes it" if deletes else "")
+        confirm(f"Roll back {target} ({writes})?", yes=yes)
+        result = changes.send(
+            api,
+            selection,
+            items,
+            dry_run=False,
+            message=message,
+            expected_revision=preview.revision,
+        )
+        if output.is_json():
+            write_json(changes.result_json(result, selection))
+            return
+        applied = result.items[0] if result.items else {}
+        version = changes.version_of(applied)
+        suffix = f" (version {version})" if version is not None else ""
+        done = f"{stored} to version {to}" + (", which deleted it" if deletes else "")
+        output.success(f"Rolled back {done} in {changes.where(selection, result)}{suffix}.")
+
+
+# ── history ───────────────────────────────────────────────────────────────────
+
+
+def _actor_label(actor: object) -> str:
+    found = obj(actor)
+    for name in ("label", "ref", "type"):
+        value = found.get(name)
+        if isinstance(value, str) and value:
+            return value
+    return "-"
+
+
+@app.command("history")
+def history(
+    key: str = typer.Argument(..., metavar="KEY", help="Name of the secret."),
+    limit: int = typer.Option(
+        50, "--limit", min=1, max=100, help="Number of versions to show, newest first."
+    ),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """List the versions of a secret, newest first. Values are not shown."""
+    from .. import output
+    from . import changes
+    from .api import secret_body
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        changes.check_key(key)
+        selection, api = _write_target(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+        context.key = key
+        folder = selection.paths[0]
+        context.not_found = (
+            f"No secret named {key} at {context.environment}:{folder}. It may be in another "
+            "folder: rvs secrets list --recursive."
+        )
+        answer = api.versions({**secret_body(selection, key), "limit": limit})
+        versions = answer.get("versions")
+        if not isinstance(versions, list) or not all(isinstance(v, dict) for v in versions):
+            raise _invalid_answer()
+        if output.is_json():
+            write_json(
+                {
+                    "key": key,
+                    "path": folder,
+                    "items": [
+                        {
+                            "version": version.get("version"),
+                            "action": version.get("action"),
+                            "kind": version.get("kind"),
+                            "fields_written": version.get("fields_written"),
+                            "change_set": version.get("change_set_ref"),
+                            "actor": version.get("actor"),
+                            "credential_kind": version.get("credential_kind"),
+                            "created_at": version.get("created_at"),
+                        }
+                        for version in versions
+                    ],
+                }
+            )
+            return
+        if not versions:
+            output.info(f"{key} has no versions at {context.environment}:{folder}.")
+            return
+        rows = [
+            [
+                str(version.get("version", "-")),
+                str(version.get("action") or "-"),
+                ", ".join(str(field) for field in version.get("fields_written") or []) or "-",
+                str(version.get("change_set_ref") or "-"),
+                _actor_label(version.get("actor")),
+                str(version.get("credential_kind") or "-"),
+                output.utc_time(version.get("created_at")) or "-",
+            ]
+            for version in versions
+        ]
+        output.table(
+            ["VERSION", "ACTION", "FIELDS", "CHANGE SET", "ACTOR", "CREDENTIAL", "TIME"],
+            rows,
+            title=f"{key} at {context.environment}:{folder}",
+        )
+        if isinstance(answer.get("next_cursor"), str) and answer["next_cursor"]:
+            more = (
+                "pass --limit 100 to see more" if limit < 100 else "only the newest 100 are shown"
+            )
+            output.note(f"{key} has older versions; {more}.")
+
+
+# ── change sets ───────────────────────────────────────────────────────────────
+
+change_app = typer.Typer(
+    name="change", help="List, show, and revert change sets.", no_args_is_help=True
+)
+app.add_typer(change_app, name="change")
+
+
+def _change_set_ref(value: str) -> str:
+    from .. import config as cfg_mod
+    from .errors import USAGE_INVALID, usage_error
+
+    if cfg_mod.SECRET_CHANGE_SET_REF_RE.fullmatch(value) is None:
+        raise usage_error(
+            "CHANGE_SET must be a change set reference (sc_...); rvs secrets change list "
+            "shows them.",
+            code=USAGE_INVALID,
+        )
+    return value
+
+
+def _change_set_json(found: dict, *, with_items: bool) -> dict:
+    environment = obj(found.get("environment"))
+    shown = {
+        "ref": found.get("ref"),
+        "environment": {"ref": environment.get("ref"), "slug": environment.get("slug")},
+        "source": found.get("source"),
+        "client_label": found.get("client_label"),
+        "actor": found.get("actor"),
+        "credential_kind": found.get("credential_kind"),
+        "message": found.get("message"),
+        "item_count": found.get("item_count"),
+        "resulting_revision": found.get("resulting_revision"),
+        "reverts": found.get("reverts_change_set_ref"),
+        "reverted_by": found.get("reverted_by_change_set_ref"),
+        "created_at": found.get("created_at"),
+    }
+    if with_items:
+        listed = found.get("items")
+        shown["items"] = [
+            {
+                "ordinal": item.get("ordinal"),
+                "op": item.get("op"),
+                "path": item.get("path"),
+                "key": item.get("key"),
+                "result": item.get("result"),
+                "before_version": item.get("before_version"),
+                "after_version": item.get("after_version"),
+            }
+            for item in (listed if isinstance(listed, list) else [])
+            if isinstance(item, dict)
+        ]
+    return shown
+
+
+def _source_label(found: dict) -> str:
+    source = str(found.get("source") or "-")
+    label = found.get("client_label")
+    return f"{source} ({label})" if isinstance(label, str) and label else source
+
+
+def _versions(item: dict) -> str:
+    before, after = item.get("before_version"), item.get("after_version")
+    if before is None and after is None:
+        return "-"
+    return f"{before if before is not None else '-'} -> {after if after is not None else '-'}"
+
+
+@change_app.command("list")
+def change_list(
+    limit: int = typer.Option(
+        20, "--limit", min=1, max=100, help="Number of change sets to show, newest first."
+    ),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """List the change sets of an environment, newest first."""
+    from .. import output
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        selection, api, _credential = open_selection(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            account=account,
+            account_ref=account_ref,
+        )
+        resolved = api.resolve(selection.project)
+        learn(context, resolved)
+        chosen = environment_of(_selected_entry(context, selection, resolved))
+        project_ref = obj(resolved.get("project")).get("ref")
+        environment_ref = chosen.get("ref")
+        if not isinstance(project_ref, str) or not isinstance(environment_ref, str):
+            raise _invalid_answer()
+        context.environment = str(chosen.get("slug") or selection.environment)
+        page = api.change_sets_page(
+            project_ref=project_ref, environment_ref=environment_ref, limit=limit
+        )
+        found = page.get("change_sets")
+        if not isinstance(found, list):
+            raise _invalid_answer()
+        items = [item for item in found if isinstance(item, dict)]
+        if output.is_json():
+            write_json({"items": [_change_set_json(item, with_items=False) for item in items]})
+            return
+        if not items:
+            output.info(f"No change sets in {project_label(resolved)} / {context.environment}.")
+            return
+        rows = [
+            [
+                str(item.get("ref") or "-"),
+                output.utc_time(item.get("created_at")) or "-",
+                _actor_label(item.get("actor")),
+                _source_label(item),
+                str(item.get("item_count", "-")),
+                str(item.get("resulting_revision", "-")),
+                f"reverts {item['reverts_change_set_ref']}"
+                if isinstance(item.get("reverts_change_set_ref"), str)
+                else "",
+            ]
+            for item in items
+        ]
+        output.table(
+            ["CHANGE SET", "CREATED", "ACTOR", "SOURCE", "ITEMS", "REVISION", "NOTE"],
+            rows,
+            title=f"{project_label(resolved)} / {context.environment}",
+        )
+        if isinstance(page.get("next_cursor"), str) and page["next_cursor"] and limit < 100:
+            output.note("Older change sets exist; pass --limit 100 to see more.")
+
+
+def _connect_account(
+    context: ErrorContext, profile: str | None, account: str | None, account_ref: str | None
+) -> SecretsApi:
+    from .api import current_credential
+
+    credential = current_credential(profile)
+    context.credential_source = credential.source
+    return connect(context, credential, account=account, account_ref=account_ref)
+
+
+@change_app.command("show")
+def change_show(
+    change_set: str = typer.Argument(..., metavar="CHANGE_SET", help=CHANGE_SET_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Show a change set and the items it changed. Values are not shown."""
+    from .. import output
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        ref = _change_set_ref(change_set)
+        api = _connect_account(context, profile, account, account_ref)
+        context.change_set = ref
+        context.not_found = (
+            f"No change set {ref} is visible to {context.account or 'this account'}."
+        )
+        found = api.change_set_show(ref)
+        if not isinstance(found.get("ref"), str):
+            raise _invalid_answer()
+        shown = _change_set_json(found, with_items=True)
+        if output.is_json():
+            write_json(shown)
+            return
+        environment = shown["environment"]
+        message = shown["message"]
+        output.kv(
+            {
+                "Change set": str(shown["ref"]),
+                "Environment": f"{environment.get('slug') or '-'} ({environment.get('ref') or '-'})",
+                "Created": output.utc_time(shown["created_at"]),
+                "Actor": _actor_label(shown["actor"]),
+                "Credential": str(shown["credential_kind"] or "") or None,
+                "Source": _source_label(found),
+                "Message": message if isinstance(message, str) and message else None,
+                "Revision": str(shown["resulting_revision"])
+                if shown["resulting_revision"] is not None
+                else None,
+                "Reverts": str(shown["reverts"]) if shown["reverts"] else None,
+            }
+        )
+        rows = [
+            [
+                str(item.get("key") or "-"),
+                str(item.get("path") or "/"),
+                str(item.get("op") or "-"),
+                str(item.get("result") or "-"),
+                _versions(item),
+            ]
+            for item in shown["items"]
+        ]
+        if rows:
+            output.table(["KEY", "PATH", "OPERATION", "RESULT", "VERSIONS"], rows)
+
+
+def _keys_by_ordinal(api: SecretsApi, ref: str, ordinals: list[int]) -> list[str]:
+    """Name the items a refused revert lists by ordinal, from the change set itself."""
+    import httpx2 as httpx
+
+    from ..client import ApiError
+    from . import changes
+
+    try:
+        found = api.change_set_show(ref)
+    except ApiError, SecretsError, httpx.TransportError:
+        return []
+    items = found.get("items")
+    by_ordinal = {
+        item.get("ordinal"): item
+        for item in (items if isinstance(items, list) else [])
+        if isinstance(item, dict)
+    }
+    names: list[str] = []
+    for ordinal in ordinals:
+        item = by_ordinal.get(ordinal)
+        if item is not None:
+            names.append(
+                str(item["key"]) if isinstance(item.get("key"), str) else changes.item_target(item)
+            )
+    return names
+
+
+@change_app.command("revert")
+def change_revert(
+    change_set: str = typer.Argument(..., metavar="CHANGE_SET", help=CHANGE_SET_HELP),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Revert without asking."),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Undo a change set by writing a new one that puts its items back.
+
+    It is refused when an item changed again after that change set.
+    """
+    from .. import output
+    from . import changes
+    from .api import new_idempotency_key
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        ref = _change_set_ref(change_set)
+        changes.check_message(message)
+        api = _connect_account(context, profile, account, account_ref)
+        context.change_set = ref
+        context.not_found = (
+            f"No change set {ref} is visible to {context.account or 'this account'}."
+        )
+        context.keys_by_ordinal = lambda ordinals: _keys_by_ordinal(api, ref, ordinals)
+        # The revert body carries an idempotency key; a dry run ignores it and stores nothing.
+        body: dict[str, object] = {"idempotency_key": new_idempotency_key(), "dry_run": True}
+        if message is not None:
+            body["message"] = message
+        preview = changes.parse_result(api.revert(ref, body))
+        changes.stop_on_problems(preview)
+        names = [
+            str(item["key"]) if isinstance(item.get("key"), str) else changes.item_target(item)
+            for item in preview.items
+        ]
+        noun = "item" if len(names) == 1 else "items"
+        listed = f" ({changes.listed(names)})" if names else ""
+        confirm(
+            f"This writes a new change set that puts back {len(names)} {noun}{listed}.\n"
+            f"Revert {ref}?",
+            yes=yes,
+        )
+        result = changes.parse_result(
+            api.revert(ref, {**body, "dry_run": False, "idempotency_key": new_idempotency_key()})
+        )
+        if output.is_json():
+            write_json(changes.result_json(result, None) | {"reverts": ref})
+            return
+        slug = result.environment.get("slug")
+        where = f" in {slug}" if isinstance(slug, str) and slug else ""
+        made = f" with change set {result.ref}" if result.ref else ""
+        output.success(f"Reverted {ref}{where}{made} ({len(result.items)} {noun}).")
+
+
+# ── import ────────────────────────────────────────────────────────────────────
+
+IMPORT_MESSAGE = "rvs secrets import"
+ON_CONFLICT = ("skip", "overwrite")
+REFERENCES_LITERAL = "literal"
+REFERENCES_TEMPLATE = "template"
+
+
+def _read_import(source: str) -> bytes:
+    import sys
+
+    from .errors import INPUT_INVALID
+    from .importers import MAX_IMPORT_BYTES
+
+    limit = MAX_IMPORT_BYTES + 1
+    if source == "-":
+        stream = getattr(sys.stdin, "buffer", None)
+        return stream.read(limit) if stream is not None else sys.stdin.read().encode()
+    try:
+        with open(source, "rb") as handle:
+            return handle.read(limit)
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise SecretsError(f"Could not read {source} ({reason}).", code=INPUT_INVALID) from None
+
+
+def _import_item(entry: importers_mod.Entry, folder: str, *, create_path: bool) -> dict:
+    item: dict[str, object] = {
+        "op": "secret.set",
+        "path": folder,
+        "key": entry.key,
+        "value": entry.value,
+    }
+    if entry.comment is not None:
+        item["comment"] = entry.comment
+    if create_path:
+        item["create_path"] = True
+    return item
+
+
+def _existing_name(item: dict) -> str:
+    stored = item.get("stored_key")
+    key = str(item.get("key"))
+    if isinstance(stored, str) and stored and stored != key:
+        return f"{key} (stored as {stored})"
+    return key
+
+
+def _import_preview(
+    preview: changes_mod.ChangeResult,
+    *,
+    title: str,
+    on_conflict: str | None,
+) -> None:
+    """Print what an import would do on standard error, names only."""
+    from .. import output
+    from . import changes
+
+    def names(*results: str) -> list[str]:
+        return [_existing_name(item) for item in preview.with_result(*results)]
+
+    skipped = names(*changes.EXISTING_RESULTS) if on_conflict == "skip" else []
+    rows = [("Create", names("create"))]
+    if on_conflict != "skip":
+        rows += [
+            ("Update", names("update")),
+            (
+                "Case conflict, the stored name is kept"
+                if on_conflict == "overwrite"
+                else "Case conflict",
+                names("case_conflict"),
+            ),
+            ("Unchanged", names("unchanged")),
+        ]
+    rows += [
+        ("Skip", skipped),
+        (
+            "Refused",
+            changes.problem_lines(preview.with_result(*changes.PROBLEM_RESULTS)),
+        ),
+    ]
+    lines = [title]
+    lines += [
+        f"  {label} ({len(found)}): {changes.listed(found)}" for label, found in rows if found
+    ]
+    for line in lines:
+        output.err_console.print(output.plain(line), markup=False, highlight=False)
+
+
+@app.command("import")
+def import_secrets(
+    source: str = typer.Argument(
+        ..., metavar="FILE", help="dotenv, JSON, or YAML file; - reads standard input."
+    ),
+    format_name: str | None = typer.Option(
+        None,
+        "--format",
+        help="dotenv, json, or yaml. Default: from the file extension; required with -.",
+    ),
+    on_conflict: str | None = typer.Option(
+        None, "--on-conflict", help="For keys that already exist: skip or overwrite."
+    ),
+    references: str | None = typer.Option(
+        None, "--references", help="literal: store values containing ${ exactly as written."
+    ),
+    create_path: bool = typer.Option(
+        False, "--create-path", help="Create the folder and its parents when they are missing."
+    ),
+    message: str | None = typer.Option(
+        None, "--message", help=f"{MESSAGE_HELP} Default: {IMPORT_MESSAGE}."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would change; change nothing."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Apply without asking."),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Import the secrets of a dotenv, JSON, or YAML file into one folder.
+
+    The file becomes one change set. rvs previews it, asks, and then applies
+    exactly the previewed changes. Keys that already exist need --on-conflict.
+    """
+    from .. import output
+    from . import changes, importers
+    from .errors import (
+        CONFIRMATION_REQUIRED,
+        CONFLICT_POLICY_REQUIRED,
+        IMPORT_INVALID,
+        REFERENCES_POLICY_REQUIRED,
+        USAGE_INVALID,
+        usage_error,
+    )
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        if format_name is not None and format_name not in importers.FORMATS:
+            raise usage_error(
+                f"--format must be one of: {', '.join(importers.FORMATS)}.", code=USAGE_INVALID
+            )
+        if on_conflict is not None and on_conflict not in ON_CONFLICT:
+            raise usage_error("--on-conflict must be skip or overwrite.", code=USAGE_INVALID)
+        if references == REFERENCES_TEMPLATE:
+            raise usage_error(
+                "--references template is not available yet; pass --references literal to "
+                "store ${ as written.",
+                code=USAGE_INVALID,
+            )
+        if references is not None and references != REFERENCES_LITERAL:
+            raise usage_error("--references must be literal.", code=USAGE_INVALID)
+        if source == "-" and format_name is None:
+            raise usage_error(
+                "Reading standard input needs --format dotenv, json, or yaml.", code=USAGE_INVALID
+            )
+        changes.check_message(message)
+        if not yes and not dry_run and (source == "-" or output.is_json()):
+            reason = "with standard input as the file" if source == "-" else "with --json"
+            raise SecretsError(
+                f"rvs secrets import cannot ask {reason}. Pass --yes, or --dry-run to preview.",
+                code=CONFIRMATION_REQUIRED,
+            )
+        parsed = importers.parse(_read_import(source), importers.format_for(source, format_name))
+        label = "standard input" if source == "-" else source
+        if not parsed.entries:
+            raise SecretsError(
+                f"{label} holds no secrets.", code=IMPORT_INVALID, details={"reason": "empty"}
+            )
+        templated = [entry.key for entry in parsed.entries if "${" in entry.value]
+        if templated and references != REFERENCES_LITERAL:
+            count = len(templated)
+            values = "value contains" if count == 1 else "values contain"
+            raise SecretsError(
+                f"{count} {values} ${{ ({changes.listed(templated)}); pass --references "
+                "literal (template arrives later).",
+                code=REFERENCES_POLICY_REQUIRED,
+                details={"keys": templated},
+            )
+        for warning in parsed.warnings:
+            output.warn(warning)
+        selection, api = _write_target(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+        folder = selection.paths[0]
+        items = [_import_item(entry, folder, create_path=create_path) for entry in parsed.entries]
+        text = message if message is not None else IMPORT_MESSAGE
+        _check_import_size(selection, items, text)
+        preview = changes.send(
+            api, selection, items, dry_run=True, label=changes.IMPORT_LABEL, message=text
+        )
+        problems = preview.with_result(*changes.PROBLEM_RESULTS)
+        existing = preview.with_result(*changes.EXISTING_RESULTS)
+        title = (
+            f"Import {len(items)} {'secret' if len(items) == 1 else 'secrets'} from {label} "
+            f"into {changes.where(selection)}:"
+        )
+        if dry_run:
+            if output.is_json():
+                write_json(changes.result_json(preview, selection))
+            else:
+                _import_preview(preview, title=title, on_conflict=on_conflict)
+        if problems:
+            raise changes.problems_error(problems)
+        if existing and on_conflict is None:
+            shown = [_existing_name(item) for item in existing]
+            raise SecretsError(
+                f"These keys already exist: {changes.listed(shown)}. Pass --on-conflict skip "
+                "to keep the stored secrets, or --on-conflict overwrite to replace them.",
+                code=CONFLICT_POLICY_REQUIRED,
+                details={"keys": [str(item.get("key")) for item in existing]},
+            )
+        if dry_run:
+            return
+        apply_items = _import_apply_items(items, preview, on_conflict=on_conflict)
+        if not apply_items:
+            if output.is_json():
+                write_json(changes.result_json(preview, selection, items=[]) | {"dry_run": False})
+            else:
+                output.info("Nothing to import: every key in the file already exists.")
+            return
+        if not output.is_json():
+            _import_preview(preview, title=title, on_conflict=on_conflict)
+        confirm("Apply these changes?", yes=yes)
+        result = changes.send(
+            api,
+            selection,
+            apply_items,
+            dry_run=False,
+            label=changes.IMPORT_LABEL,
+            message=text,
+            expected_revision=preview.revision,
+        )
+        _report_import(result, selection)
+
+
+def _check_import_size(selection: Selection, items: list[dict], message: str) -> None:
+    from ..client import MAX_REQUEST_BODY_BYTES, encode_json_body
+    from . import changes
+    from .errors import REQUEST_TOO_LARGE
+
+    body = changes.change_set_body(
+        selection,
+        items,
+        dry_run=False,
+        label=changes.IMPORT_LABEL,
+        message=message,
+        expected_revision=0,
+    )
+    size = len(encode_json_body(body))
+    if size > MAX_REQUEST_BODY_BYTES:
+        raise SecretsError(
+            f"The import is {size:,} bytes once encoded, above the 1 MiB request limit. Split "
+            "the file into several imports.",
+            code=REQUEST_TOO_LARGE,
+            details={"size": size, "limit_bytes": MAX_REQUEST_BODY_BYTES},
+        )
+
+
+def _import_apply_items(
+    items: list[dict], preview: changes_mod.ChangeResult, *, on_conflict: str | None
+) -> list[dict]:
+    """The previewed items: existing keys dropped (skip), or kept under their stored name."""
+    from . import changes
+
+    results: dict[int, dict] = {}
+    for position, item in enumerate(preview.items):
+        ordinal = item.get("ordinal")
+        results[ordinal if isinstance(ordinal, int) else position] = item
+    kept: list[dict] = []
+    for ordinal, item in enumerate(items):
+        result = results.get(ordinal, {}).get("result")
+        if result in changes.EXISTING_RESULTS and on_conflict == "skip":
+            continue
+        if result == "case_conflict":
+            item = {**item, "allow_case_mismatch": True}
+        kept.append(item)
+    return kept
+
+
+def _report_import(result: changes_mod.ChangeResult, selection: Selection) -> None:
+    from .. import output
+    from . import changes
+    from .writers import write_json
+
+    if output.is_json():
+        write_json(changes.result_json(result, selection))
+        return
+    counts = {
+        word: len(result.with_result(outcome))
+        for outcome, word in (
+            ("create", "created"),
+            ("update", "updated"),
+            ("unchanged", "unchanged"),
+        )
+    }
+    summary = ", ".join(f"{count} {word}" for word, count in counts.items() if count)
+    if result.ref is None:
+        output.success(f"Nothing changed in {changes.where(selection, result)}: {summary}.")
+        return
+    output.success(
+        f"Imported into {changes.where(selection, result)} with change set {result.ref}: {summary}."
+    )
+
+
+# ── status ────────────────────────────────────────────────────────────────────
+
+_CREDENTIAL_SOURCES = {
+    "token": "RVS_TOKEN",
+    "oidc": "a CI workload session (RVS_WORKLOAD)",
+    "session": "the signed-in session",
+}
+_TRUST_LABELS = {
+    "store": "trusted on this computer",
+    "environment_variable": "used without a trust check (RVS_SECRETS_TRUST_LINK=1)",
+    "untrusted": "not trusted; check it, then run rvs secrets init --trust",
+}
+
+
+def _selected_entry(context: ErrorContext, selection: Selection, resolved: dict) -> dict:
+    """The selected environment in a resolve answer; a link never selects a restricted one."""
+    from .selection import LINK
+
+    if selection.environment_source == LINK and selection.link is not None:
+        return linked_entry(context, selection.link, resolved)
+    entry = find_environment(resolved, selection.environment)
+    if entry is None:
+        raise missing_environment(selection.environment, resolved)
+    return entry
+
+
+def _link_trust(link: Link) -> tuple[str, TrustEntry | None]:
+    """How a link would be used now, without asking: from the store, the variable, or not."""
+    import os
+
+    from . import trust
+
+    entry = trust.lookup(link)
+    if entry is not None:
+        return trust.STORE, entry
+    if os.environ.get(trust.TRUST_LINK_ENV) == "1":
+        return trust.ENVIRONMENT_VARIABLE, None
+    return trust.UNTRUSTED, None
+
+
+def _access_label(access: dict) -> str:
+    granted = [
+        label
+        for name, label in (
+            ("metadata_read", "metadata"),
+            ("value_read", "read values"),
+            ("value_write", "write values"),
+        )
+        if access.get(name) is True
+    ]
+    text = ", ".join(granted) or "none"
+    if access.get("blocked_for_session") is True:
+        text += "; no values from a signed-in session"
+    if access.get("credential_expiry_ok") is False:
+        text += "; no values: the token expires too late"
+    return text
+
+
+@app.command("status")
+def status(
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=PATH_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Show the credential, the rvs.toml link, and what commands here select. No values.
+
+    Exits 0 when the credential works, else 1. A link that is not trusted is
+    reported and never trusted here.
+    """
+    from .. import output
+    from . import link as link_mod
+    from .api import current_credential
+    from .errors import SELECTION_REQUIRED, linked_environment_restricted, usage_error
+    from .selection import (
+        DEFAULT,
+        FLAG,
+        LINK,
+        ROOT_PATH,
+        normalize_path,
+        validate_environment,
+        validate_project,
+    )
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        chosen_path = normalize_path(path) if path is not None else None
+        if project is not None:
+            validate_project(project)
+            if environment is None:
+                raise usage_error("--project needs --env.", code=SELECTION_REQUIRED)
+        if environment is not None:
+            validate_environment(environment)
+        credential = current_credential(profile)
+        context.credential_source = credential.source
+        link = link_mod.discover()
+        link_trust, trust_entry = _link_trust(link) if link is not None else (None, None)
+
+        selector: str | None = None
+        project_from = environment_from = path_from = None
+        selected_environment = environment
+        if project is not None:
+            selector, project_from, environment_from = project, FLAG, FLAG
+            path_from = FLAG if chosen_path else DEFAULT
+            chosen_path = chosen_path or ROOT_PATH
+        elif link is not None:
+            selector, project_from = link.project, LINK
+            environment_from = FLAG if environment is not None else LINK
+            selected_environment = environment or link.environment
+            path_from = FLAG if chosen_path else LINK
+            chosen_path = chosen_path or link.path
+
+        # Connecting checks the credential: a missing session or a failed CI
+        # exchange stops here with exit status 1.
+        api = connect(
+            context,
+            credential,
+            account=account,
+            account_ref=account_ref,
+            trust_entry=trust_entry if project_from == LINK else None,
+        )
+        result: dict = {
+            "credential": {
+                "kind": credential.kind,
+                "source": credential.source,
+                "profile": credential.profile,
+            },
+            "link": None if link is None else {"file": str(link.file), "trust": link_trust},
+            "project": None,
+            "environment": None,
+            "path": None,
+            "access": None,
+        }
+        restricted_link = False
+        if selector is not None and selected_environment is not None:
+            context.project = selector
+            resolved = api.resolve(selector)
+            learn(context, resolved)
+            entry = find_environment(resolved, selected_environment)
+            if entry is None:
+                raise missing_environment(selected_environment, resolved)
+            chosen = environment_of(entry)
+            restricted_link = environment_from == LINK and chosen.get("restricted") is True
+            caller = obj(resolved.get("caller"))
+            if result["credential"]["kind"] is None:
+                result["credential"]["kind"] = caller.get("credential_kind")
+            found = obj(resolved.get("project"))
+            namespace = obj(found.get("namespace"))
+            owner = obj(found.get("account"))
+            access = obj(entry.get("access"))
+            result["project"] = {
+                "ref": found.get("ref"),
+                "name": found.get("name"),
+                "namespace": {"ref": namespace.get("ref"), "name": namespace.get("name")},
+                "account": {"name": owner.get("name"), "kind": owner.get("kind")},
+                "from": project_from,
+            }
+            result["environment"] = {
+                "ref": chosen.get("ref"),
+                "slug": chosen.get("slug"),
+                "tier": chosen.get("tier"),
+                "restricted": chosen.get("restricted"),
+                "from": environment_from,
+            }
+            result["path"] = {"value": chosen_path, "from": path_from}
+            result["access"] = {
+                name: access.get(name)
+                for name in (
+                    "metadata_read",
+                    "value_read",
+                    "value_write",
+                    "blocked_for_session",
+                    "credential_expiry_ok",
+                )
+            }
+        if output.is_json():
+            write_json(result)
+            if restricted_link:
+                output.warn(linked_environment_restricted(str(result["environment"]["slug"])))
+            return
+        shown_credential = result["credential"]
+        rows: dict[str, str | None] = {
+            "Credential": f"{shown_credential['kind'] or 'unknown kind'} from "
+            f"{_CREDENTIAL_SOURCES.get(credential.source, credential.source)}, "
+            f"profile {credential.profile}",
+            "Link": "none"
+            if link is None
+            else f"{link.file} ({_TRUST_LABELS.get(str(link_trust), link_trust)})",
+        }
+        if result["project"] is not None:
+            shown_project = result["project"]
+            shown_environment = result["environment"]
+            owner = shown_project["account"]
+            rows["Account"] = f"{owner['name'] or '?'} ({owner['kind'] or '?'})"
+            rows["Project"] = (
+                f"{shown_project['namespace']['name'] or '?'}/{shown_project['name'] or '?'} "
+                f"({shown_project['ref']}), from {project_from}"
+            )
+            restricted = ", restricted" if shown_environment["restricted"] else ""
+            rows["Environment"] = (
+                f"{shown_environment['slug']} ({shown_environment['tier']}{restricted}, "
+                f"{shown_environment['ref']}), from {environment_from}"
+            )
+            rows["Path"] = f"{chosen_path}, from {path_from}"
+            rows["Access"] = _access_label(result["access"])
+        output.kv(rows)
+        if restricted_link:
+            output.warn(linked_environment_restricted(str(result["environment"]["slug"])))
+        elif selector is None:
+            output.info("No project selected. Pass --project and --env, or run rvs secrets init.")
+
+
+# ── list and folder list ──────────────────────────────────────────────────────
+
+
+def _listing(
+    api: SecretsApi, selection: Selection, context: ErrorContext, *, recursive: bool
+) -> dict:
+    """One listing of the selected folder: metadata only, never a value."""
+    from .api import selection_body
+
+    folder = selection.paths[0]
+    context.not_found = (
+        f"No folder {folder} in {context.environment}. Check --path, or run rvs secrets "
+        "folder list --recursive."
+    )
+    answer = api.listing({**selection_body(selection), "path": folder, "recursive": recursive})
+    folders, secrets = answer.get("folders"), answer.get("secrets")
+    if not isinstance(folders, list) or not isinstance(secrets, list):
+        raise _invalid_answer()
+    if not all(isinstance(item, dict) for item in (*folders, *secrets)):
+        raise _invalid_answer()
+    return answer
+
+
+def _sorted_by_path(items: list[dict], name: str) -> list[dict]:
+    def order(item: dict) -> tuple[str, str, str]:
+        text = str(item.get(name) or "")
+        return (str(item.get("path") or "").lower(), text.lower(), text)
+
+    return sorted(items, key=order)
+
+
+def _run_refused(key: str) -> bool:
+    from .envpolicy import is_reserved, refused_entry
+
+    return is_reserved(key) or refused_entry(key) is not None
+
+
+def _listing_json(selection: Selection, answer: dict, *, recursive: bool) -> dict:
+    environment = obj(answer.get("environment"))
+    return {
+        "project": selection.project,
+        "environment": {
+            "ref": environment.get("ref") or environment.get("environment_ref"),
+            "slug": environment.get("slug"),
+        },
+        "path": answer.get("path") or selection.paths[0],
+        "recursive": recursive,
+        "revision": answer.get("revision"),
+        "folders": [
+            {"ref": folder.get("ref"), "path": folder.get("path")}
+            for folder in _sorted_by_path(answer["folders"], "path")
+        ],
+        "secrets": [
+            {
+                "key": secret.get("key"),
+                "path": secret.get("path"),
+                "kind": secret.get("kind"),
+                "version": secret.get("version"),
+                "has_comment": secret.get("has_comment"),
+                "origin": secret.get("origin") or "own",
+                "run_refused": _run_refused(str(secret.get("key") or "")),
+                "updated_at": secret.get("updated_at"),
+            }
+            for secret in _sorted_by_path(answer["secrets"], "key")
+        ],
+    }
+
+
+def _listing_title(selection: Selection, answer: dict) -> str:
+    from . import changes
+
+    slug = obj(answer.get("environment")).get("slug")
+    environment = slug if isinstance(slug, str) and slug else changes.environment_label(selection)
+    return f"{changes.project_label(selection)} / {environment} : {selection.paths[0]}"
+
+
+def _open_listing(
+    context: ErrorContext,
+    *,
+    profile: str | None,
+    project: str | None,
+    environment: str | None,
+    path: str | None,
+    account: str | None,
+    account_ref: str | None,
+) -> tuple[Selection, SecretsApi]:
+    selection, api, _credential = open_selection(
+        context,
+        profile=profile,
+        project=project,
+        environment=environment,
+        paths=() if path is None else (path,),
+        account=account,
+        account_ref=account_ref,
+    )
+    context.environment = _environment_label(selection)
+    return selection, api
+
+
+@app.command("list")
+def list_secrets(
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=PATH_HELP),
+    recursive: bool = typer.Option(False, "--recursive", help=RECURSIVE_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """List the folders and secrets of a folder. Values are not read."""
+    from .. import output
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        selection, api = _open_listing(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+        answer = _listing(api, selection, context, recursive=recursive)
+        shown = _listing_json(selection, answer, recursive=recursive)
+        if output.is_json():
+            write_json(shown)
+            return
+        title = _listing_title(selection, answer)
+        if not shown["folders"] and not shown["secrets"]:
+            output.info(f"No folders or secrets in {title}.")
+            return
+        names = {
+            str(folder.get("path")): str(folder.get("name") or "")
+            for folder in answer["folders"]
+            if isinstance(folder.get("path"), str)
+        }
+        rows: list[list[str]] = []
+        for folder in shown["folders"]:
+            folder_path = str(folder["path"] or "")
+            name = names.get(folder_path) or folder_path.rsplit("/", 1)[-1]
+            rows.append([f"{name}/", *([folder_path] if recursive else []), "", "", "", ""])
+        for secret in shown["secrets"]:
+            rows.append(
+                [
+                    str(secret["key"]),
+                    *([str(secret["path"] or "/")] if recursive else []),
+                    str(secret["version"] if secret["version"] is not None else "-"),
+                    output.utc_time(secret["updated_at"]) or "-",
+                    "yes" if secret["has_comment"] else "",
+                    "refused by run" if secret["run_refused"] else "",
+                ]
+            )
+        columns = ["KEY", *(["PATH"] if recursive else []), "VERSION", "UPDATED", "COMMENT"]
+        output.table([*columns, "NOTE"], rows, title=title)
+        if any(secret["run_refused"] for secret in shown["secrets"]):
+            output.note(
+                "rvs secrets run leaves out the secrets marked 'refused by run'; pass "
+                "--allow-env NAME to admit one (RVS_* names are never admitted)."
+            )
+
+
+folder_app = typer.Typer(
+    name="folder", help="List, create, and delete folders.", no_args_is_help=True
+)
+app.add_typer(folder_app, name="folder")
+
+
+@folder_app.command("list")
+def folder_list(
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    path: str | None = typer.Option(None, "--path", help=PATH_HELP),
+    recursive: bool = typer.Option(False, "--recursive", help=RECURSIVE_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """List the folders below a folder."""
+    from .. import output
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        selection, api = _open_listing(
+            context,
+            profile=profile,
+            project=project,
+            environment=environment,
+            path=path,
+            account=account,
+            account_ref=account_ref,
+        )
+        answer = _listing(api, selection, context, recursive=recursive)
+        shown = _listing_json(selection, answer, recursive=recursive)
+        if output.is_json():
+            write_json(shown)
+            return
+        title = _listing_title(selection, answer)
+        if not shown["folders"]:
+            output.info(f"No folders in {title}.")
+            return
+        output.table(
+            ["PATH", "REF"],
+            [
+                [str(folder["path"] or "-"), str(folder["ref"] or "-")]
+                for folder in shown["folders"]
+            ],
+            title=title,
+        )
+
+
+def _folder_target(
+    context: ErrorContext,
+    folder: str,
+    *,
+    profile: str | None,
+    project: str | None,
+    environment: str | None,
+    account: str | None,
+    account_ref: str | None,
+) -> tuple[Selection, SecretsApi]:
+    """Select the environment a folder change applies to; *folder* is a full path."""
+    from .selection import normalize_path
+
+    normalized = normalize_path(folder, option="PATH")
+    selection, api = _write_target(
+        context,
+        profile=profile,
+        project=project,
+        environment=environment,
+        path=normalized,
+        account=account,
+        account_ref=account_ref,
+    )
+    return selection, api
+
+
+@folder_app.command("create")
+def folder_create(
+    folder: str = typer.Argument(..., metavar="PATH", help="Folder to create, such as /api/v2."),
+    create_path: bool = typer.Option(
+        False, "--create-path", help="Create the missing parent folders too."
+    ),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Create a folder in an environment."""
+    from .. import output
+    from . import changes
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        changes.check_message(message)
+        selection, api = _folder_target(
+            context,
+            folder,
+            profile=profile,
+            project=project,
+            environment=environment,
+            account=account,
+            account_ref=account_ref,
+        )
+        item: dict[str, object] = {"op": "folder.create", "path": selection.paths[0]}
+        if create_path:
+            item["create_path"] = True
+        result = changes.send(api, selection, [item], dry_run=False, message=message)
+        if output.is_json():
+            write_json(changes.result_json(result, selection))
+            return
+        reference = f" (change set {result.ref})" if result.ref else ""
+        project_part = changes.project_label(selection)
+        where = f"{project_part} / {changes.environment_label(selection, result)}"
+        output.success(f"Created folder {selection.paths[0]} in {where}{reference}.")
+
+
+def _count(number: object, noun: str) -> str:
+    count = number if isinstance(number, int) and not isinstance(number, bool) else 0
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+@folder_app.command("delete")
+def folder_delete(
+    folder: str = typer.Argument(..., metavar="PATH", help="Folder to delete, such as /api."),
+    recursive: bool = typer.Option(
+        False, "--recursive", help="Delete its folders and secrets too, in one change set."
+    ),
+    message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Delete without asking."),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    environment: str | None = typer.Option(None, "--env", "-e", help=ENV_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Delete a folder. A folder that is not empty needs --recursive.
+
+    rvs previews the deletion first; with --recursive it says what goes with
+    the folder and asks.
+    """
+    from .. import output
+    from . import changes
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        changes.check_message(message)
+        selection, api = _folder_target(
+            context,
+            folder,
+            profile=profile,
+            project=project,
+            environment=environment,
+            account=account,
+            account_ref=account_ref,
+        )
+        target = selection.paths[0]
+        item: dict[str, object] = {"op": "folder.delete", "path": target}
+        if recursive:
+            item["recursive"] = True
+        preview = changes.send(api, selection, [item], dry_run=True, message=message)
+        changes.stop_on_problems(preview)
+        previewed = preview.items[0] if preview.items else {}
+        contents = (
+            f" with {_count(previewed.get('folders'), 'folder')} and "
+            f"{_count(previewed.get('secrets'), 'secret')}"
+        )
+        if recursive:
+            confirm(f"Delete {target}{contents}?", yes=yes)
+        result = changes.send(
+            api,
+            selection,
+            [item],
+            dry_run=False,
+            message=message,
+            expected_revision=preview.revision,
+        )
+        if output.is_json():
+            write_json(changes.result_json(result, selection))
+            return
+        reference = f" (change set {result.ref})" if result.ref else ""
+        where = (
+            f"{changes.project_label(selection)} / {changes.environment_label(selection, result)}"
+        )
+        output.success(
+            f"Deleted folder {target}{contents if recursive else ''} from {where}{reference}."
+        )
+
+
+# ── projects and environments ─────────────────────────────────────────────────
+
+AMBIGUOUS_CREATE = "The request may have succeeded; check with rvs secrets project list."
+TIERS = ("development", "staging", "production")
+
+project_app = typer.Typer(
+    name="project", help="List, show, and create projects.", no_args_is_help=True
+)
+app.add_typer(project_app, name="project")
+environment_app = typer.Typer(
+    name="environment", help="List and create environments.", no_args_is_help=True
+)
+app.add_typer(environment_app, name="environment")
+
+
+def _project_target(
+    context: ErrorContext,
+    *,
+    profile: str | None,
+    project: str | None,
+    account: str | None,
+    account_ref: str | None,
+) -> tuple[SecretsApi, str]:
+    """The project a project-level command works on: --project, else a trusted link."""
+    from . import link as link_mod
+    from .errors import SELECTION_REQUIRED, usage_error
+    from .selection import validate_project
+
+    if project is not None:
+        validate_project(project)
+        api = _connect_account(context, profile, account, account_ref)
+        context.project = project
+        return api, project
+    if link_mod.discover() is None:
+        raise usage_error(
+            "No project selected. Pass --project, or run rvs secrets init.",
+            code=SELECTION_REQUIRED,
+        )
+    selection, api, _credential = open_selection(
+        context,
+        profile=profile,
+        project=None,
+        environment=None,
+        account=account,
+        account_ref=account_ref,
+    )
+    return api, selection.project
+
+
+def _project_row(item: dict) -> dict:
+    found = obj(item.get("project"))
+    namespace = obj(found.get("namespace"))
+    environments = item.get("environments")
+    return {
+        "ref": found.get("ref"),
+        "name": found.get("name"),
+        "namespace": {"ref": namespace.get("ref"), "name": namespace.get("name")},
+        "description": found.get("description"),
+        "environment_count": len(environments) if isinstance(environments, list) else None,
+    }
+
+
+@project_app.command("list")
+def project_list(
+    namespace: str | None = typer.Option(
+        None, "--namespace", help="Only this namespace: a name, or a reference (in_...)."
+    ),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """List the projects this account can see."""
+    from .. import config as cfg_mod
+    from .. import output
+    from .errors import SELECTION_INVALID, usage_error
+    from .selection import NAMESPACE_NAME_RE
+    from .writers import write_json
+
+    context = ErrorContext()
+    with reported(context):
+        namespace_ref = None
+        if namespace is not None:
+            if cfg_mod.is_internal_namespace_ref(namespace):
+                namespace_ref = namespace
+            elif NAMESPACE_NAME_RE.fullmatch(namespace) is None:
+                raise usage_error(
+                    "--namespace must be a namespace name or a reference (in_...).",
+                    code=SELECTION_INVALID,
+                )
+        api = _connect_account(context, profile, account, account_ref)
+        items = api.projects(namespace_ref=namespace_ref)
+        rows = [_project_row(item) for item in items]
+        if namespace is not None and namespace_ref is None:
+            wanted = namespace.casefold()
+            rows = [
+                row
+                for row in rows
+                if isinstance(row["namespace"]["name"], str)
+                and row["namespace"]["name"].casefold() == wanted
+            ]
+        rows.sort(
+            key=lambda row: (
+                str(row["namespace"]["name"] or "").lower(),
+                str(row["name"] or "").lower(),
+            )
+        )
+        if output.is_json():
+            write_json({"items": rows})
+            return
+        if not rows:
+            if namespace is not None:
+                output.info(f"No projects in namespace {namespace}.")
+            else:
+                output.info(f"No projects are visible to {context.account or 'this account'}.")
+            return
+        output.table(
+            ["PROJECT", "REF", "ENVIRONMENTS", "DESCRIPTION"],
+            [
+                [
+                    f"{row['namespace']['name'] or '?'}/{row['name'] or '?'}",
+                    str(row["ref"] or "-"),
+                    str(row["environment_count"] if row["environment_count"] is not None else "-"),
+                    str(row["description"] or ""),
+                ]
+                for row in rows
+            ],
+        )
+
+
+def _environment_rows(resolved: dict) -> list[list[str]]:
+    listed = resolved.get("environments")
+    rows: list[list[str]] = []
+    for entry in listed if isinstance(listed, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        found = environment_of(entry)
+        access = obj(entry.get("access"))
+        rows.append(
+            [
+                str(found.get("slug") or "-"),
+                str(found.get("name") or ""),
+                str(found.get("tier") or "-"),
+                "yes" if found.get("restricted") else "",
+                _access_label(access),
+                str(found.get("ref") or "-"),
+            ]
+        )
+    return rows
+
+
+def _resolve_project(
+    *,
+    profile: str | None,
+    project: str | None,
+    account: str | None,
+    account_ref: str | None,
+) -> tuple[ErrorContext, dict]:
+    context = ErrorContext()
+    with reported(context):
+        api, selector = _project_target(
+            context, profile=profile, project=project, account=account, account_ref=account_ref
+        )
+        resolved = api.resolve(selector)
+        learn(context, resolved)
+        if not isinstance(obj(resolved.get("project")).get("ref"), str):
+            raise _invalid_answer()
+    return context, resolved
+
+
+@project_app.command("show")
+def project_show(
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Show a project, its environments, and your access to each."""
+    from .. import output
+    from .writers import write_json
+
+    _context, resolved = _resolve_project(
+        profile=profile, project=project, account=account, account_ref=account_ref
+    )
+    if output.is_json():
+        write_json(resolved)
+        return
+    found = obj(resolved.get("project"))
+    owner = obj(found.get("account"))
+    description = found.get("description")
+    web_url = found.get("web_url")
+    output.kv(
+        {
+            "Project": f"{project_label(resolved)} ({found.get('ref')})",
+            "Account": f"{owner.get('name') or '?'} ({owner.get('kind') or '?'})",
+            "Description": description if isinstance(description, str) and description else None,
+            "Web": web_url if isinstance(web_url, str) and web_url else None,
+        }
+    )
+    rows = _environment_rows(resolved)
+    if rows:
+        output.table(["ENVIRONMENT", "NAME", "TIER", "RESTRICTED", "YOUR ACCESS", "REF"], rows)
+
+
+@environment_app.command("list")
+def environment_list(
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """List a project's environments and your access to each."""
+    from .. import output
+    from .writers import write_json
+
+    _context, resolved = _resolve_project(
+        profile=profile, project=project, account=account, account_ref=account_ref
+    )
+    if output.is_json():
+        write_json(resolved)
+        return
+    rows = _environment_rows(resolved)
+    if not rows:
+        output.info(f"{project_label(resolved)} has no environments.")
+        return
+    output.table(
+        ["ENVIRONMENT", "NAME", "TIER", "RESTRICTED", "YOUR ACCESS", "REF"],
+        rows,
+        title=project_label(resolved),
+    )
+
+
+def _create(send: Callable[[], dict]) -> dict:
+    """Send a create; after an ambiguous transport failure, say it may have succeeded."""
+    import httpx2 as httpx
+
+    from .errors import NETWORK_ERROR
+
+    try:
+        return send()
+    except httpx.TransportError as exc:
+        raise SecretsError(
+            f"Could not reach the Ravenstash API ({type(exc).__name__}). {AMBIGUOUS_CREATE}",
+            code=NETWORK_ERROR,
+        ) from None
+
+
+def _access_summary(resolved: dict) -> str | None:
+    """Name the restricted environments the creator cannot use yet."""
+    listed = resolved.get("environments")
+    entries = (
+        [entry for entry in listed if isinstance(entry, dict)] if isinstance(listed, list) else []
+    )
+    restricted = [
+        str(environment_of(entry).get("slug"))
+        for entry in entries
+        if environment_of(entry).get("restricted")
+    ]
+    if not restricted:
+        return None
+    covered = [
+        str(environment_of(entry).get("slug"))
+        for entry in entries
+        if obj(entry.get("access")).get("value_read") or obj(entry.get("access")).get("value_write")
+    ]
+    names = " and ".join(restricted) if len(restricted) <= 2 else ", ".join(restricted)
+    verb = "is" if len(restricted) == 1 else "are"
+    access = (
+        f"Your access covers {' and '.join(covered) if len(covered) <= 2 else ', '.join(covered)}"
+        if covered
+        else "You have no access to its values yet"
+    )
+    return (
+        f"{names} {verb} restricted. {access}; to work in {names}, give yourself access in "
+        "the browser."
+    )
+
+
+@project_app.command("create")
+def project_create(
+    name: str = typer.Argument(
+        ..., metavar="NAMESPACE/NAME", help="Namespace (a name or in_...) and project name."
+    ),
+    description: str | None = typer.Option(None, "--description", help="Project description."),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Create a project with its dev, staging, and prod environments.
+
+    Creating a project needs a signed-in session. prod is restricted: give
+    yourself access to it in the browser.
+    """
+    from .. import output
+    from .errors import SELECTION_INVALID, usage_error
+    from .selection import validate_project
+    from .writers import write_json
+
+    context = ErrorContext(management=True)
+    with reported(context):
+        namespace, separator, project_name = name.partition("/")
+        if not separator:
+            raise usage_error(
+                "Name the project as NAMESPACE/NAME, such as platform/payments-api.",
+                code=SELECTION_INVALID,
+            )
+        validate_project(name)
+        api = _connect_account(context, profile, account, account_ref)
+        context.namespace = namespace
+        context.project = project_name
+        resolved = _create(
+            lambda: api.create_project(
+                namespace=namespace, name=project_name, description=description
+            ),
+        )
+        found = obj(resolved.get("project"))
+        if not isinstance(found.get("ref"), str):
+            raise _invalid_answer()
+        if output.is_json():
+            write_json(resolved)
+            return
+        output.success(f"Created {project_label(resolved)} ({found['ref']}).")
+        if (summary := _access_summary(resolved)) is not None:
+            output.note(summary)
+
+
+@environment_app.command("create")
+def environment_create(
+    slug: str = typer.Argument(..., metavar="SLUG", help="Environment slug, such as qa."),
+    tier: str = typer.Option(..., "--tier", help="development, staging, or production."),
+    name: str | None = typer.Option(None, "--name", help="Display name. Default: the slug."),
+    position: int | None = typer.Option(None, "--position", min=1, help="Position in lists."),
+    project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    account: str | None = typer.Option(None, "--account", help=ACCOUNT_HELP),
+    account_ref: str | None = typer.Option(
+        None, "--account-ref", help="Typed account reference.", hidden=True
+    ),
+) -> None:
+    """Create an environment in a project.
+
+    A production environment is created restricted: nobody can use its values
+    until access is given in the browser.
+    """
+    from .. import output
+    from .errors import SELECTION_INVALID, usage_error
+    from .selection import ENVIRONMENT_SLUG_RE, is_project_ref
+    from .writers import write_json
+
+    context = ErrorContext(management=True)
+    with reported(context):
+        if ENVIRONMENT_SLUG_RE.fullmatch(slug) is None:
+            raise usage_error(
+                "SLUG must be 1-64 lowercase letters, digits or '-', starting and ending with a "
+                "letter or digit.",
+                code=SELECTION_INVALID,
+            )
+        if tier not in TIERS:
+            raise usage_error(f"--tier must be one of: {', '.join(TIERS)}.", code=SELECTION_INVALID)
+        api, selector = _project_target(
+            context, profile=profile, project=project, account=account, account_ref=account_ref
+        )
+        project_ref = selector
+        if not is_project_ref(selector):
+            resolved = api.resolve(selector)
+            learn(context, resolved)
+            found_ref = obj(resolved.get("project")).get("ref")
+            if not isinstance(found_ref, str):
+                raise _invalid_answer()
+            project_ref = found_ref
+        context.environment = slug
+        answer = _create(
+            lambda: api.create_environment(
+                project_ref, slug=slug, tier=tier, name=name, position=position
+            ),
+        )
+        created = obj(answer.get("environment"))
+        if not isinstance(created.get("ref"), str):
+            raise _invalid_answer()
+        if output.is_json():
+            write_json(answer)
+            return
+        shown = str(created.get("slug") or slug)
+        if created.get("restricted"):
+            output.success(
+                f"Created {shown} ({created.get('tier') or tier}, restricted). No one can use "
+                "its values yet; give access in the browser."
+            )
+        else:
+            output.success(f"Created {shown} ({created.get('tier') or tier}).")

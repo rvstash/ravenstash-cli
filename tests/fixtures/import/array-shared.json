@@ -1,0 +1,42 @@
+[
+  {
+    "id": "0193d0e2-7b6a-7c3e-9f00-000000000001",
+    "key": "DB_HOST",
+    "value": "db.example.test",
+    "comment": "Primary database",
+    "type": "shared",
+    "secretPath": "/",
+    "secretValueHidden": false,
+    "tags": []
+  },
+  {
+    "id": "0193d0e2-7b6a-7c3e-9f00-000000000002",
+    "key": "DB_PORT",
+    "value": "5432",
+    "comment": "",
+    "type": "shared",
+    "secretPath": "/",
+    "secretValueHidden": false,
+    "tags": []
+  },
+  {
+    "id": "0193d0e2-7b6a-7c3e-9f00-000000000003",
+    "key": "TLS_BUNDLE",
+    "value": "line-one\nline-two\n",
+    "comment": "two\nlines",
+    "type": "shared",
+    "secretPath": "/",
+    "secretValueHidden": false,
+    "tags": []
+  },
+  {
+    "id": "0193d0e2-7b6a-7c3e-9f00-000000000004",
+    "key": "EMPTY_VALUE",
+    "value": "",
+    "comment": "",
+    "type": "shared",
+    "secretPath": "/",
+    "secretValueHidden": false,
+    "tags": []
+  }
+]

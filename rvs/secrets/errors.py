@@ -1,0 +1,470 @@
+"""Errors of `rvs secrets`: the codes rvs raises itself, and the copy for API refusals.
+
+Every message names what to do next. No message ever contains a secret value,
+a request body, or an excerpt of a file: server text is shown only through
+``output``, which makes control characters visible-safe.
+"""
+
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, NoReturn
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from ..client import ApiError
+
+
+USAGE_EXIT_CODE = 2
+SUPPORT_EMAIL = "support@ravenstash.com"
+
+# Codes rvs raises itself.
+SELECTION_REQUIRED = "SelectionRequired"
+SELECTION_INVALID = "SelectionInvalid"
+PATH_INVALID = "PathInvalid"
+LINK_INVALID = "LinkInvalid"
+LINK_NOT_TRUSTED = "LinkNotTrusted"
+TRUST_NOT_RECORDED = "TrustNotRecorded"
+LINKED_ENVIRONMENT_RESTRICTED = "LinkedEnvironmentRestricted"
+CONFIRMATION_REQUIRED = "ConfirmationRequired"
+CANCELLED = "Cancelled"
+NETWORK_ERROR = "NetworkError"
+INVALID_RESPONSE = "InvalidResponse"
+NOT_FOUND = "NotFound"
+USAGE_INVALID = "UsageInvalid"
+KEY_INVALID = "KeyInvalid"
+PROTECTED_VARIABLE = "ProtectedVariable"
+FORMAT_REFUSED = "FormatRefused"
+ENVIRONMENT_TOO_LARGE = "EnvironmentTooLarge"
+OUTPUT_NOT_WRITTEN = "OutputNotWritten"
+VALUE_ON_COMMAND_LINE = "ValueOnCommandLine"
+INPUT_INVALID = "InputInvalid"
+IMPORT_INVALID = "ImportInvalid"
+CONFLICT_POLICY_REQUIRED = "ConflictPolicyRequired"
+REFERENCES_POLICY_REQUIRED = "ReferencesPolicyRequired"
+REQUEST_TOO_LARGE = "RequestTooLarge"
+VALIDATION_ERROR = "ValidationError"
+
+# Server codes with their own copy.
+SECRETS_BETA_ACCESS_REQUIRED = "SecretsBetaAccessRequired"
+BETA_ACCESS_REQUIRED_REASON = "secrets_beta_access_required"
+BETA_ACCESS_REVOKED_REASON = "secrets_beta_access_revoked"
+KEY_CUSTODY_NOT_READY = "KeyCustodyNotReady"
+_UNAVAILABLE_CODES = frozenset(
+    {
+        "SecretsUnavailable",
+        "PlatformUnavailable",
+        "ServiceBusy",
+        "ServiceUnavailable",
+        "RequestTimeout",
+        "KeyServiceUnavailable",
+    }
+)
+
+
+class SecretsError(Exception):
+    """A refusal rvs makes itself, before or after talking to the API."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        exit_code: int = 1,
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.exit_code = exit_code
+        self.details = details or {}
+
+    def error_fields(self) -> dict[str, object]:
+        fields: dict[str, object] = {"code": self.code}
+        if self.details:
+            fields["details"] = dict(self.details)
+        return fields
+
+
+def usage_error(message: str, *, code: str) -> SecretsError:
+    """A command line that cannot work as given: exit status 2."""
+    return SecretsError(message, code=code, exit_code=USAGE_EXIT_CODE)
+
+
+@dataclass
+class ErrorContext:
+    """What a command knows when an error arrives, for the copy only.
+
+    Commands fill it in as they learn names, so a refusal can say "payments-api
+    / dev" instead of a reference. Nothing here is ever sent anywhere.
+    """
+
+    credential_source: str = "session"
+    account: str | None = None
+    project: str | None = None
+    namespace: str | None = None
+    environment: str | None = None
+    path: str | None = None
+    key: str | None = None
+    change_set: str | None = None
+    # The copy for a plain 404 of a lookup whose target is clear, such as one
+    # secret: "No secret named KEY at dev:/ ...".
+    not_found: str | None = None
+    # True for project and environment creation, which need a signed-in person.
+    management: bool = False
+    # Keys of a change set by item ordinal, for a refused revert.
+    keys_by_ordinal: Callable[[list[int]], list[str]] | None = field(default=None, repr=False)
+
+    @property
+    def automation(self) -> bool:
+        return self.credential_source != "session"
+
+
+def _details(exc: ApiError) -> dict[str, Any]:
+    return exc.detail if isinstance(exc.detail, dict) else {}
+
+
+def _account(context: ErrorContext, *, start: bool = False) -> str:
+    if context.account:
+        return context.account
+    return "This account" if start else "this account"
+
+
+def _environment(context: ErrorContext, details: dict[str, Any]) -> str:
+    if context.environment:
+        return context.environment
+    refs = details.get("environment_refs")
+    if isinstance(refs, list) and refs and isinstance(refs[0], str):
+        return refs[0]
+    return "this environment"
+
+
+def _target(context: ErrorContext) -> str:
+    if context.project and context.environment:
+        return f"{context.project} / {context.environment}"
+    return context.project or "this project"
+
+
+def _names(value: object) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, list):
+        names = [str(item) for item in value if isinstance(item, (str, int)) and str(item)]
+        return ", ".join(names) if names else None
+    return None
+
+
+def _request_id_clause(exc: ApiError) -> str:
+    return f"request ID {exc.request_id}" if exc.request_id else "no request ID"
+
+
+def _unavailable(exc: ApiError) -> str:
+    return (
+        f"Secrets management is unavailable right now ({_request_id_clause(exc)}). "
+        "rvs does not fall back to cached values."
+    )
+
+
+def _sign_in_invalid(context: ErrorContext) -> str:
+    if context.credential_source == "oidc":
+        return (
+            "The CI workload session is no longer valid. Check the workload and its trust "
+            "in the Ravenstash web app."
+        )
+    return (
+        "Your sign-in is no longer valid, or the token in RVS_TOKEN expired or was revoked. "
+        "Run rvs auth login, or replace the token."
+    )
+
+
+def _beta_access(context: ErrorContext, details: dict[str, Any]) -> str:
+    reason = details.get("reason")
+    contact = f"Contact {SUPPORT_EMAIL}."
+    if not reason or reason == BETA_ACCESS_REQUIRED_REASON:
+        return f"Secrets management is not turned on for {_account(context)}. {contact}"
+    if reason == BETA_ACCESS_REVOKED_REASON:
+        return (
+            f"Secrets management is turned off for {_account(context)}. Its secrets are kept. "
+            f"{contact}"
+        )
+    return (
+        f"{_account(context, start=True)} cannot use secrets management right now "
+        f"({reason}). {contact}"
+    )
+
+
+def _access_denied(context: ErrorContext, details: dict[str, Any]) -> str:
+    if details.get("reason") == "account_mismatch":
+        if context.credential_source == "token":
+            return (
+                "RVS_TOKEN acts for one account only, and the account selected with "
+                "--account, --account-ref, or RVS_ACCOUNT_REF is another one. Remove that "
+                "selection, or use a token for that account."
+            )
+        if context.credential_source == "oidc":
+            return (
+                "The CI workload in RVS_WORKLOAD acts for one account only, and the account "
+                "selected with --account, --account-ref, or RVS_ACCOUNT_REF is another one. "
+                "Remove that selection, or use a workload of that account."
+            )
+        return (
+            f"You are not a member of {_account(context)}. "
+            "Run rvs account list to see your accounts."
+        )
+    if context.management and context.automation:
+        return (
+            "Managing projects needs a signed-in session: unset RVS_TOKEN or RVS_WORKLOAD "
+            "and run rvs auth login."
+        )
+    required = _names(details.get("required"))
+    needs = f" (needs {required})" if required else ""
+    return f"Your access to {_target(context)} does not allow this{needs}. Ask a project admin."
+
+
+def _not_found(exc: ApiError, context: ErrorContext, details: dict[str, Any]) -> str:
+    if context.not_found and not details.get("hint") and not details.get("keys"):
+        parts = [context.not_found]
+        if context.credential_source == "session":
+            parts.append(
+                "If the project belongs to another account, pass --account or run rvs "
+                "account switch."
+            )
+        return " ".join(parts)
+    parts = [exc.server_message or "Not found."]
+    if details.get("hint") == "environment_renamed":
+        parts.append("The environment has been renamed; run rvs secrets environment list.")
+    if keys := _names(details.get("keys")):
+        parts.append(f"Keys: {keys}.")
+    parts.append("Check --project, --env and --path, or run rvs secrets status.")
+    if context.credential_source == "session":
+        parts.append(
+            "If the project belongs to another account, pass --account or run rvs account switch."
+        )
+    return " ".join(parts)
+
+
+def _ambiguous(context: ErrorContext, details: dict[str, Any]) -> str:
+    name = (context.project or "").rsplit("/", 1)[-1] or "this name"
+    choices: list[str] = []
+    matches = details.get("matches")
+    for match in matches if isinstance(matches, list) else []:
+        if not isinstance(match, dict):
+            continue
+        namespace = match.get("namespace")
+        if isinstance(namespace, dict):
+            namespace = namespace.get("name") or namespace.get("ref")
+        ref = match.get("ref")
+        if isinstance(namespace, str) and isinstance(ref, str):
+            choices.append(f"{namespace}/{name} ({ref})")
+    listed = f": {', '.join(choices)}" if choices else ""
+    return f"Several projects are named {name}{listed}. Use NAMESPACE/NAME or the sp_ ref."
+
+
+def _case_conflict(context: ErrorContext, details: dict[str, Any]) -> str:
+    stored = details.get("stored_key")
+    conflicts = details.get("conflicts")
+    if not isinstance(stored, str) and isinstance(conflicts, list) and conflicts:
+        first = conflicts[0]
+        stored = first.get("stored_key") if isinstance(first, dict) else None
+    stored = stored if isinstance(stored, str) and stored else "a secret"
+    where = f"{context.environment or 'this environment'}:{context.path or '/'}"
+    typed = f" (you typed {context.key})" if context.key else ""
+    return (
+        f"A secret named {stored} already exists at {where}{typed}. "
+        f"Run again with --yes to update {stored}; it keeps its name."
+    )
+
+
+def _revert_conflict(context: ErrorContext, details: dict[str, Any]) -> str:
+    change_set = context.change_set or "that change set"
+    ordinals = details.get("ordinals")
+    keys: list[str] = []
+    if context.keys_by_ordinal is not None and isinstance(ordinals, list):
+        keys = context.keys_by_ordinal([item for item in ordinals if isinstance(item, int)])
+    if keys:
+        return (
+            f"These items changed after {change_set}, so the revert was refused: {', '.join(keys)}."
+        )
+    return f"Some items changed after {change_set}, so the revert was refused."
+
+
+def _duplicate_key(details: dict[str, Any]) -> str:
+    paths = details.get("paths")
+    listed = [path for path in paths if isinstance(path, str)] if isinstance(paths, list) else []
+    where = " and ".join(listed[:2]) if listed else "two folders"
+    return (
+        f"Two secrets in {where} have the same name ignoring case. "
+        "Narrow --path or rename one of them."
+    )
+
+
+def _validation(details: dict[str, Any]) -> str:
+    problems: list[str] = []
+    errors = details.get("errors")
+    for item in errors[:10] if isinstance(errors, list) else []:
+        if not isinstance(item, dict):
+            continue
+        location = item.get("loc") or item.get("location") or []
+        where = ".".join(str(part) for part in location) if isinstance(location, list) else ""
+        kind = item.get("type")
+        problems.append(f"{where or 'request'} ({kind})" if isinstance(kind, str) else where)
+    listed = "; ".join(problem for problem in problems if problem)
+    return (
+        f"The server rejected the request: {listed}."
+        if listed
+        else ("The server rejected the request.")
+    )
+
+
+def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
+    """Return the `rvs secrets` copy for an API refusal (exit status 1)."""
+    code = exc.code
+    status = exc.status_code
+    details = _details(exc)
+    if status == 410:
+        # The API no longer serves this route: the message says to update rvs.
+        return str(exc)
+    if status == 401:
+        if code == "CredentialStale":
+            return (
+                "Your access changed after this credential was checked (account, organization "
+                "or role). Run the command again; if it repeats, run rvs auth login, or check "
+                "the grant of the token in RVS_TOKEN."
+            )
+        return _sign_in_invalid(context)
+    if code == "RestrictedEnvironmentSessionNotAllowed":
+        url = details.get("web_url")
+        browser = f" Use the browser: {url}." if isinstance(url, str) and url else ""
+        return (
+            f"Values in the restricted environment '{_environment(context, details)}' cannot "
+            f"be read or changed from a signed-in CLI session.{browser} For a CI job, use a "
+            "workload whose grant names this environment; for another script, set RVS_TOKEN "
+            "to a short-lived token (at most 90 days for a personal access token) whose grant "
+            "names it."
+        )
+    if code == "CredentialExpiryRequired":
+        days = details.get("max_days")
+        limit = str(days) if isinstance(days, int) and not isinstance(days, bool) else "the allowed"
+        return (
+            "This token cannot use values in the restricted environment "
+            f"'{_environment(context, details)}': it has no expiry, or it expires more than "
+            f"{limit} days from now. Use a token that expires within {limit} days."
+        )
+    if code == SECRETS_BETA_ACCESS_REQUIRED:
+        return _beta_access(context, details)
+    if code == "CustomerInactive":
+        return f"{_account(context, start=True)} is not active, so its secrets cannot be used."
+    if code == "NamespaceInactive":
+        namespace = f"The namespace {context.namespace}" if context.namespace else "The namespace"
+        return f"{namespace} is not active, so its projects cannot be used."
+    if code in {"AccessDenied", "Forbidden"}:
+        return _access_denied(context, details)
+    if not isinstance(exc.detail, dict):
+        return f"{exc} ({_request_id_clause(exc)})"
+    if status == 404:
+        return _not_found(exc, context, details)
+    if code == "ProjectSelectorAmbiguous":
+        return _ambiguous(context, details)
+    if code == LINKED_ENVIRONMENT_RESTRICTED:
+        return linked_environment_restricted(context.environment or "this environment")
+    if code == "KeyCaseConflict":
+        return _case_conflict(context, details)
+    if code == "RevisionConflict":
+        return "The environment changed after the preview; run the command again."
+    if code == "RevertConflict":
+        return _revert_conflict(context, details)
+    if code == "FolderNotEmpty":
+        return (
+            f"Folder {context.path or 'this folder'} is not empty. "
+            "Pass --recursive to delete it with its contents."
+        )
+    if code == "NameConflict":
+        return exc.server_message or "That name already exists."
+    if code == "DuplicateKey":
+        return _duplicate_key(details)
+    if code == "PlatformProjectionPending":
+        return (
+            "Your account's latest changes have not reached secrets management yet; "
+            "retry in a few seconds."
+        )
+    if code == KEY_CUSTODY_NOT_READY:
+        return (
+            f"Secrets management is not ready for {_account(context)} yet, although its access "
+            f"is granted. Contact {SUPPORT_EMAIL}."
+        )
+    if status == 413 or code == "RequestTooLarge":
+        return "The request is larger than the 1 MiB request limit."
+    if code == "LimitExceeded":
+        limit = details.get("limit")
+        named = f" ({limit})" if isinstance(limit, str) and limit else ""
+        return f"The request exceeds a server limit{named}."
+    if code in {"ValidationError", "ValidationFailed"}:
+        return _validation(details)
+    if code == "IdempotencyKeyReused":
+        return (
+            "Internal error: a retry changed its request. Report it with "
+            f"{_request_id_clause(exc)}."
+        )
+    if status == 428 or code == "RecentAuthenticationRequired":
+        return "This action needs a recent sign-in in the browser; do it there."
+    if status == 429:
+        if exc.retry_after is not None:
+            return f"Too many requests; retry after {exc.retry_after:g} seconds."
+        return "Too many requests; retry later."
+    if code in _UNAVAILABLE_CODES or status in {502, 503, 504}:
+        return _unavailable(exc)
+    message = exc.server_message or (f"HTTP {status} {code}" if code else f"HTTP {status}")
+    return f"{message} ({_request_id_clause(exc)})"
+
+
+def linked_environment_restricted(environment: str) -> str:
+    """The copy for a link that selects an environment that is now restricted."""
+    return (
+        f"rvs.toml selects {environment}, which is now restricted, and a link file never "
+        f"selects a restricted environment. Pass --env {environment} on each command, or link "
+        "another environment with rvs secrets init."
+    )
+
+
+def fail(exc: BaseException, context: ErrorContext | None = None) -> NoReturn:
+    """Print *exc* as `rvs secrets` reports it and exit."""
+    import httpx2 as httpx
+
+    from .. import output
+    from ..client import ApiError, RequestTooLargeError
+
+    context = context or ErrorContext()
+    if isinstance(exc, SecretsError):
+        if exc.code == CANCELLED and not output.is_json():
+            # A declined question is not an error: say so plainly.
+            output.err_console.print(output.plain(str(exc)), markup=False, highlight=False)
+            raise SystemExit(exc.exit_code)
+        output.fatal(str(exc), exit_code=exc.exit_code, fields=exc.error_fields())
+    if isinstance(exc, ApiError):
+        output.fatal(describe_api_error(exc, context), fields=exc.error_fields())
+    if isinstance(exc, RequestTooLargeError):
+        output.fatal(str(exc), fields=exc.error_fields())
+    if isinstance(exc, httpx.TransportError):
+        output.fatal(
+            f"Could not reach the Ravenstash API ({type(exc).__name__}). "
+            "rvs does not fall back to cached values.",
+            fields={"code": NETWORK_ERROR},
+        )
+    raise exc
+
+
+@contextmanager
+def reported(context: ErrorContext) -> Iterator[ErrorContext]:
+    """Report Secrets refusals, API errors, and network failures with their copy.
+
+    CI federation and credential-store failures pass through unchanged: the
+    entry point reports them with their own exit codes.
+    """
+    import httpx2 as httpx
+
+    from ..client import ApiError, RequestTooLargeError
+
+    try:
+        yield context
+    except (SecretsError, ApiError, RequestTooLargeError, httpx.TransportError) as exc:
+        fail(exc, context)

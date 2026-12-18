@@ -91,6 +91,7 @@ def _report(exc: Exception) -> None:
     from .auth.stores import StoreError
     from .client import ApiRouteRetiredError
     from .config import ConfigError
+    from .subprocesses import SpawnError
 
     if isinstance(exc, StoreStateError):
         # A locked, unreachable, or read-only store is never replaced by another.
@@ -110,6 +111,9 @@ def _report(exc: Exception) -> None:
     if isinstance(exc, ApiRouteRetiredError):
         # Raised from paths without their own handler, such as a session refresh.
         output.fatal(str(exc))
+    if isinstance(exc, SpawnError):
+        # A wrapped tool could not be started: exit 127 or 126 as a shell would.
+        output.fatal(str(exc), exit_code=exc.exit_code, fields=exc.error_fields())
 
 
 if __name__ == "__main__":

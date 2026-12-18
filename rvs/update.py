@@ -42,8 +42,13 @@ from .portable_update import (
     latest_for_minor,
     newer,
 )
-from .runtime.tools import find_program
-from .subprocesses import ChildStatus, child_environment, exit_like, spawn_and_wait
+from .subprocesses import (
+    ChildStatus,
+    child_environment,
+    exit_like,
+    find_program,
+    spawn_and_wait,
+)
 
 
 _APT_CACHE = Path("/usr/bin/apt-cache")

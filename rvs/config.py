@@ -162,6 +162,16 @@ _UNIQUE_ID_FRAGMENT = r"[23456789abcdefghijkmnpqrstuvwxyz]{8}"
 _INTERNAL_NAMESPACE_REF_RE = re.compile(rf"^in_{_UNIQUE_ID_FRAGMENT}$")
 _GLOBAL_NAMESPACE_REF_RE = re.compile(rf"^gn_{_UNIQUE_ID_FRAGMENT}$")
 _REPOSITORY_REF_RE = re.compile(rf"^ar_{_UNIQUE_ID_FRAGMENT}$")
+# Secrets references: projects, environments, folders, and change sets.
+SECRET_PROJECT_REF_RE = re.compile(rf"^sp_{_UNIQUE_ID_FRAGMENT}$")
+SECRET_ENVIRONMENT_REF_RE = re.compile(rf"^se_{_UNIQUE_ID_FRAGMENT}$")
+SECRET_FOLDER_REF_RE = re.compile(rf"^sf_{_UNIQUE_ID_FRAGMENT}$")
+SECRET_CHANGE_SET_REF_RE = re.compile(rf"^sc_{_UNIQUE_ID_FRAGMENT}$")
+
+
+def is_internal_namespace_ref(value: str) -> bool:
+    """Whether *value* is an internal namespace reference (``in_`` and 8 characters)."""
+    return _INTERNAL_NAMESPACE_REF_RE.fullmatch(value) is not None
 
 
 @dataclass(frozen=True)

@@ -7,12 +7,12 @@ from pathlib import Path
 import typer
 
 from .. import output
+from ..subprocesses import find_program
 from . import java as java_rt
 from . import node as node_rt
 from . import python as python_rt
 from ._install import ENV_FILE, is_debian, runtime_platform, write_env_file, write_shim
 from .selection import selected_version
-from .tools import find_program
 
 
 app = typer.Typer(

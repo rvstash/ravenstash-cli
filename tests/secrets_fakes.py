@@ -1,0 +1,651 @@
+"""An in-process fake of the secrets management API for `rvs secrets` tests.
+
+Requests go through a real ``httpx2.Client`` with a mock transport, so headers,
+query strings, and body bytes are exactly what rvs sends.
+"""
+
+import base64
+import json
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+import httpx2 as httpx
+import pytest
+from rvs import config as cfg_mod
+from rvs import output
+from rvs.account import commands as account_cmd
+from rvs.auth import control
+from rvs.secrets import trust
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+
+API = "https://api.example.test"
+PERSONAL_PAT = "rvs_ust" + "A" * 43
+ORG_PAT = "rvs_uot" + "B" * 42 + "A"
+AUTOMATION_TOKEN = "rvs_oat" + "C" * 42 + "A"
+SESSION_TOKEN = "session-access-token"
+ACCOUNT = {"ref": "ac_acme2345", "name": "acme", "kind": "organization"}
+OTHER_ACCOUNT_REF = "ac_bcde2345"
+WORKLOAD = "wk_23456789"
+# The last character of a token ends on whole bytes (canonical base64).
+WORKLOAD_SESSIONS = [f"rvs_wis{letter * 42}A" for letter in "ABCDEF"]
+PROJECT_REF = "sp_k7qf2m9d"
+DEV_REF = "se_4nhx8r2w"
+STAGING_REF = "se_6pjt3v5c"
+PROD_REF = "se_8rkw2n4z"
+NAMESPACE = {"ref": "in_abcdefgh", "name": "platform"}
+
+ENVIRONMENT_VARIABLES = (
+    "RVS_TOKEN",
+    "RVS_AUTH",
+    "RVS_WORKLOAD",
+    "RVS_OIDC_TOKEN",
+    "RVS_OIDC_AUDIENCE",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "RVS_PROFILE",
+    "RVS_ACCOUNT_REF",
+    "RVS_SESSION_ID",
+    "RVS_API_URL",
+    "RVS_REPOSITORY_DOMAIN",
+    "RVS_ENV_FILE",
+    "RVS_SECRETS_TRUST_LINK",
+    "RVS_HOME",
+)
+
+
+def environment(ref: str, slug: str, tier: str, *, restricted: bool = False) -> dict[str, Any]:
+    return {
+        "ref": ref,
+        "slug": slug,
+        "name": slug.title(),
+        "tier": tier,
+        "restricted": restricted,
+        "position": 1,
+        "revision": 3,
+    }
+
+
+ENVIRONMENTS = [
+    environment(DEV_REF, "dev", "development"),
+    environment(STAGING_REF, "staging", "staging"),
+    environment(PROD_REF, "prod", "production", restricted=True),
+]
+
+
+def project() -> dict[str, Any]:
+    return {
+        "ref": PROJECT_REF,
+        "name": "payments-api",
+        "description": None,
+        "namespace": dict(NAMESPACE),
+        "state": "live",
+        "account": dict(ACCOUNT),
+        "web_url": f"https://app.example.test/secrets/{PROJECT_REF}",
+    }
+
+
+def resolved(credential_kind: str = "personal_pat") -> dict[str, Any]:
+    return {
+        "project": project(),
+        "environments": [
+            {
+                "environment": dict(item),
+                "web_url": f"https://app.example.test/secrets/{PROJECT_REF}/{item['ref']}",
+                "access": {
+                    "metadata_read": True,
+                    "value_read": not item["restricted"],
+                    "value_write": not item["restricted"],
+                    "blocked_for_session": item["restricted"],
+                    "credential_expiry_ok": None,
+                },
+            }
+            for item in ENVIRONMENTS
+        ],
+        "caller": {
+            "credential_kind": credential_kind,
+            "project_manage": True,
+            "access_manage": False,
+            "audit_read": False,
+        },
+    }
+
+
+def api_error(
+    status: int,
+    code: str,
+    message: str = "refused",
+    *,
+    request_id: str = "rvs-request",
+    headers: dict[str, str] | None = None,
+    **details: object,
+) -> httpx.Response:
+    """An error as the Ravenstash API relays it: ``{"error": {...}, "request_id"}``."""
+    body = {
+        "error": {"code": code, "message": message, "details": details or None},
+        "request_id": request_id,
+    }
+    return httpx.Response(status, json=body, headers=headers)
+
+
+def assertion(audience: str = API) -> str:
+    """An unsigned OIDC token shape; the fake never verifies it."""
+
+    def encode(value: object) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+    return f"{encode({'alg': 'RS256'})}.{encode({'aud': audience})}.signature"
+
+
+def bundle_answer(entries: list[tuple[str, str, str]], body: dict[str, Any]) -> dict[str, Any]:
+    """A bundle as the service answers it, filtered by ``keys`` ignoring case."""
+    wanted = body.get("keys")
+    if wanted is not None:
+        folded = {key.lower() for key in wanted}
+        entries = [entry for entry in entries if entry[0].lower() in folded]
+    dev = ENVIRONMENTS[0]
+    return {
+        "project": {"ref": PROJECT_REF, "name": "payments-api", "namespace": dict(NAMESPACE)},
+        "environment": {
+            "environment_ref": dev["ref"],
+            "slug": dev["slug"],
+            "tier": dev["tier"],
+            "restricted": dev["restricted"],
+        },
+        "environments": [],
+        "revision": {dev["ref"]: 7},
+        "etag": '"b1-abcdefghijklmnopqrstuvwxyz234567"',
+        "count": len(entries),
+        "entries": [
+            {
+                "key": key,
+                "value": value,
+                "path": path,
+                "kind": "literal",
+                "version": 1,
+                "origin": "own",
+            }
+            for key, value, path in entries
+        ],
+    }
+
+
+class FakeSecretsApi:
+    """Answers the secrets management routes rvs uses, and records every request."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.replies: list[httpx.Response | Exception] = []
+        self.projects = [{"project": project(), "environments": list(ENVIRONMENTS)}]
+        self.credential_kind = "personal_pat"
+        self.accounts = [
+            {"ref": ACCOUNT["ref"], "handle": "acme", "type": "organization"},
+            {"ref": "ac_23456789", "handle": "alice", "type": "personal"},
+        ]
+        # Bundle entries as (key, value, path); `describe` and old versions.
+        self.entries: list[tuple[str, str, str]] = []
+        self.secret: dict[str, Any] | None = None
+        self.versions: dict[int, str] = {}
+        # Change sets: stored secrets by (path, folded key), each a list of
+        # versions (``None`` is a deletion), and the environment revision.
+        self.stored: dict[tuple[str, str], dict[str, Any]] = {}
+        self.revision = 7
+        self.value_read = True
+        self.applied: dict[str, dict[str, Any]] = {}
+        self.change_sets: list[dict[str, Any]] = []
+        self.details: dict[str, dict[str, Any]] = {}
+        self.revert_conflict: list[int] | None = None
+        self.history: list[dict[str, Any]] | None = None
+        # Drop the connection after this many applied writes; run after dry runs.
+        self.fail_after_apply = 0
+        self.on_dry_run: Callable[[], None] | None = None
+        # Listing rows, and the contents of folders as (folders, secrets) counts.
+        self.listed_folders: list[dict[str, Any]] = []
+        self.listed_secrets: list[dict[str, Any]] = []
+        self.folder_contents: dict[str, tuple[int, int]] = {}
+        self.folders_changed: list[dict[str, Any]] = []
+        self.created: list[dict[str, Any]] = []
+
+    def secrets_requests(self) -> list[httpx.Request]:
+        return [r for r in self.requests if r.url.path.startswith("/v0/secrets/")]
+
+    def bodies(self) -> list[Any]:
+        return [json.loads(r.content) if r.content else None for r in self.secrets_requests()]
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.path == "/v0/platform/auth/workload/exchange":
+            return self._exchange()
+        if self.replies:
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        path = request.url.path
+        if request.method == "GET" and path == "/v0/secrets/projects":
+            return httpx.Response(200, json={"projects": self.projects, "next_cursor": None})
+        if request.method == "POST" and path == "/v0/secrets/projects/resolve":
+            return httpx.Response(200, json=resolved(self.credential_kind))
+        if request.method == "POST" and path == "/v0/secrets/projects":
+            return self._create_project(json.loads(request.content))
+        if request.method == "POST" and path.endswith("/environments"):
+            return self._create_environment(path.split("/")[-2], json.loads(request.content))
+        if request.method == "POST" and path == "/v0/secrets/listing":
+            return self._listing(json.loads(request.content))
+        if request.method == "GET" and path == "/v0/platform/accounts":
+            return httpx.Response(200, json={"items": self.accounts, "next_cursor": None})
+        if request.method == "POST" and path == "/v0/secrets/bundle":
+            return httpx.Response(
+                200, json=bundle_answer(self.entries, json.loads(request.content))
+            )
+        if request.method == "POST" and path == "/v0/secrets/describe":
+            if self.secret is None:
+                return api_error(404, "NotFound", "Not found.")
+            return httpx.Response(200, json={"secret": self.secret})
+        if request.method == "POST" and path == "/v0/secrets/versions/value":
+            body = json.loads(request.content)
+            value = self.versions.get(body.get("version"))
+            if value is None:
+                return api_error(404, "NotFound", "Not found.")
+            return httpx.Response(
+                200,
+                json={
+                    "secret_id": "0193d0e2-7b6a-7c3e-9f00-000000000001",
+                    "key": body["key"],
+                    "path": body["path"],
+                    "version": body["version"],
+                    "kind": "literal",
+                    "value": value,
+                },
+            )
+        if request.method == "POST" and path == "/v0/secrets/change-sets":
+            return self._change_set(json.loads(request.content))
+        if request.method == "POST" and path == "/v0/secrets/versions":
+            return self._versions(json.loads(request.content))
+        if request.method == "GET" and path == "/v0/secrets/change-sets":
+            return httpx.Response(200, json={"change_sets": self.change_sets, "next_cursor": None})
+        if request.method == "GET" and path.startswith("/v0/secrets/change-sets/"):
+            found = self.details.get(path.rsplit("/", 1)[-1])
+            if found is None:
+                return api_error(404, "NotFound", "Not found.")
+            return httpx.Response(200, json=found)
+        if request.method == "POST" and path.endswith("/revert"):
+            return self._revert(path.split("/")[-2], json.loads(request.content))
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    # ── change sets ───────────────────────────────────────────────────────────
+
+    def store(self, key: str, *values: str | None, path: str = "/") -> None:
+        """Store *key* with one version per value; ``None`` is a deletion."""
+        self.stored[(path, key.lower())] = {"key": key, "versions": list(values)}
+
+    def current(self, key: str, path: str = "/") -> str | None:
+        found = self.stored.get((path, key.lower()))
+        return found["versions"][-1] if found else None
+
+    def change_set_bodies(self) -> list[dict[str, Any]]:
+        return [
+            json.loads(r.content)
+            for r in self.secrets_requests()
+            if r.url.path == "/v0/secrets/change-sets"
+        ]
+
+    def _change_set(self, body: dict[str, Any]) -> httpx.Response:
+        dry_run = body.get("dry_run") is True
+        key = body.get("idempotency_key")
+        if not dry_run:
+            assert isinstance(key, str) and len(key) == 36, "an apply needs an idempotency key"
+            if key in self.applied:
+                return httpx.Response(200, json={**self.applied[key], "replayed": True})
+        else:
+            assert "idempotency_key" not in body
+        expected = body.get("expected_revision")
+        if expected is not None and expected != self.revision:
+            return api_error(409, "RevisionConflict", current_revision=self.revision)
+        results = [self._item(ordinal, item, dry_run) for ordinal, item in enumerate(body["items"])]
+        for found in results:
+            if isinstance(found, httpx.Response):
+                return found
+        items = [found for found in results if isinstance(found, dict)]
+        answer: dict[str, Any] = {
+            "change_set": None,
+            "dry_run": dry_run,
+            "replayed": False,
+            "revision": self.revision,
+            "items": items,
+        }
+        if dry_run:
+            if self.on_dry_run is not None:
+                self.on_dry_run()
+            return httpx.Response(200, json=answer)
+        if all(item["result"] == "unchanged" for item in items):
+            return httpx.Response(200, json=answer)
+        for ordinal, item in enumerate(body["items"]):
+            self._apply(item, items[ordinal])
+        self.revision += 1
+        answer["change_set"] = {
+            "ref": f"sc_{'abcdefgh'[len(self.applied) % 8]}2345678",
+            "environment": {"ref": DEV_REF, "slug": "dev"},
+            "resulting_revision": self.revision,
+            "created_at": "2026-12-11T10:00:00Z",
+        }
+        self.applied[key] = answer
+        if self.fail_after_apply:
+            self.fail_after_apply -= 1
+            raise httpx.ReadError("connection reset after the write")
+        return httpx.Response(201, json=answer)
+
+    def _folder_item(self, base: dict[str, Any], item: dict[str, Any], dry_run: bool) -> Any:
+        path = item["path"]
+        if item["op"] == "folder.create":
+            return {**base, "result": "create_folder"}
+        folders, secrets = self.folder_contents.get(path, (0, 0))
+        if (folders or secrets) and not item.get("recursive"):
+            if not dry_run:
+                return api_error(409, "FolderNotEmpty", "The folder is not empty.")
+            return {**base, "result": "conflict", "code": "FolderNotEmpty"}
+        return {**base, "result": "delete_folder", "folders": folders, "secrets": secrets}
+
+    def _item(self, ordinal: int, item: dict[str, Any], dry_run: bool) -> Any:
+        if item["op"].startswith("folder."):
+            base = {"ordinal": ordinal, "op": item["op"], "path": item["path"], "key": None}
+            return self._folder_item(base, item, dry_run)
+        op, path, key = item["op"], item["path"], item.get("key")
+        found = self.stored.get((path, str(key).lower()))
+        live = found is not None and found["versions"][-1] is not None
+        base = {"ordinal": ordinal, "op": op, "path": path, "key": key}
+        versions = found["versions"] if found else []
+        if op == "secret.set":
+            if live and found["key"] != key and not item.get("allow_case_mismatch"):
+                if not dry_run:
+                    return api_error(
+                        409,
+                        "KeyCaseConflict",
+                        conflicts=[{"key": key, "stored_key": found["key"], "path": path}],
+                    )
+                return {**base, "result": "case_conflict", "stored_key": found["key"]}
+            if not live:
+                return {
+                    **base,
+                    "exists": False,
+                    "result": "create",
+                    "before_version": len(versions) or None,
+                    "after_version": len(versions) + 1,
+                }
+            stored_key = found["key"]
+            if self.value_read and item.get("value", versions[-1]) == versions[-1]:
+                if "comment" not in item:
+                    return {
+                        **base,
+                        "key": stored_key,
+                        "exists": True,
+                        "result": "unchanged",
+                        "before_version": len(versions),
+                        "after_version": None,
+                    }
+            return {
+                **base,
+                "key": stored_key,
+                "exists": True,
+                "result": "update",
+                "before_version": len(versions),
+                "after_version": len(versions) + 1,
+            }
+        if op == "secret.delete":
+            if not live:
+                if not dry_run:
+                    return api_error(404, "NotFound", "Not found.", keys=[key])
+                return {**base, "result": "missing"}
+            return {
+                **base,
+                "key": found["key"],
+                "result": "delete",
+                "before_version": len(versions),
+                "after_version": len(versions) + 1,
+            }
+        if op == "secret.rollback":
+            target = item["to_version"]
+            if found is None or not 1 <= target <= len(versions):
+                if not dry_run:
+                    return api_error(404, "NotFound", "Not found.", keys=[key])
+                return {**base, "result": "missing"}
+            tombstone = versions[target - 1] is None
+            return {
+                **base,
+                "key": found["key"],
+                "result": "delete" if tombstone else "rollback",
+                "before_version": len(versions),
+                "after_version": len(versions) + 1,
+            }
+        raise AssertionError(f"unexpected op {op}")
+
+    def _apply(self, item: dict[str, Any], result: dict[str, Any]) -> None:
+        if result["result"] == "unchanged":
+            return
+        if item["op"].startswith("folder."):
+            self.folders_changed.append(item)
+            return
+        path, key = item["path"], item["key"]
+        found = self.stored.setdefault((path, key.lower()), {"key": key, "versions": []})
+        versions = found["versions"]
+        if item["op"] == "secret.set":
+            versions.append(item.get("value", versions[-1] if versions else ""))
+        elif item["op"] == "secret.delete":
+            versions.append(None)
+        else:
+            versions.append(versions[item["to_version"] - 1])
+
+    def _versions(self, body: dict[str, Any]) -> httpx.Response:
+        if self.history is not None:
+            return httpx.Response(200, json={"versions": self.history, "next_cursor": None})
+        found = self.stored.get((body["path"], body["key"].lower()))
+        if found is None:
+            return api_error(404, "NotFound", "Not found.")
+        versions = [
+            {
+                "version": number,
+                "action": "created" if number == 1 else "deleted" if value is None else "updated",
+                "kind": None if value is None else "literal",
+                "fields_written": [] if value is None else ["value"],
+                "change_set_ref": "sc_b2345678",
+                "actor": {"type": "user", "ref": "us_23456789", "label": "alice"},
+                "credential_kind": "cli_session",
+                "created_at": "2026-12-10T09:30:00Z",
+            }
+            for number, value in enumerate(found["versions"], start=1)
+        ]
+        versions.reverse()
+        return httpx.Response(
+            200, json={"versions": versions[: body.get("limit", 50)], "next_cursor": None}
+        )
+
+    def _revert(self, ref: str, body: dict[str, Any]) -> httpx.Response:
+        detail = self.details.get(ref)
+        if detail is None:
+            return api_error(404, "NotFound", "Not found.")
+        if self.revert_conflict is not None:
+            return api_error(409, "RevertConflict", ordinals=self.revert_conflict)
+        dry_run = body.get("dry_run") is True
+        assert dry_run or len(body.get("idempotency_key", "")) == 36
+        items = [
+            {
+                "ordinal": item["ordinal"],
+                "op": item["op"],
+                "path": item["path"],
+                "key": item["key"],
+                "result": "rollback",
+                "before_version": item["after_version"],
+                "after_version": (item["after_version"] or 0) + 1,
+            }
+            for item in detail["items"]
+        ]
+        answer: dict[str, Any] = {
+            "change_set": None,
+            "dry_run": dry_run,
+            "replayed": False,
+            "revision": self.revision,
+            "items": items,
+        }
+        if not dry_run:
+            self.revision += 1
+            answer["change_set"] = {
+                "ref": "sc_z2345678",
+                "environment": {"ref": DEV_REF, "slug": "dev"},
+                "resulting_revision": self.revision,
+                "created_at": "2026-12-11T10:00:00Z",
+            }
+        return httpx.Response(201 if not dry_run else 200, json=answer)
+
+    # ── projects, environments, listings ──────────────────────────────────────
+
+    def _create_project(self, body: dict[str, Any]) -> httpx.Response:
+        assert isinstance(body.get("idempotency_key"), str) and len(body["idempotency_key"]) == 36
+        self.created.append(body)
+        answer = resolved(self.credential_kind)
+        answer["project"]["name"] = body["name"]
+        for entry in answer["environments"]:
+            restricted = entry["environment"]["restricted"]
+            entry["access"]["value_read"] = entry["access"]["value_write"] = not restricted
+        return httpx.Response(201, json=answer)
+
+    def _create_environment(self, project_ref: str, body: dict[str, Any]) -> httpx.Response:
+        assert project_ref == PROJECT_REF
+        assert isinstance(body.get("idempotency_key"), str) and len(body["idempotency_key"]) == 36
+        self.created.append(body)
+        created = environment(
+            "se_q2345678", body["slug"], body["tier"], restricted=body["tier"] == "production"
+        )
+        created["name"] = body["name"]
+        return httpx.Response(201, json={"environment": created})
+
+    def _listing(self, body: dict[str, Any]) -> httpx.Response:
+        if body["path"] != "/" and not any(
+            folder["path"] == body["path"] for folder in self.listed_folders
+        ):
+            return api_error(404, "NotFound", "Not found.")
+        dev = ENVIRONMENTS[0]
+        return httpx.Response(
+            200,
+            json={
+                "environment": dict(dev),
+                "path": body["path"],
+                "folder": {"ref": "sf_root2345", "path": body["path"]},
+                "revision": self.revision,
+                "folders": self.listed_folders,
+                "secrets": self.listed_secrets,
+            },
+        )
+
+    def exchanges(self) -> list[httpx.Request]:
+        return [r for r in self.requests if r.url.path == "/v0/platform/auth/workload/exchange"]
+
+    def _exchange(self) -> httpx.Response:
+        now = datetime.now(UTC)
+        return httpx.Response(
+            200,
+            json={
+                "session": WORKLOAD_SESSIONS[len(self.exchanges()) - 1],
+                "expires_in": 900,
+                "expires_at": (now + timedelta(minutes=15)).isoformat(),
+                "authorization_expires_at": (now + timedelta(hours=1)).isoformat(),
+                "account": {"ref": ACCOUNT["ref"], "handle": "acme", "type": "organization"},
+                "workload": {
+                    "ref": WORKLOAD,
+                    "name": "deploy",
+                    "scenario": "organization_workload",
+                },
+                "trust": {
+                    "ref": "ft_23456789",
+                    "provider": "github_actions",
+                    "access_ceiling": "read",
+                },
+                "registry_endpoints": {},
+            },
+        )
+
+
+@pytest.fixture
+def secrets_home(monkeypatch, tmp_path: Path) -> Path:
+    """An empty HOME, rvs home, and working directory; no credential variables."""
+    for name in ENVIRONMENT_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path / "home"
+    rvs_home = home / ".rvs"
+    rvs_home.mkdir(parents=True, mode=0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("RVS_HOME", str(rvs_home))
+    monkeypatch.setattr(cfg_mod, "CONFIG_DIR", rvs_home)
+    monkeypatch.setattr(cfg_mod, "CONFIG_FILE", rvs_home / "config.toml")
+    monkeypatch.setattr(cfg_mod, "PROFILE_ENV_FILE", rvs_home / "profiles.env")
+    monkeypatch.setenv("RVS_API_URL", API)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".git").mkdir()
+    monkeypatch.chdir(work)
+    output.set_json(False)
+    trust.reset_process_state()
+    control.reset_process_state()
+    account_cmd._identities.clear()
+    yield work
+    output.set_json(False)
+    control.reset_process_state()
+
+
+@pytest.fixture
+def fake_api(monkeypatch, secrets_home: Path) -> FakeSecretsApi:
+    fake = FakeSecretsApi()
+    transport = httpx.MockTransport(fake.handler)
+    real_client = httpx.Client
+
+    def client(*args: Any, **kwargs: Any) -> httpx.Client:
+        kwargs.pop("transport", None)
+        return real_client(*args, transport=transport, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    return fake
+
+
+def write_profile(account_ref: str | None = "ac_23456789", handle: str = "alice") -> None:
+    """Save a signed-in profile whose acting account is *account_ref*."""
+    lines = [
+        "schema_version = 1",
+        'default_profile = "default"',
+        "",
+        "[profiles.default]",
+        f'api_url = "{API}"',
+    ]
+    if account_ref:
+        lines += [
+            f'account_ref = "{account_ref}"',
+            f'active_account_ref = "{account_ref}"',
+            "",
+            f"[profiles.default.accounts.{account_ref}]",
+            'account_type = "personal"',
+            f'account_handle = "{handle}"',
+        ]
+    cfg_mod.CONFIG_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def signed_in(monkeypatch, *, refreshed_token: str | None = None) -> list[str]:
+    """Use a stored device session; return the log of session refreshes."""
+    from rvs import client as client_mod
+
+    refreshes: list[str] = []
+    monkeypatch.setattr(client_mod.auth_mod, "credential_origin_error", lambda _profile: None)
+    monkeypatch.setattr(client_mod.auth_mod, "credential_needs_refresh", lambda _profile: False)
+    monkeypatch.setattr(
+        client_mod.auth_mod, "get_token", lambda _profile, refresh=True: SESSION_TOKEN
+    )
+
+    def refresh(profile: str, **_kwargs: Any) -> str | None:
+        refreshes.append(profile)
+        return refreshed_token
+
+    monkeypatch.setattr(client_mod.auth_mod, "refresh_expiring_credential", refresh)
+    return refreshes

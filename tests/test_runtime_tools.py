@@ -47,15 +47,6 @@ def test_find_program_finds_nothing_outside_path(monkeypatch, tmp_path: Path) ->
     assert tools.resolve(NAME) is None
 
 
-@pytest.mark.parametrize("name", ["", os.path.join("bin", NAME)])
-def test_find_program_takes_bare_names_only(monkeypatch, tmp_path: Path, name: str) -> None:
-    _program(tmp_path / "bin")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
-
-    assert tools.find_program(name) is None
-
-
 @pytest.mark.skipif(os.name != "nt", reason="PATHEXT and quoted PATH entries are Windows rules")
 def test_find_program_applies_pathext_and_quoted_entries(monkeypatch, tmp_path: Path) -> None:
     expected = _program(tmp_path / "Program Files" / "Tool")

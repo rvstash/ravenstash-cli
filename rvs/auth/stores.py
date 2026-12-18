@@ -8,8 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..runtime.tools import find_program
-from ..subprocesses import child_environment
+from ..subprocesses import child_environment, find_program
 from . import file_store, os_keyring, vault
 
 

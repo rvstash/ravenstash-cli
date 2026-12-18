@@ -1,0 +1,19 @@
+{
+  "comment": "Modules imported at start, from `python -X importtime`. A count above the budget by more than the tolerance fails tests/test_import_budget.py; raise a budget only with a reason. `deferred` lists modules only some secrets commands need; yaml, rich.table, getpass and tomli_w are not listed because other command groups already import them at start.",
+  "tolerance": 0.2,
+  "imports": {
+    "rvs": {
+      "statement": "import rvs.cli",
+      "modules": 448
+    },
+    "rvs secrets run": {
+      "statement": "import rvs.cli, rvs.client, rvs.subprocesses, rvs.secrets.api, rvs.secrets.context, rvs.secrets.envpolicy, rvs.secrets.link, rvs.secrets.selection, rvs.secrets.trust",
+      "modules": 453
+    }
+  },
+  "deferred": [
+    "rvs.secrets.changes",
+    "rvs.secrets.formats",
+    "rvs.secrets.importers"
+  ]
+}

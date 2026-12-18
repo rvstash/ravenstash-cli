@@ -2,10 +2,11 @@
 
 Every API resource lives below one API generation and one owning group:
 ``/v0/platform/...`` for platform identity and sign-in, and ``/v0/{product}/...``
-for product resources such as ``/v0/artifacts/...``, ``/v0/code/...``, and
-``/v0/mesh/...``. Command modules pass group-relative paths to
-:func:`platform_path`, :func:`artifacts_path`, :func:`code_path`, or
-:func:`mesh_path`; they never spell the version or group segments themselves.
+for product resources such as ``/v0/artifacts/...``, ``/v0/code/...``,
+``/v0/mesh/...``, and ``/v0/secrets/...``. Command modules pass group-relative
+paths to :func:`platform_path`, :func:`artifacts_path`, :func:`code_path`, or
+:func:`mesh_path`, or segments to :func:`secrets_path`; they never spell the
+version or group segments themselves.
 """
 
 import re
@@ -22,10 +23,13 @@ PLATFORM_GROUP = "platform"
 ARTIFACTS_PRODUCT = "artifacts"
 CODE_PRODUCT = "code"
 MESH_PRODUCT = "mesh"
+SECRETS_PRODUCT = "secrets"
 API_ROUTE_RETIRED = "ApiRouteRetired"
 COLLECTION_PAGE_LIMIT = 100
 
-_GROUPS = frozenset({PLATFORM_GROUP, ARTIFACTS_PRODUCT, CODE_PRODUCT, MESH_PRODUCT})
+_GROUPS = frozenset(
+    {PLATFORM_GROUP, ARTIFACTS_PRODUCT, CODE_PRODUCT, MESH_PRODUCT, SECRETS_PRODUCT}
+)
 _ROOT_RESOURCES = frozenset({"meta"})
 _VERSION_SEGMENT = re.compile(r"v[0-9]+(?:(?:alpha|beta)[0-9]*)?")
 _MINT_TOKEN_PATH = re.compile(
@@ -46,7 +50,7 @@ def _relative(path: str) -> str:
     if first in _GROUPS:
         raise ValueError(
             "Ravenstash API resource paths must not embed a platform or product segment; "
-            "use platform_path, artifacts_path, code_path, or mesh_path"
+            "use platform_path, artifacts_path, code_path, mesh_path, or secrets_path"
         )
     return candidate
 
@@ -84,6 +88,22 @@ def code_path(path: str) -> str:
 def mesh_path(path: str) -> str:
     """Return a Mesh (device networks) product resource path."""
     return _grouped(MESH_PRODUCT, path)
+
+
+def secrets_path(*segments: str) -> str:
+    """Return a Secrets product resource path from its segments.
+
+    Every segment is encoded on its own, so a reference can never add a path
+    level. Names, keys, and folder paths travel in request bodies, never here.
+    """
+    if not segments:
+        raise ValueError("A secrets resource path is required")
+    return _grouped(SECRETS_PRODUCT, "/".join(segment(part) for part in segments))
+
+
+def is_secrets_path(path: str) -> bool:
+    """Whether *path* is a Secrets product resource path built by :func:`secrets_path`."""
+    return path.startswith(f"/{API_VERSION}/{SECRETS_PRODUCT}/")
 
 
 def is_path_segment(value: str) -> bool:
@@ -130,7 +150,8 @@ def api_url(base_url: str, path: str) -> str:
     root_resource = len(parts) == 3 and parts[2] in _ROOT_RESOURCES
     if parts[:2] != ["", API_VERSION] or not (grouped or root_resource):
         raise ValueError(
-            "Build Ravenstash API paths with api_path, platform_path, artifacts_path, or code_path"
+            "Build Ravenstash API paths with api_path, platform_path, artifacts_path, "
+            "code_path, mesh_path, or secrets_path"
         )
     return f"{base_url.rstrip('/')}{path}"
 

@@ -1,0 +1,461 @@
+"""`rvs secrets` copy for API refusals and its own errors."""
+
+import json
+
+import httpx2 as httpx
+import pytest
+from rvs import output
+from rvs.client import ApiError, ApiRouteRetiredError, RequestTooLargeError
+from rvs.secrets.errors import (
+    ErrorContext,
+    SecretsError,
+    describe_api_error,
+    fail,
+    linked_environment_restricted,
+    reported,
+)
+
+
+def error(status: int, code: str | None, message: str = "Refused.", **details: object) -> ApiError:
+    detail: dict[str, object] = {"code": code, "message": message, **details}
+    return ApiError(status, detail, request_id="rvs-req-1")
+
+
+def describe(exc: ApiError, **context: object) -> str:
+    return describe_api_error(exc, ErrorContext(**context))  # type: ignore[arg-type]
+
+
+@pytest.fixture(autouse=True)
+def _text_output():
+    output.set_json(False)
+    yield
+    output.set_json(False)
+
+
+# ── sign-in and credentials ───────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("code", ["InvalidCredential", "Unauthorized", None])
+def test_an_invalid_sign_in_names_login_and_the_token(code: str | None) -> None:
+    message = describe(error(401, code))
+
+    assert message == (
+        "Your sign-in is no longer valid, or the token in RVS_TOKEN expired or was revoked. "
+        "Run rvs auth login, or replace the token."
+    )
+
+
+def test_an_invalid_ci_workload_session_points_at_the_workload() -> None:
+    message = describe(error(401, "WorkloadSessionExpired"), credential_source="oidc")
+
+    assert message.startswith("The CI workload session is no longer valid.")
+
+
+def test_a_stale_credential_asks_to_run_again() -> None:
+    assert describe(error(401, "CredentialStale")).startswith(
+        "Your access changed after this credential was checked"
+    )
+
+
+def test_a_device_session_on_a_restricted_environment_gets_the_browser_link() -> None:
+    message = describe(
+        error(
+            403,
+            "RestrictedEnvironmentSessionNotAllowed",
+            web_url="https://app.example.test/x",
+            environment_refs=["se_8rkw2n4z"],
+        ),
+        environment="prod",
+    )
+
+    assert message.startswith(
+        "Values in the restricted environment 'prod' cannot be read or changed from a "
+        "signed-in CLI session. Use the browser: https://app.example.test/x."
+    )
+    assert "at most 90 days for a personal access token" in message
+
+
+def test_the_browser_clause_is_dropped_without_a_link() -> None:
+    message = describe(
+        error(403, "RestrictedEnvironmentSessionNotAllowed", environment_refs=["se_8rkw2n4z"])
+    )
+
+    assert "Use the browser" not in message
+    assert "'se_8rkw2n4z'" in message
+
+
+def test_an_expiry_refusal_names_the_maximum_days() -> None:
+    message = describe(error(403, "CredentialExpiryRequired", max_days=90), environment="prod")
+
+    assert message == (
+        "This token cannot use values in the restricted environment 'prod': it has no expiry, "
+        "or it expires more than 90 days from now. Use a token that expires within 90 days."
+    )
+
+
+# ── beta access and key custody ───────────────────────────────────────────────
+
+
+BETA = {"capability": "secrets.beta_access"}
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        (
+            "secrets_beta_access_required",
+            "Secrets management is not turned on for org:acme. Contact support@ravenstash.com.",
+        ),
+        (
+            None,
+            "Secrets management is not turned on for org:acme. Contact support@ravenstash.com.",
+        ),
+        (
+            "secrets_beta_access_revoked",
+            "Secrets management is turned off for org:acme. Its secrets are kept. "
+            "Contact support@ravenstash.com.",
+        ),
+        (
+            "billing_suspended",
+            "org:acme cannot use secrets management right now (billing_suspended). "
+            "Contact support@ravenstash.com.",
+        ),
+        (
+            "decision_missing",
+            "org:acme cannot use secrets management right now (decision_missing). "
+            "Contact support@ravenstash.com.",
+        ),
+    ],
+)
+def test_beta_access_refusals_follow_their_reason(reason: str | None, expected: str) -> None:
+    details = {**BETA, **({"reason": reason} if reason else {})}
+
+    message = describe(error(403, "SecretsBetaAccessRequired", **details), account="org:acme")
+
+    assert message == expected
+    assert "auth login" not in message
+    assert "token" not in message
+
+
+def test_beta_access_without_an_account_name_says_this_account() -> None:
+    assert describe(error(403, "SecretsBetaAccessRequired", **BETA)) == (
+        "Secrets management is not turned on for this account. Contact support@ravenstash.com."
+    )
+    assert describe(
+        error(403, "SecretsBetaAccessRequired", reason="operator_blocked", **BETA)
+    ).startswith("This account cannot use secrets management right now (operator_blocked).")
+
+
+def test_beta_access_json_errors_keep_the_capability(capsys) -> None:
+    output.set_json(True)
+    exc = error(403, "SecretsBetaAccessRequired", reason="secrets_beta_access_revoked", **BETA)
+
+    with pytest.raises(SystemExit) as exited:
+        fail(exc, ErrorContext(account="org:acme"))
+
+    assert exited.value.code == 1
+    printed = json.loads(capsys.readouterr().err)
+    assert printed == {
+        "level": "error",
+        "message": "Secrets management is turned off for org:acme. Its secrets are kept. "
+        "Contact support@ravenstash.com.",
+        "http_status": 403,
+        "code": "SecretsBetaAccessRequired",
+        "details": {"capability": "secrets.beta_access", "reason": "secrets_beta_access_revoked"},
+        "request_id": "rvs-req-1",
+    }
+
+
+def test_key_custody_is_not_ready_for_the_account() -> None:
+    assert describe(error(409, "KeyCustodyNotReady"), account="org:acme") == (
+        "Secrets management is not ready for org:acme yet, although its access is granted. "
+        "Contact support@ravenstash.com."
+    )
+
+
+# ── access, accounts, and selection ───────────────────────────────────────────
+
+
+def test_inactive_customers_and_namespaces() -> None:
+    assert describe(error(403, "CustomerInactive")) == (
+        "This account is not active, so its secrets cannot be used."
+    )
+    assert describe(error(403, "NamespaceInactive"), namespace="platform") == (
+        "The namespace platform is not active, so its projects cannot be used."
+    )
+    assert describe(error(403, "NamespaceInactive")).startswith("The namespace is not active")
+
+
+def test_access_denied_names_the_missing_capability() -> None:
+    message = describe(
+        error(403, "AccessDenied", required="value.read", environment_refs=["se_4nhx8r2w"]),
+        project="payments-api",
+        environment="dev",
+    )
+
+    assert message == (
+        "Your access to payments-api / dev does not allow this (needs value.read). "
+        "Ask a project admin."
+    )
+    assert describe(error(403, "Forbidden")) == (
+        "Your access to this project does not allow this. Ask a project admin."
+    )
+
+
+def test_management_by_automation_needs_a_signed_in_session() -> None:
+    message = describe(
+        error(403, "AccessDenied", required="project.create"),
+        credential_source="token",
+        management=True,
+    )
+
+    assert message.startswith("Managing projects needs a signed-in session")
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("token", "RVS_TOKEN acts for one account only"),
+        ("oidc", "The CI workload in RVS_WORKLOAD acts for one account only"),
+        ("session", "You are not a member of org:acme. Run rvs account list"),
+    ],
+)
+def test_an_account_mismatch_explains_the_credential(source: str, expected: str) -> None:
+    message = describe(
+        error(403, "AccessDenied", reason="account_mismatch"),
+        credential_source=source,
+        account="org:acme",
+    )
+
+    assert message.startswith(expected)
+
+
+def test_not_found_adds_the_account_hint_only_for_a_device_session() -> None:
+    exc = error(404, "NotFound", "Project not found.")
+
+    session = describe(exc)
+    token = describe(exc, credential_source="token")
+
+    assert session == (
+        "Project not found. Check --project, --env and --path, or run rvs secrets status. "
+        "If the project belongs to another account, pass --account or run rvs account switch."
+    )
+    assert token == (
+        "Project not found. Check --project, --env and --path, or run rvs secrets status."
+    )
+
+
+def test_not_found_names_renamed_environments_and_missing_keys() -> None:
+    message = describe(
+        error(404, "NotFound", "Not found.", hint="environment_renamed", keys=["A", "B"]),
+        credential_source="token",
+    )
+
+    assert "renamed; run rvs secrets environment list." in message
+    assert "Keys: A, B." in message
+
+
+def test_an_ambiguous_project_lists_its_matches() -> None:
+    message = describe(
+        error(
+            409,
+            "ProjectSelectorAmbiguous",
+            matches=[
+                {"ref": "sp_k7qf2m9d", "namespace": {"ref": "in_abcdefgh", "name": "platform"}},
+                {"ref": "sp_m3nq7r8s", "namespace": "web"},
+                "junk",
+            ],
+        ),
+        project="payments-api",
+    )
+
+    assert message == (
+        "Several projects are named payments-api: platform/payments-api (sp_k7qf2m9d), "
+        "web/payments-api (sp_m3nq7r8s). Use NAMESPACE/NAME or the sp_ ref."
+    )
+
+
+def test_a_restricted_link_steers_to_the_flag() -> None:
+    message = describe(error(409, "LinkedEnvironmentRestricted"), environment="prod")
+
+    assert message == linked_environment_restricted("prod")
+    assert "Pass --env prod on each command" in message
+
+
+# ── writes and conflicts ──────────────────────────────────────────────────────
+
+
+def test_conflicts_have_their_own_copy() -> None:
+    assert describe(
+        error(409, "KeyCaseConflict", stored_key="DB_HOST"),
+        environment="dev",
+        path="/",
+        key="db_host",
+    ) == (
+        "A secret named DB_HOST already exists at dev:/ (you typed db_host). "
+        "Run again with --yes to update DB_HOST; it keeps its name."
+    )
+    assert "DB_HOST" in describe(
+        error(409, "KeyCaseConflict", conflicts=[{"key": "db_host", "stored_key": "DB_HOST"}])
+    )
+    assert describe(error(409, "RevisionConflict", current_revision=4)) == (
+        "The environment changed after the preview; run the command again."
+    )
+    assert describe(error(409, "FolderNotEmpty"), path="/api") == (
+        "Folder /api is not empty. Pass --recursive to delete it with its contents."
+    )
+    assert describe(error(409, "NameConflict", "A folder named api already exists.")) == (
+        "A folder named api already exists."
+    )
+    assert describe(error(409, "DuplicateKey", paths=["/a", "/b"])) == (
+        "Two secrets in /a and /b have the same name ignoring case. "
+        "Narrow --path or rename one of them."
+    )
+    assert describe(error(409, "PlatformProjectionPending")).startswith(
+        "Your account's latest changes have not reached secrets management yet"
+    )
+
+
+def test_a_refused_revert_lists_the_changed_keys() -> None:
+    exc = error(409, "RevertConflict", ordinals=[2, 0])
+
+    with_keys = describe(
+        exc,
+        change_set="sc_23456789",
+        keys_by_ordinal=lambda ordinals: [["A", "B", "C"][index] for index in ordinals],
+    )
+
+    assert with_keys == "These items changed after sc_23456789, so the revert was refused: C, A."
+    assert describe(exc) == "Some items changed after that change set, so the revert was refused."
+
+
+def test_limits_validation_and_reused_keys() -> None:
+    assert describe(error(413, "RequestTooLarge")) == (
+        "The request is larger than the 1 MiB request limit."
+    )
+    assert describe(error(422, "LimitExceeded", limit="bundle_entries")) == (
+        "The request exceeds a server limit (bundle_entries)."
+    )
+    validation = error(
+        422,
+        "ValidationError",
+        errors=[
+            {"loc": ["body", "paths", 0], "type": "string_pattern_mismatch"},
+            {"loc": ["body", "key"], "type": "missing"},
+        ],
+    )
+    assert describe(validation) == (
+        "The server rejected the request: body.paths.0 (string_pattern_mismatch); "
+        "body.key (missing)."
+    )
+    assert describe(error(422, "ValidationFailed")) == "The server rejected the request."
+    assert describe(error(422, "IdempotencyKeyReused")) == (
+        "Internal error: a retry changed its request. Report it with request ID rvs-req-1."
+    )
+
+
+def test_step_up_rate_limits_and_outages() -> None:
+    assert describe(error(428, "RecentAuthenticationRequired")).startswith(
+        "This action needs a recent sign-in in the browser"
+    )
+    limited = ApiError(429, {"code": "RateLimited", "message": "slow"}, retry_after=7)
+    assert describe(limited) == "Too many requests; retry after 7 seconds."
+    assert describe(error(429, "RateLimited")) == "Too many requests; retry later."
+    for code in ("SecretsUnavailable", "ServiceBusy", "KeyServiceUnavailable"):
+        assert describe(error(503, code)) == (
+            "Secrets management is unavailable right now (request ID rvs-req-1). "
+            "rvs does not fall back to cached values."
+        )
+    assert describe(ApiError(504, {"code": None, "message": None})).startswith(
+        "Secrets management is unavailable right now (no request ID)."
+    )
+
+
+def test_unmapped_errors_show_the_server_message_and_request_id() -> None:
+    assert describe(error(500, "InternalServerError", "Something broke.")) == (
+        "Something broke. (request ID rvs-req-1)"
+    )
+    assert describe(error(400, "Teapot", "")) == "HTTP 400 Teapot (request ID rvs-req-1)"
+    assert describe(ApiError(502, "version mismatch")) == (
+        "HTTP 502: version mismatch (no request ID)"
+    )
+    assert describe(ApiRouteRetiredError()).startswith("This rvs release is no longer supported")
+
+
+# ── reporting ─────────────────────────────────────────────────────────────────
+
+
+def test_local_errors_exit_with_their_code(capsys) -> None:
+    output.set_json(True)
+
+    with pytest.raises(SystemExit) as exited, reported(ErrorContext()):
+        raise SecretsError("No project selected.", code="SelectionRequired", exit_code=2)
+
+    assert exited.value.code == 2
+    assert json.loads(capsys.readouterr().err) == {
+        "level": "error",
+        "message": "No project selected.",
+        "code": "SelectionRequired",
+    }
+
+
+def test_a_declined_question_prints_cancelled(capsys) -> None:
+    with pytest.raises(SystemExit) as exited, reported(ErrorContext()):
+        raise SecretsError("Cancelled.", code="Cancelled")
+
+    assert exited.value.code == 1
+    assert capsys.readouterr().err.strip() == "Cancelled."
+
+
+def test_network_failures_and_oversized_requests(capsys) -> None:
+    output.set_json(True)
+
+    with pytest.raises(SystemExit), reported(ErrorContext()):
+        raise httpx.ConnectError("refused")
+    network = json.loads(capsys.readouterr().err)
+    with pytest.raises(SystemExit), reported(ErrorContext()):
+        raise RequestTooLargeError(2_000_000)
+    too_large = json.loads(capsys.readouterr().err)
+
+    assert network["code"] == "NetworkError"
+    assert "does not fall back to cached values" in network["message"]
+    assert too_large["code"] == "RequestTooLarge"
+    assert too_large["details"] == {"size": 2_000_000, "limit_bytes": 1_048_576}
+
+
+def test_other_exceptions_pass_through() -> None:
+    with pytest.raises(KeyError), reported(ErrorContext()):
+        raise KeyError("x")
+    with pytest.raises(KeyError):
+        fail(KeyError("y"))
+
+
+def test_api_errors_report_their_copy_with_the_json_fields(capsys) -> None:
+    output.set_json(True)
+
+    with pytest.raises(SystemExit), reported(ErrorContext(credential_source="token")):
+        raise error(404, "NotFound", "Project not found.", hint="environment_renamed")
+
+    printed = json.loads(capsys.readouterr().err)
+    assert printed["code"] == "NotFound"
+    assert printed["http_status"] == 404
+    assert printed["request_id"] == "rvs-req-1"
+    assert printed["details"] == {"hint": "environment_renamed"}
+
+
+def test_a_lookup_404_uses_its_own_copy_unless_the_server_hints() -> None:
+    missing = "No secret named DB_HOST at dev:/. It may be in another folder."
+
+    plain = describe(error(404, "NotFound"), not_found=missing, credential_source="token")
+    session = describe(error(404, "NotFound"), not_found=missing)
+    renamed = describe(
+        error(404, "NotFound", "Environment renamed.", hint="environment_renamed"),
+        not_found=missing,
+    )
+
+    assert plain == missing
+    assert session == (
+        f"{missing} If the project belongs to another account, pass --account or run rvs "
+        "account switch."
+    )
+    assert renamed.startswith("Environment renamed. The environment has been renamed")

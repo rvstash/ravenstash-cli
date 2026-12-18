@@ -1,0 +1,402 @@
+"""Export formats of `rvs secrets export`: golden files and byte-exact round trips."""
+
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+from rvs.secrets import formats
+from rvs.secrets.errors import SecretsError
+
+
+GOLDEN = json.loads(
+    (Path(__file__).parent / "fixtures" / "export" / "golden.json").read_text(encoding="ascii")
+)
+CANARIES: list[tuple[str, str]] = [(key, value) for key, value in GOLDEN["canaries"]]
+POSIX_CANARIES = [(key, value) for key, value in CANARIES if formats.is_posix_name(key)]
+SH = shutil.which("sh") if os.name != "nt" else None
+needs_sh = pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+
+
+def random_values(seed: int, count: int = 40) -> list[tuple[str, str]]:
+    """Values drawn from the characters that make encoders fail."""
+    alphabet = [
+        *"aZ09 _-.'\"\\$%#=:`{}[]",
+        "\n",
+        "\r",
+        "\t",
+        "\x1b",
+        "\x07",
+        "\x7f",
+        "\x85",
+        "\u2028",
+        "\u2029",
+        "\ufeff",
+        "\u202e",
+        "\u00e9",
+        "\U0001f511",
+        "\ufffe",
+    ]
+    generator = random.Random(seed)
+    return [
+        (
+            f"K{index:03d}",
+            "".join(generator.choice(alphabet) for _ in range(generator.randrange(30))),
+        )
+        for index in range(count)
+    ]
+
+
+def parse_dotenv(text: str) -> dict[str, str]:
+    """The dotenv grammar for what the encoder writes: one quoted value per line."""
+    escapes = {"\\\\": "\\", '\\"': '"', "\\n": "\n", "\\r": "\r", "\\t": "\t"}
+    parsed: dict[str, str] = {}
+    for line in text.split("\n")[:-1]:
+        key, _equals, rest = line.partition("=")
+        if rest.startswith("'"):
+            assert rest.endswith("'") and "'" not in rest[1:-1]
+            parsed[key] = rest[1:-1]
+            continue
+        match = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', rest)
+        assert match is not None, line
+        parsed[key] = re.sub(r"\\.", lambda found: escapes[found.group()], match.group(1))
+    return parsed
+
+
+def source_in_sh(data: bytes, keys: list[str], tmp_path: Path) -> list[bytes]:
+    """Source a dotenv-export file in POSIX sh and print each value byte for byte."""
+    script = tmp_path / "exported.sh"
+    script.write_bytes(data)
+    printed = " ".join(f'"${key}"' for key in keys)
+    result = subprocess.run(
+        [str(SH), "-c", f'. "$1" && printf "%s\\0" {printed}', "sh", str(script)],
+        capture_output=True,
+        check=True,
+        env={"PATH": os.environ.get("PATH", ""), "LC_ALL": "C"},
+    )
+    return result.stdout.split(b"\0")[:-1]
+
+
+def runner_environment(text: str) -> dict[str, str]:
+    """Read a ``$GITHUB_ENV`` file as the GitHub Actions runner does.
+
+    ``NAME<<DELIMITER`` starts a block, the value is every byte up to the line
+    break before a line equal to the delimiter, and ``NAME=VALUE`` is one line.
+    """
+    values: dict[str, str] = {}
+    index = 0
+
+    def read_line() -> tuple[str | None, int]:
+        nonlocal index
+        if index >= len(text):
+            return None, 0
+        end = text.find("\n", index)
+        if end < 0:
+            line, index = text[index:], len(text)
+            return line, 0
+        line = text[index:end]
+        index = end + 1
+        if line.endswith("\r"):
+            return line[:-1], 2
+        return line, 1
+
+    while True:
+        line, _newline = read_line()
+        if line is None:
+            return values
+        if not line:
+            continue
+        equals, heredoc = line.find("="), line.find("<<")
+        if equals >= 0 and (heredoc < 0 or equals < heredoc):
+            values[line[:equals]] = line[equals + 1 :]
+            continue
+        name, delimiter = line.split("<<", 1)
+        assert name and delimiter
+        start = end = index
+        while True:
+            value_line, newline = read_line()
+            assert value_line is not None, "matching delimiter not found"
+            if value_line == delimiter:
+                break
+            assert newline, "the value must end with a line break"
+            end = index - newline
+        values[name] = text[start:end] if end > start else ""
+
+
+# ── golden files ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("format_name", ["dotenv", "dotenv-export", "json", "yaml"])
+def test_every_format_matches_its_golden_file(format_name: str) -> None:
+    encoded = formats.encode(format_name, CANARIES, skip_invalid_names=True)
+
+    assert encoded.data == GOLDEN[format_name].encode("utf-8")
+
+
+def test_keys_are_sorted_ignoring_case() -> None:
+    encoded = formats.encode(
+        "dotenv", [("b", "1"), ("A", "2"), ("a_", "3")], skip_invalid_names=False
+    )
+
+    assert encoded.data == b"A='2'\na_='3'\nb='1'\n"
+
+
+def test_dotenv_single_quotes_unless_a_quote_or_line_break_needs_escapes() -> None:
+    assert formats.dotenv_line("K", "a b$c\\n") == ("K='a b$c\\n'\n", False)
+    assert formats.dotenv_line("K", "it's") == ('K="it\'s"\n', True)
+    assert formats.dotenv_line("K", 'a\\"\r\n') == ('K="a\\\\\\"\\r\\n"\n', True)
+
+
+def test_dotenv_warns_about_dollar_signs_in_double_quotes_only() -> None:
+    encoded = formats.encode(
+        "dotenv", [("A", "it's $HOME"), ("B", "$HOME"), ("C", "x\n$y")], skip_invalid_names=False
+    )
+
+    assert encoded.warnings == [
+        "Some tools expand $ in double-quoted dotenv values; use run or json for these keys: A, C."
+    ]
+
+
+@pytest.mark.parametrize("format_name", ["dotenv", "dotenv-export", "json", "yaml"])
+def test_file_formats_warn_once_about_names_run_refuses(format_name: str) -> None:
+    pairs = [("NODE_OPTIONS", "--x"), ("LD_PRELOAD", "/x.so"), ("RVS_TOKEN", "t"), ("OK", "v")]
+
+    encoded = formats.encode(format_name, pairs, skip_invalid_names=False)
+
+    assert encoded.count == 4
+    assert encoded.warnings[-1] == (
+        "These keys are refused by rvs secrets run because they can load code or redirect "
+        "tools: LD_PRELOAD, NODE_OPTIONS, RVS_TOKEN. Whatever loads this file into a process "
+        "environment applies them."
+    )
+
+
+def test_empty_bundles_still_write_valid_documents() -> None:
+    assert formats.encode("dotenv", [], skip_invalid_names=False).data == b""
+    assert formats.encode("dotenv-export", [], skip_invalid_names=False).data == b""
+    assert json.loads(formats.encode("json", [], skip_invalid_names=False).data) == {}
+    assert yaml.safe_load(formats.encode("yaml", [], skip_invalid_names=False).data) == {}
+
+
+def test_dotenv_export_refuses_or_skips_names_that_are_not_posix() -> None:
+    pairs = [("a.b", "1"), ("c-d", "2"), ("OK", "3")]
+
+    with pytest.raises(SecretsError) as raised:
+        formats.encode("dotenv-export", pairs, skip_invalid_names=False)
+    assert (raised.value.code, raised.value.exit_code) == ("FormatRefused", 1)
+    assert str(raised.value) == (
+        "dotenv-export needs POSIX variable names, and these keys contain . or -: a.b, c-d. "
+        "Pass --skip-invalid-names to leave them out."
+    )
+
+    encoded = formats.encode("dotenv-export", pairs, skip_invalid_names=True)
+    assert encoded.data == b"export OK='3'\n"
+    assert (encoded.count, encoded.skipped) == (1, 2)
+    assert encoded.warnings == [
+        "Skipped 2 secrets whose names are not a POSIX variable name: a.b, c-d."
+    ]
+
+
+def test_yaml_escapes_controls_separators_and_the_byte_order_mark() -> None:
+    assert formats.yaml_scalar('\\"\n\r\t') == '"\\\\\\"\\n\\r\\t"'
+    assert formats.yaml_scalar("\x00\x1b\x7f\x85\x9f") == '"\\u0000\\u001B\\u007F\\u0085\\u009F"'
+    assert formats.yaml_scalar("\u2028\u2029\ufeff\ufffe") == '"\\u2028\\u2029\\uFEFF\\uFFFE"'
+    assert formats.yaml_scalar("é\U0001f511\u202e") == '"é\U0001f511\u202e"'
+
+
+# ── round trips ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_dotenv_reads_back_byte_for_byte(seed: int) -> None:
+    pairs = CANARIES + random_values(seed)
+
+    data = formats.encode("dotenv", pairs, skip_invalid_names=False).data
+
+    assert parse_dotenv(data.decode("utf-8")) == dict(pairs)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_yaml_reads_back_byte_for_byte(seed: int) -> None:
+    pairs = CANARIES + random_values(seed)
+
+    data = formats.encode("yaml", pairs, skip_invalid_names=False).data
+
+    assert b"\n" not in data.replace(b'"\n"', b"").replace(b'"\n', b"")
+    assert yaml.safe_load(data) == dict(pairs)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_json_reads_back_byte_for_byte(seed: int) -> None:
+    pairs = CANARIES + random_values(seed)
+
+    data = formats.encode("json", pairs, skip_invalid_names=False).data
+
+    assert data.endswith(b"}\n") and data.startswith(b"{\n  ")
+    assert json.loads(data) == dict(pairs)
+
+
+@needs_sh
+@pytest.mark.parametrize("seed", range(3))
+def test_dotenv_export_reproduces_every_value_in_sh(seed: int, tmp_path: Path) -> None:
+    pairs = formats.sorted_pairs(POSIX_CANARIES + random_values(seed))
+
+    data = formats.encode("dotenv-export", pairs, skip_invalid_names=False).data
+    printed = source_in_sh(data, [key for key, _value in pairs], tmp_path)
+
+    assert printed == [value.encode("utf-8") for _key, value in pairs]
+
+
+def test_a_bundle_at_the_value_cap_survives_every_format(tmp_path: Path) -> None:
+    # 64 values of 65,536 bytes: 4 MiB with LF, CRLF and non-ASCII characters.
+    unit = "line\nwin\r\ncafé ' \" $ \\ \U0001f511"
+    value = unit * (65_536 // len(unit.encode()))
+    value += "x" * (65_536 - len(value.encode()))
+    assert len(value.encode()) == 65_536
+    pairs = [(f"BIG_{index:02d}", value) for index in range(64)]
+
+    assert parse_dotenv(
+        formats.encode("dotenv", pairs, skip_invalid_names=False).data.decode()
+    ) == dict(pairs)
+    assert yaml.safe_load(formats.encode("yaml", pairs, skip_invalid_names=False).data) == dict(
+        pairs
+    )
+    assert json.loads(formats.encode("json", pairs, skip_invalid_names=False).data) == dict(pairs)
+    if SH is not None:
+        data = formats.encode("dotenv-export", pairs, skip_invalid_names=False).data
+        printed = source_in_sh(data, [key for key, _value in pairs], tmp_path)
+        assert printed == [value.encode()] * 64
+    lf_only = value.replace("\r", "")
+    encoded = formats.encode_github_env(
+        [(key, lf_only) for key, _value in pairs], allowed=(), skip_invalid_names=False
+    )
+    assert runner_environment(encoded.blocks.decode()) == {key: lf_only for key, _value in pairs}
+
+
+# ── github-env ────────────────────────────────────────────────────────────────
+
+
+GITHUB_PAIRS = [(key, value) for key, value in POSIX_CANARIES if "\r" not in value]
+
+
+def test_github_env_blocks_read_back_as_the_runner_reads_them() -> None:
+    encoded = formats.encode_github_env(GITHUB_PAIRS, allowed=(), skip_invalid_names=False)
+
+    assert runner_environment(encoded.blocks.decode("utf-8")) == dict(GITHUB_PAIRS)
+    assert encoded.count == len(GITHUB_PAIRS)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_github_env_round_trips_random_values(seed: int) -> None:
+    pairs = [(key, value.replace("\r", "")) for key, value in random_values(seed)]
+
+    encoded = formats.encode_github_env(pairs, allowed=(), skip_invalid_names=False)
+
+    assert runner_environment(encoded.blocks.decode("utf-8")) == dict(pairs)
+
+
+def test_each_block_gets_a_fresh_random_delimiter() -> None:
+    encoded = formats.encode_github_env(
+        [("A", "1"), ("B", "2")], allowed=(), skip_invalid_names=False
+    )
+
+    delimiters = re.findall(r"^[AB]<<(RVS_EOF_[0-9a-f]{40})$", encoded.blocks.decode(), re.M)
+    assert len(delimiters) == 2 and delimiters[0] != delimiters[1]
+
+
+def test_a_delimiter_found_in_the_value_is_drawn_again(monkeypatch) -> None:
+    draws = iter(["aa" * 20, "aa" * 20, "bb" * 20])
+    monkeypatch.setattr(formats.token_source, "token_hex", lambda _size: next(draws))
+    value = f"before\nRVS_EOF_{'aa' * 20}\nafter"
+
+    encoded = formats.encode_github_env([("K", value)], allowed=(), skip_invalid_names=False)
+
+    assert encoded.blocks.decode() == f"K<<RVS_EOF_{'bb' * 20}\n{value}\nRVS_EOF_{'bb' * 20}\n"
+    assert runner_environment(encoded.blocks.decode()) == {"K": value}
+
+
+def test_masks_cover_every_non_blank_line_with_percent_escaped() -> None:
+    encoded = formats.encode_github_env(
+        [("A", "first\n\n  \nsecond 100%\n"), ("B", "first"), ("C", "")],
+        allowed=(),
+        skip_invalid_names=False,
+    )
+
+    assert encoded.masks == b"::add-mask::first\n::add-mask::second 100%25\n"
+
+
+def test_values_reach_stdout_only_inside_mask_commands() -> None:
+    encoded = formats.encode_github_env(GITHUB_PAIRS, allowed=(), skip_invalid_names=False)
+
+    for line in encoded.masks.decode("utf-8").split("\n")[:-1]:
+        assert line.startswith("::add-mask::")
+
+
+@pytest.mark.parametrize(
+    ("pairs", "allowed", "code", "message"),
+    [
+        (
+            [("A", "planted\r\nvalue-1"), ("B", "planted-2")],
+            (),
+            "FormatRefused",
+            "github-env cannot carry values that contain a carriage return: A. Use rvs secrets "
+            "run for these keys.",
+        ),
+        (
+            [("GITHUB_TOKEN", "planted-3"), ("runner_temp", "planted-4")],
+            ("GITHUB_TOKEN",),
+            "ProtectedVariable",
+            "Secrets named GITHUB_* or RUNNER_* would change the GitHub Actions runner and are "
+            "never written to $GITHUB_ENV: GITHUB_TOKEN, runner_temp. Rename them.",
+        ),
+        (
+            [("RVS_TOKEN", "planted-5")],
+            ("RVS_TOKEN",),
+            "ProtectedVariable",
+            "Secrets named RVS_* are reserved for rvs and are never injected: RVS_TOKEN. "
+            "Rename them.",
+        ),
+        (
+            [("NODE_OPTIONS", "planted-6")],
+            (),
+            "ProtectedVariable",
+            "Secrets named NODE_OPTIONS can load code into the program or redirect its tools. "
+            "Pass --allow-env NAME for each one you expect.",
+        ),
+        (
+            [("a.b", "planted-7")],
+            (),
+            "FormatRefused",
+            "github-env needs POSIX variable names, and these keys contain . or -: a.b. Pass "
+            "--skip-invalid-names to leave them out.",
+        ),
+    ],
+    ids=["carriage-return", "runner-names", "rvs-names", "refused-name", "not-posix"],
+)
+def test_github_env_refusals_come_before_anything_is_produced(
+    pairs, allowed, code, message
+) -> None:
+    with pytest.raises(SecretsError) as raised:
+        formats.encode_github_env(pairs, allowed=allowed, skip_invalid_names=False)
+
+    assert (raised.value.code, raised.value.exit_code, str(raised.value)) == (code, 1, message)
+    for _key, value in pairs:
+        assert value not in str(raised.value)
+
+
+def test_github_env_admits_allowed_names_and_skips_invalid_ones() -> None:
+    encoded = formats.encode_github_env(
+        [("node_options", "--max-old-space-size=64"), ("a.b", "x")],
+        allowed=("NODE_OPTIONS",),
+        skip_invalid_names=True,
+    )
+
+    assert runner_environment(encoded.blocks.decode()) == {
+        "node_options": "--max-old-space-size=64"
+    }
+    assert (encoded.count, encoded.skipped) == (1, 1)

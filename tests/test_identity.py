@@ -1114,6 +1114,9 @@ USER_ENVIRONMENT = {
         "values the CLI hands to the native tools it wraps"
     ),
     r"RVS_MESH_PACKAGES_URL": "where `rvs mesh install` finds the Mesh client, as the client does",
+    r"RVS_SECRETS_TRUST_LINK": "accepting a repository link without a stored trust record",
+    # Not a variable: the heredoc delimiter prefix of GitHub Actions environment files.
+    r"RVS_EOF_": "GitHub Actions heredoc delimiter",
 }
 
 _FORBIDDEN = {name: re.compile(pattern, re.MULTILINE) for name, pattern in FORBIDDEN.items()}
