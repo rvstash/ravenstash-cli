@@ -6,6 +6,16 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Added
+
+- `rvs art native init [uv|npm|pnpm]` pins a project to one Ravenstash repository or mirror, so everyone who installs it downloads through the same target. It writes the tool's own project configuration, with no credential: a `ravenstash` index with `default = true` in `uv.toml` or `pyproject.toml` (plus `publish-url` for a repository), or `registry=` in the project `.npmrc`. It then moves the lockfile once: `uv lock` through the target, listing any version that changes, or the registry addresses of `package-lock.json` and `npm-shrinkwrap.json`, keeping their integrity hashes and leaving packages of a scope that has its own registry. In a uv workspace it pins the workspace root. It shows every change and asks before writing; without a terminal it needs `--yes` with `--target` or a saved selection. Without `--target` it offers the repositories the project already uses, your selection, and a personal account's default mirror. `--dry-run` writes nothing, `--replace` replaces a default registry or index that is not Ravenstash, and a failed `uv lock` puts every file back. Running it again keeps the pin unless `--target` names another.
+
+### Changed
+
+- In a project pinned with `rvs art native init`, `rvs uv`, `rvs npm`, and `rvs pnpm` use the pin before your selection, and say so when they differ. `--rvs-target` still wins for one command, with a warning on installs. A pinned mirror never takes a publish: the selection or `--rvs-target` does. `--rvs-native-config override` puts your selection before the pin for installs; `isolate` keeps the pin.
+- `rvs npm` and `rvs pnpm` give the tool a read credential for every other Ravenstash registry the project `.npmrc` names for a scope (`@scope:registry=`), and for the pin when a command uses another target, so those lockfile entries install. A registry the account cannot read produces a warning instead of stopping the command.
+- Lockfile addresses outside the target of a pinned project produce one warning that names `rvs art native init`, instead of the general note about additional sources.
+
 ## [0.23.1] - 2026-12-16
 
 Detailed release notes: [Ravenstash CLI 0.23.1](docs/releases/0.23.1.md).

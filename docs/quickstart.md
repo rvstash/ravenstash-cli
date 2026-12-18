@@ -62,6 +62,16 @@ rvs mvn verify
 
 `rvs` gives the package tool temporary access for that command. It does not add a Ravenstash token to the project's package settings.
 
+## Pin a project
+
+For a uv, npm, or pnpm project that others install too, pin the registry once in the project root:
+
+```bash
+rvs art native init
+```
+
+`rvs` offers the repositories and mirrors you can use, shows the exact file changes, and writes nothing until you answer `y`. It sets the default registry in the project's own configuration and moves the lockfile to it, without adding a token. Commit the changed files. From then on, `rvs uv`, `rvs npm`, and `rvs pnpm` in that project install through the pinned target, whatever each person has selected. Run it again with `--target` to move the project elsewhere, or with `--dry-run` to see what it would change.
+
 ## Use a private mirror
 
 A personal account has a private mirror of each Ravenstash-provided source. When nothing is selected for pypi, npm, or maven, installs and other reads through `rvs pip`, `rvs uv`, `rvs npm`, `rvs pnpm`, and `rvs mvn` use the default mirror of that format automatically. This applies only to a personal account signed in with `rvs auth login`; organization accounts and CI jobs (CI federation or `RVS_TOKEN`) always need a selection or `--rvs-target`, and publishing never uses a mirror.

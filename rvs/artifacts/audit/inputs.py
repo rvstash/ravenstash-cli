@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ...native.lockfiles import NPM_LOCKFILES
 from . import npm, pypi
 from .model import AuditFormat, ReaderError, ReadResult
 
@@ -28,7 +29,7 @@ _PYTHON_PROJECT_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "Pipfile")
 _MAX_HINT_DEPTH = 3
 _MAX_HINTS = 10
 
-NPM_LOCKFILE_NAMES = (*npm.NPM_LOCKFILES, npm.PNPM_LOCKFILE, npm.YARN_LOCKFILE)
+NPM_LOCKFILE_NAMES = (*NPM_LOCKFILES, npm.PNPM_LOCKFILE, npm.YARN_LOCKFILE)
 LOCKFILE_NAMES = (*NPM_LOCKFILE_NAMES, *pypi.PYPI_LOCKFILES, pypi.REQUIREMENTS_FILE)
 
 
@@ -63,7 +64,7 @@ def lockfile_reader(path: Path) -> tuple[AuditFormat, Callable[[], ReadResult]]:
     name raises ReaderError, since its format cannot be told.
     """
     name = path.name
-    if name in npm.NPM_LOCKFILES:
+    if name in NPM_LOCKFILES:
         return "npm", lambda: npm.read_package_lock(path)
     if name == ".package-lock.json":
         return "npm", lambda: npm.read_package_lock(path, hidden=True)
@@ -180,7 +181,7 @@ def _read_npm(directory: Path, inputs: FormatInputs, options: Options, *, top: b
                 f"--env: {directory} has no node_modules folder. Install the project first."
             )
         return
-    locks = [name for name in npm.NPM_LOCKFILES if (directory / name).is_file()]
+    locks = [name for name in NPM_LOCKFILES if (directory / name).is_file()]
     pnpm_lock = directory / npm.PNPM_LOCKFILE
     yarn_lock = directory / npm.YARN_LOCKFILE
     others = [path.name for path in (pnpm_lock, yarn_lock) if path.is_file()]

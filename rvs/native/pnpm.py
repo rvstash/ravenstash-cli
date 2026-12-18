@@ -30,6 +30,7 @@ from ..tool_advisories import detected_version
 from .adapter import NativeAdapter
 from .common import arg_value, inject_npm_auth, nearest_named_files, remove_value_options
 from .npm import RegistryCommandGrammar, npm_runs_code, npmrc_files
+from .pin import PinSource, npm_pin_source
 
 
 if TYPE_CHECKING:
@@ -152,8 +153,12 @@ class Pnpm(NativeAdapter):
                 env.pop(f"{prefix.lower()}{name}", None)
             env[f"{prefix}REGISTRY"] = registry_url
             inject_npm_auth(env, [registry_url], route.package_token, prefix)
-        auth_line = f"{npm_auth_token_key(registry_url)}={route.package_token}\n"
-        preserved = "" if isolate else _without_key(user_config, npm_auth_token_key(registry_url))
+            for scoped_url, token in route.scoped_tokens:
+                inject_npm_auth(env, [scoped_url], token, prefix)
+        credentials = [(registry_url, route.package_token), *route.scoped_tokens]
+        keys = {npm_auth_token_key(url) for url, _ in credentials}
+        auth_line = "".join(f"{npm_auth_token_key(url)}={token}\n" for url, token in credentials)
+        preserved = "" if isolate else _without_keys(user_config, keys)
         user_npmrc = temp_dir / "user.npmrc"
         user_npmrc.write_text(preserved + auth_line, encoding="utf-8")
         user_npmrc.chmod(0o600)
@@ -177,19 +182,22 @@ class Pnpm(NativeAdapter):
     def project_dir(self, argv: list[str]) -> Path:
         return Path(arg_value(argv, "--dir", "-C") or Path.cwd()).resolve()
 
+    def pin_source(self, argv: list[str]) -> PinSource | None:
+        return npm_pin_source(self.project_dir(argv))
+
 
 def _user_config(env: Mapping[str, str]) -> Path:
     configured = env.get("NPM_CONFIG_USERCONFIG") or env.get("npm_config_userconfig")
     return Path(configured).expanduser() if configured else Path.home() / ".npmrc"
 
 
-def _without_key(path: Path, key: str) -> str:
-    """Return the npmrc text without lines that set *key*; the injected line replaces them."""
+def _without_keys(path: Path, keys: set[str]) -> str:
+    """Return the npmrc text without lines that set *keys*; the injected lines replace them."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError, UnicodeError:
         return ""
-    kept = [line for line in text.splitlines() if line.split("=", 1)[0].strip() != key]
+    kept = [line for line in text.splitlines() if line.split("=", 1)[0].strip() not in keys]
     return "\n".join(kept) + "\n" if kept else ""
 
 

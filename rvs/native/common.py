@@ -35,6 +35,17 @@ class RegistryRoute:
     # The profile and the account that own the target, for the plan-limit hint.
     profile_name: str | None = field(default=None, kw_only=True)
     account_ref: str | None = field(default=None, kw_only=True)
+    # How the target is named to the user, such as `repo:acme/frontend`.
+    target_display: str | None = field(default=None, kw_only=True)
+    # The project's pinned address exactly as its configuration writes it, when
+    # the target is the project pin: a tool told this string records it as is.
+    pinned_address: str | None = field(default=None, kw_only=True)
+    # The root (`BASE/in/ar_x/`) of the Ravenstash target the project pins,
+    # used by this run or not; None in a project without a pin.
+    pin_root: str | None = field(default=None, kw_only=True)
+    # npm only: `(registry address, token)` for other Ravenstash targets the
+    # project `.npmrc` names for a scope (`@scope:registry=`).
+    scoped_tokens: tuple[tuple[str, str], ...] = field(default=(), kw_only=True, repr=False)
 
     @property
     def pypi_index_url(self) -> str:

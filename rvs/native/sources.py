@@ -10,7 +10,9 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from .. import config as cfg_mod
 from .. import output
+from .pin import NPMJS_HOST, ravenstash_root
 from .pypi import requirement_includes
 
 
@@ -23,6 +25,10 @@ if TYPE_CHECKING:
 
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
+# Files whose addresses record past installs rather than configure new ones.
+LOCKFILE_NAMES = frozenset(
+    {"package-lock.json", "npm-shrinkwrap.json", "uv.lock", "pnpm-lock.yaml"}
+)
 # pnpm settings files: only these keys name registries.
 _PNPM_SETTING_KEYS = ("registry", "registries")
 
@@ -147,8 +153,10 @@ def warn_additional_sources(
         files.extend(parent / name for name in adapter.project_files)
     files.extend(adapter.extra_source_files(original_argv, base))
     seen: set[Path] = set()
+    locked: list[str] = []
     for path in files:
-        texts.extend(_file_sources(path, seen))
+        found = list(_file_sources(path, seen))
+        (locked if path.name in LOCKFILE_NAMES else texts).extend(found)
 
     # Compare repository paths as well as hosts. Never print credentials, query
     # strings, or token-bearing paths (including third-party entitlement URLs).
@@ -159,19 +167,24 @@ def warn_additional_sources(
         for url in (route.read_base_url, route.push_base_url)
         if url is not None
     ]
-    outside = set()
-    for text in texts:
-        for url in _extract_urls(text):
-            try:
-                parsed = urlsplit(url)
-                if not any(
-                    _same_origin(url, root)
-                    and (parsed.path.rstrip("/") + "/").startswith(urlsplit(root).path)
-                    for root in roots
-                ):
-                    outside.add(parsed.hostname or "unknown host")
-            except ValueError:
-                continue
+    if route.pin_root is not None:
+        # The project's own pin is not an additional source: a run that uses
+        # another target has already said so, and npm gets its credential.
+        roots.append(route.pin_root)
+    # Nor are the Ravenstash registries the project names for a scope, which
+    # npm reaches with their own credential.
+    roots.extend(url for url, _token in route.scoped_tokens)
+    outside = {_host(url) for url in _outside_urls(texts, roots)}
+    locked_outside = _outside_urls(locked, roots)
+    movable = _init_moves(adapter, route, locked_outside)
+    if movable:
+        # The project pins a target: the remedy is moving the old entries once.
+        command = f"rvs art native init {adapter.name}"
+        output.warn(
+            "The lockfile still names package addresses outside this run's Ravenstash target. "
+            f"`{command}` moves them to the project's pinned target."
+        )
+    outside |= {_host(url) for url in locked_outside if url not in movable}
     if outside:
         # Host strings are untrusted too; avoid interpolating Rich markup.
         output.warn(
@@ -181,6 +194,59 @@ def warn_additional_sources(
         )
         for note in adapter.source_notes():
             output.warn(note)
+
+
+# Public registries whose lockfile addresses `rvs art native init` moves.
+_INIT_PUBLIC_HOSTS = {
+    "npm": frozenset({NPMJS_HOST}),
+    "uv": frozenset({"pypi.org", "files.pythonhosted.org"}),
+}
+
+
+def _init_moves(adapter: NativeAdapter, route: RegistryRoute, urls: list[str]) -> set[str]:
+    """Return the lockfile addresses of a pinned project that init would move.
+
+    Init moves npm's and PyPI's own addresses and those of other Ravenstash
+    targets of the profile, never Git, file, or other-host ones.
+    """
+    hosts = _INIT_PUBLIC_HOSTS.get(adapter.name)
+    if route.pin_root is None or hosts is None or not urls:
+        return set()
+    try:
+        profile = cfg_mod.load().active_profile(route.profile_name)
+        endpoints = profile.native_registries.package(adapter.kind)
+    except ValueError:
+        endpoints = None
+    return {
+        url
+        for url in urls
+        if _host(url) in hosts
+        or (endpoints is not None and ravenstash_root(url, endpoints) is not None)
+    }
+
+
+def _host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "unknown host").lower()
+    except ValueError:
+        return "unknown host"
+
+
+def _outside_urls(texts: list[str], roots: list[str]) -> list[str]:
+    outside: list[str] = []
+    for text in texts:
+        for url in _extract_urls(text):
+            try:
+                parsed = urlsplit(url)
+                if not any(
+                    _same_origin(url, root)
+                    and (parsed.path.rstrip("/") + "/").startswith(urlsplit(root).path)
+                    for root in roots
+                ):
+                    outside.append(url)
+            except ValueError:
+                continue
+    return outside
 
 
 def _extract_urls(text: str) -> list[str]:

@@ -102,6 +102,15 @@ def _run(tool: runner.NativeTool, ctx: typer.Context, options: runner.NativeOpti
     runner.run(tool, list(ctx.args), options)
 
 
+_NATIVE_CONFIG_HELP = "Native config policy: respect, override, or isolate."
+# uv, npm, and pnpm read a project pin (`rvs art native init`).
+_PINNED_NATIVE_CONFIG_HELP = (
+    "Native config policy: respect (default; a project pin comes before your selection), "
+    "override (your selection comes before the pin for installs), or isolate (also ignore "
+    "user and global tool config; uv ignores every config file)."
+)
+
+
 def _native_config_option() -> str:
     return "respect"
 
@@ -122,7 +131,7 @@ def pip(
     rvs_native_config: str = typer.Option(
         _native_config_option(),
         "--rvs-native-config",
-        help="Native config policy: respect, override, or isolate.",
+        help=_NATIVE_CONFIG_HELP,
     ),
     rvs_python: str | None = typer.Option(
         None,
@@ -157,7 +166,7 @@ def uv(
     rvs_native_config: str = typer.Option(
         _native_config_option(),
         "--rvs-native-config",
-        help="Native config policy: respect, override, or isolate.",
+        help=_PINNED_NATIVE_CONFIG_HELP,
     ),
 ) -> None:
     _run(
@@ -184,7 +193,7 @@ def twine(
     rvs_native_config: str = typer.Option(
         _native_config_option(),
         "--rvs-native-config",
-        help="Native config policy: respect, override, or isolate.",
+        help=_NATIVE_CONFIG_HELP,
     ),
 ) -> None:
     _run(
@@ -210,7 +219,7 @@ def python(
     rvs_native_config: str = typer.Option(
         _native_config_option(),
         "--rvs-native-config",
-        help="Native config policy: respect, override, or isolate.",
+        help=_NATIVE_CONFIG_HELP,
     ),
 ) -> None:
     _run(
@@ -237,7 +246,7 @@ def npm(
     rvs_native_config: str = typer.Option(
         _native_config_option(),
         "--rvs-native-config",
-        help="Native config policy: respect, override, or isolate.",
+        help=_PINNED_NATIVE_CONFIG_HELP,
     ),
 ) -> None:
     _run(
@@ -264,7 +273,7 @@ def pnpm(
     rvs_native_config: str = typer.Option(
         _native_config_option(),
         "--rvs-native-config",
-        help="Native config policy: respect, override, or isolate.",
+        help=_PINNED_NATIVE_CONFIG_HELP,
     ),
 ) -> None:
     _run(
@@ -291,7 +300,7 @@ def mvn(
     rvs_native_config: str = typer.Option(
         _native_config_option(),
         "--rvs-native-config",
-        help="Native config policy: respect, override, or isolate.",
+        help=_NATIVE_CONFIG_HELP,
     ),
 ) -> None:
     _run(

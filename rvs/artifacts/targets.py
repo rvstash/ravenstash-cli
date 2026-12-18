@@ -240,9 +240,18 @@ def is_stable_repository_selector(selector: str) -> bool:
 
 
 def resolve_repository_entry(
-    client: ApiClient, selector: str, account_ref: str, kind: str | None = None
+    client: ApiClient,
+    selector: str,
+    account_ref: str,
+    kind: str | None = None,
+    *,
+    announce_owner: bool = True,
 ) -> dict:
-    """Resolve a repository selector to its API ``Repository``."""
+    """Resolve a repository selector to its API ``Repository``.
+
+    A typed selector may name another account's repository; *announce_owner*
+    says so on output, which a project pin does not need on every run.
+    """
     stable = is_stable_repository_selector(selector)
     params = {"selector": selector}
     if not stable:
@@ -260,7 +269,8 @@ def resolve_repository_entry(
     if owner["ref"] != account_ref:
         if not stable:
             output.fatal("The repository belongs to a different account.")
-        output.resource_account_hint(selector, account_ref, owner)
+        if announce_owner:
+            output.resource_account_hint(selector, account_ref, owner)
     return repository
 
 
@@ -272,6 +282,7 @@ def resolve_target(
     kind: str | None = None,
     selected_for: cfg_mod.Format | None = None,
     selection_display: str | None = None,
+    announce_owner: bool = True,
 ) -> tuple[str, cfg_mod.AccountContext, cfg_mod.ArtifactTarget]:
     profile_name, account, target, _ = resolve_target_formats(
         value,
@@ -280,6 +291,7 @@ def resolve_target(
         kind=kind,
         selected_for=selected_for,
         selection_display=selection_display,
+        announce_owner=announce_owner,
     )
     return profile_name, account, target
 
@@ -292,6 +304,7 @@ def resolve_target_formats(
     kind: str | None = None,
     selected_for: cfg_mod.Format | None = None,
     selection_display: str | None = None,
+    announce_owner: bool = True,
 ) -> tuple[str, cfg_mod.AccountContext, cfg_mod.ArtifactTarget, tuple[cfg_mod.Format, ...]]:
     """Resolve a target and return the formats it has: a mirror has exactly one.
 
@@ -313,7 +326,11 @@ def resolve_target_formats(
             if effective_account_ref is None:
                 output.fatal("No account is selected. Run `rvs account switch`.")
             repository = resolve_repository_entry(
-                client, spec.selector, effective_account_ref, target_format
+                client,
+                spec.selector,
+                effective_account_ref,
+                target_format,
+                announce_owner=announce_owner,
             )
             account = cfg_mod.cache_account(
                 profile=profile_name,
@@ -441,6 +458,7 @@ def effective_target(
     account_ref: str | None = None,
     operations: tuple[PackageOperation, ...] = ("read",),
     target_flag: str = "--target",
+    announce_owner: bool = True,
 ) -> tuple[str, cfg_mod.AccountContext, cfg_mod.ArtifactTarget]:
     package_format = _package_kind(kind)
     assert package_format is not None
@@ -453,6 +471,7 @@ def effective_target(
             profile=profile_name,
             account_ref=account.account_ref,
             kind=kind,
+            announce_owner=announce_owner,
         )
     saved = cfg_mod.selected_artifact_target(
         profile_name, account.account_ref, cast("cfg_mod.Format", kind)
@@ -531,6 +550,7 @@ def registry_context(
     operations: tuple[PackageOperation, ...] = ("read",),
     target_flag: str = "--target",
     duration_seconds: int = STATIC_NATIVE_DURATION_SECONDS,
+    announce_owner: bool = True,
 ) -> RegistryContext:
     profile_name, account, selected = effective_target(
         kind=kind,
@@ -540,6 +560,7 @@ def registry_context(
         account_ref=account_ref,
         target_flag=target_flag,
         operations=operations,
+        announce_owner=announce_owner,
     )
     if require_private and selected.target_type != "repository":
         output.fatal(f"'{selected.display_selector}' is read-only; select a private repository.")

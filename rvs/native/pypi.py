@@ -17,6 +17,7 @@ from .common import (
     separator_index,
     write_netrc,
 )
+from .pin import PinSource, uv_pin_source
 
 
 if TYPE_CHECKING:
@@ -204,13 +205,16 @@ class Uv(NativeAdapter):
     ) -> None:
         token = route.package_token
         publishing = self.is_publishing(cmd[native_arg_start:])
-        urls = [route.pypi_index_url]
+        # A project pin keeps its own spelling of the address, so `uv.lock`
+        # records what plain uv would record from the project configuration.
+        index = route.pinned_address or route.pypi_index_url
+        urls = [route.pypi_index_url, index]
         if publishing:
             urls.append(route.pypi_upload_url)
         write_netrc(env, urls, token, temp_dir)
         remove_value_options(cmd, {"--default-index", "--index-url"}, native_arg_start)
-        env["UV_DEFAULT_INDEX"] = route.pypi_index_url
-        env["UV_INDEX_URL"] = route.pypi_index_url
+        env["UV_DEFAULT_INDEX"] = index
+        env["UV_INDEX_URL"] = index
         if publishing:
             remove_value_options(cmd, {"--publish-url", "--index"}, native_arg_start)
             append_native_options(cmd, ["--publish-url", route.pypi_upload_url], native_arg_start)
@@ -224,6 +228,9 @@ class Uv(NativeAdapter):
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
         del argv
         return _uv_config_files(env)
+
+    def pin_source(self, argv: list[str]) -> PinSource | None:
+        return uv_pin_source(self.project_dir(argv))
 
     def project_dir(self, argv: list[str]) -> Path:
         base = Path(arg_value(argv, "--directory", "-C") or os.getcwd()).resolve()
