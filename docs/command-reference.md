@@ -738,6 +738,89 @@ The commands take `--network`, `--account`, `--profile`, and `--json`, as the de
 
 Every command of these groups takes `--json`, which prints the server's objects unchanged: one object, or a list for a listing (`key create` prints the key with its secret, `policy test` and `policy apply --dry-run` the server's check, `route list` the list of exit nodes and subnet routes, each with its `kind`, and `route approve` and `revoke` the device). Root `rvs --json` does the same. Errors use the envelope and exit statuses of [Git hosting](#output-and-exit-status), with Mesh's codes, such as `MeshBetaAccessRequired`, `AdminRequired` (a change only a Mesh Admin may make), `LimitExceeded` (with `limit` and `maximum` in `details`), `ValidationError`, `NameConflict`, `DnsLabelAlreadyChanged`, `DnsVersionConflict`, `RouteNotAllowed`, `PolicyInvalid`, `PolicyVersionConflict`, `TagNotOwned`, `NotFound`, `AmbiguousNetwork`, `AmbiguousDevice`, and `MeshClientNotFound`.
 
+## Secrets
+
+`rvs secrets` keeps the values of a project's environments in folders. A new project has the environments `dev`, `staging`, and `prod`; `prod` is restricted, so nobody uses its values until access is given in the browser. Secrets management is in private beta: for an account without access, commands stop with `SecretsBetaAccessRequired` and exit status 1: "Secrets management is not turned on for ACCOUNT. Contact support@ravenstash.com."
+
+### Choosing the project and environment
+
+`--project` takes a reference (`sp_...`), `NAMESPACE/NAME`, or `NAME`, and needs `--env`, which takes an environment slug such as `dev` or a reference (`se_...`). `--path` names a folder, such as `/api`; commands that read several folders take it more than once, up to 20. Without `--path`, a command uses the linked folder, else `/`.
+
+There is no default environment. Without `--project`, a command uses the nearest `rvs.toml` with a `[secrets]` table, looking in the working directory and its parents up to the directory that holds `.git`, and stops with `SelectionRequired` (exit status 2) when there is none. `--env` on a linked command keeps the linked project and changes the environment.
+
+`--account` takes a typed handle (`user:USERNAME` or `org:HANDLE`) or a bare handle, and `RVS_ACCOUNT_REF` is used next. Otherwise a session uses the account recorded when the link was trusted, else the one chosen with `rvs account switch`, and a token or CI workload acts for its own account. `--profile NAME` (`-p`) picks another profile.
+
+### The `rvs.toml` link
+
+`rvs secrets init` writes the `[secrets]` table: the project, environment, and folder as references, with their names for display. It holds no host, profile, account, token, or value, so it is safe to commit. `rvs` refuses a link file that is a symbolic link, larger than 64 KiB, or writable by other users.
+
+A link is used only once you trust that exact file on this computer. Trust is kept in `trusted-links.toml` in the `rvs` home, by the file's path and SHA-256, so any change to the file needs trusting it again. `init --project P --env E` trusts the file it writes. For a link someone else wrote, `init --trust` shows what it selects and asks; signed in with `rvs auth login`, any command in a terminal does the same. A token or CI workload session never trusts such a file: pass `--project` and `--env`, or set `RVS_SECRETS_TRUST_LINK=1` for the job to use the link without the check. A link never selects a restricted environment; pass `--env` for one. `init --clear` deletes a link file that holds only the `[secrets]` table and forgets its trust.
+
+`rvs secrets status` shows the credential, the link and its trust, and what commands select there. It exits 0 when the credential works, else 1.
+
+### Confirmations
+
+`delete`, `rollback`, `import`, `change revert`, and `folder delete` send the change set as a preview, stop on problems, show what they will change, and ask in a terminal; then they apply exactly the previewed change set, and they are refused if the environment changed in between. `set` asks only when the name matches a stored one in another case. `init` asks before it replaces an `rvs.toml`, and `export` and `example-env` before they replace a file. Without a terminal, or with root `--json`, they need `--yes`; otherwise they stop with `ConfirmationRequired`, or `KeyCaseConflict` for `set`.
+
+### Output and exit status
+
+Results go to standard output and messages to standard error. With root `rvs --json`, results are one JSON object, and errors are one object on standard error: `{"level": "error", "message", "code"}`, plus `details`, and for answers from the server `http_status` and `request_id`. Only `get --plain` and `export` write values, and `run` passes them to the program; root `--json` results, messages, and errors never hold one.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Success. A group without a command, such as `rvs secrets folder`, prints its help. |
+| 1 | The command failed, including server refusals, `SecretsBetaAccessRequired`, `ConfirmationRequired`, a declined question, an untrusted link, a refused name under `run`, and an invalid import file. |
+| 2 | Usage error (`UsageInvalid` unless named): an unknown option, an invalid value, `SelectionRequired`, an invalid `--path` or key, or a value on the command line. For one that the command line itself causes, such as an unknown option or a missing argument, the message ends with the next step, such as ``Run `rvs secrets get --help` for usage.`` |
+| 69, 75, 78 | The credential store or CI federation could not provide a credential, as for every `rvs` command. |
+| the program's status | `run` ends with the status of the program it started, 127 when the program is not found, and 126 when it cannot be run. |
+
+### Values (`get`, `set`, `delete`, `rollback`, `history`, `list`)
+
+| Command | What it does |
+| --- | --- |
+| `rvs secrets list` | Lists the folders and secrets of a folder, without reading values. Keys that included folders deliver are marked with their source; `--recursive` adds the folders below, and `--no-includes` lists the folder's own keys only. |
+| `rvs secrets get KEY` | Shows a secret's details without reading its value. `--plain` prints the value exactly as stored to a file or a pipe; on a terminal it adds a newline and shows control characters as escapes, as described under `export`. `--version N` prints an earlier version, and `--no-expand` a template as written. `--plain` cannot be combined with root `--json`. |
+| `rvs secrets set KEY` | Stores a new version. The value comes from a hidden prompt, `--stdin`, or `--file`, never from an argument (`ValueOnCommandLine`, exit status 2). `--template` stores a value whose `${...}` references name other secrets, `--comment` sets the comment, `--keep-value` changes only the comment, and `--create-path` creates missing folders. |
+| `rvs secrets delete KEY...` | Deletes secrets from one folder in one change set. |
+| `rvs secrets rollback KEY --to N` | Writes version N again as the newest version; rolling back to a deletion deletes the secret. |
+| `rvs secrets history KEY` | Lists the versions of a secret, newest first, without values. |
+
+Names are compared ignoring case. Commands that write a change set take `--message`.
+
+### Files (`import`, `export`, `example-env`)
+
+`rvs secrets import FILE` (or `-` for standard input) reads a dotenv, JSON, or YAML file of up to 1 MiB and 1,000 keys into one folder, as one change set; `--format` overrides the file extension. Keys that exist need `--on-conflict skip|overwrite`, and values that hold `${` need `--references literal|template`. `--dry-run` shows the preview only. A file over these limits, or one that does not parse, is refused before anything is sent; refusals name the line or key, never the value.
+
+`rvs secrets export` reads the selected folders (`--recursive`, `--key KEY` up to 50 times) and writes them as `--format dotenv` (default), `dotenv-export` for `sh`, `json`, `yaml`, or `kubernetes`, a `v1` Secret manifest for `kubectl apply --server-side` that needs `--resource-name` and takes `--kube-namespace`. `-o FILE` writes the file readable only by you, after checking that it can be written; with root `--json`, `-o` is required and the result describes the file. `--format github-env` runs only inside a GitHub Actions step: it masks every value in the job's log, then adds the secrets to `$GITHUB_ENV` for the later steps.
+
+A file or a pipe receives every value exactly as stored. A terminal acts on control characters instead of showing them, and a value that holds one could set the clipboard, retitle the window, or hide or reorder text. On a terminal, `get --plain` and the `dotenv` and `dotenv-export` formats therefore show these characters as escapes: the C0 controls other than tab, line feed, and carriage return (`\x1b` for ESC), a carriage return not followed by a line feed (`\x0d`; CRLF stays a line break), DEL (`\x7f`), the C1 controls (`\u009b`), and the bidirectional embeddings, overrides, and isolates U+202A to U+202E and U+2066 to U+2069 (`\u202e`). One warning then names the values shown this way, never their content. On a terminal `json` and `yaml` show these characters as their own escapes, which read back the same values; `kubernetes` writes values in base64.
+
+`rvs secrets example-env` writes each key as `KEY=` with the first line of its comment above it, for a `.env.example` to commit. It reads metadata only, so it needs no value access and is not audited as a read.
+
+### Running a program (`run`)
+
+`rvs secrets run [OPTIONS] -- PROGRAM [ARGS]` reads the selected folders once and starts the program with the secrets in its environment. No shell is involved; on Windows, a `.cmd` or `.bat` program runs in `cmd.exe`. The program does not receive `RVS_TOKEN` or the other credentials `rvs` signs in with, and a secret named `RVS_*` is never set. A secret replaces an inherited variable of the same name unless `--preserve-env` keeps the inherited one.
+
+Names that load code or redirect tools, such as `LD_PRELOAD`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, and `GIT_SSH_COMMAND`, stop the command with `ProtectedVariable` unless `--allow-env NAME` admits each one. An environment too large for the system stops with `EnvironmentTooLarge` before the program starts. Signals are handled as for package tools.
+
+`--watch` restarts the program when its secrets change. Every 10 seconds (`--watch-interval`, at least 5) it reads the revisions of the environments the read visited, without reading values; after a change it reads the secrets again, an audited read, and restarts the program only when its variables differ. A restart sends the program SIGTERM and SIGKILL after 10 seconds; on Windows the program and the processes it started are ended at once. When a read fails, the program keeps its values, and checks that keep failing come less often, up to every 5 minutes. Ctrl-C or SIGTERM ends the watch.
+
+### Folders, includes, and change sets
+
+| Command | What it does |
+| --- | --- |
+| `rvs secrets folder list` | Lists the folders below a folder (`--recursive` for all levels). |
+| `rvs secrets folder create FOLDER` | Creates a folder (`--create-path` for missing parents). |
+| `rvs secrets folder rename FOLDER NAME` | Renames a folder; what it holds moves with it. A rename that a template or an include depends on is refused. |
+| `rvs secrets folder delete FOLDER` | Deletes an empty folder, or with `--recursive` a folder and everything in it. |
+| `rvs secrets include list` | Lists the folders a folder includes, in order. A folder delivers its own keys and, for keys it lacks, those of the folders it includes; a later include wins over an earlier one. |
+| `rvs secrets include add --source-env ENV` | Includes the folder `--source-path` (default `/`) of an environment of the same project, at `--position` or last. It needs write access here and read access to the source. `remove` stops including it, and `move --to N` changes its position. |
+| `rvs secrets change list` | Lists the change sets of an environment, newest first. `show CHANGE_SET` shows one with its items, without values. |
+| `rvs secrets change revert CHANGE_SET` | Writes a new change set that puts the items back; it is refused when an item changed again since. |
+| `rvs secrets project list` | Lists the projects you can see (`--namespace` to filter). `show` shows a project, its environments, and your access to each. |
+| `rvs secrets project create NAME` | Creates a project with `dev`, `staging`, and `prod`. It needs an `rvs auth login` session. |
+| `rvs secrets environment list` | Lists a project's environments and your access to each. `create SLUG` adds one (`--tier`, `--name`, `--position`); a production environment starts restricted. |
+
 ## Integrations
 
 `rvs integration` holds adapters that other tools call. It is hidden from `rvs --help`; `rvs integration --help` lists the adapters.
@@ -775,6 +858,14 @@ Every command of these groups takes `--json`, which prints the server's objects 
   - running `git-credential-rvs`, `git credential-rvs`, or `docker-credential-rvs` directly;
   - commands and remote URLs that contain a Ravenstash token (`rvs_` followed by a token kind and its secret), including here-documents;
   - `GIT_TRACE_REDACT` set to a false value together with `GIT_TRACE`, another `GIT_TRACE*` variable, or `GIT_CURL_VERBOSE`.
+- **Secrets guard, in every mode:** the hook denies `rvs secrets` commands that would put a secret value into the transcript or decide trust for the user:
+  - `rvs secrets get --plain`, every `rvs secrets export`, and a value on the command line of `rvs secrets set`;
+  - `rvs secrets init --trust`, reads and changes of `trusted-links.toml`, and assignments of `RVS_SECRETS_TRUST_LINK`;
+  - `strace` or `ltrace` in front of `rvs`;
+  - an `rvs secrets` command, or arguments of `get` and `init`, that the shell builds when it runs, such as `$COMMAND` or words added by `xargs`;
+  - under `rvs secrets run`, a program that prints its environment (`env`, `printenv`, `export -p`, and the like), a one-line script (`sh -c`, `python -c`, `node -e`, ...), an interpreter that reads its script from standard input, a program that reads its environment (`/proc/*/environ`, `os.environ`, `process.env`, ...) or traces it, and a program whose name is known only when the shell runs it. Runners such as `npx`, `uv run`, and `pnpm dlx` are seen through.
+
+  Every other `rvs secrets` change, and `run --allow-env`, asks the user to confirm, unless the plugin's `secrets_change_confirmation` option (environment variable `CLAUDE_PLUGIN_OPTION_SECRETS_CHANGE_CONFIRMATION`) is `off`. Commands that only read metadata, such as `list`, `get` without `--plain`, `history`, `status`, and `example-env`, pass, and so does `run` with a plain program.
 - **Git sign-in advice, in every mode:** when a `git` command names an HTTPS address on a Git host and git would not run `git-credential-rvs` for it there, the hook adds context asking the agent to have the user run `rvs auth setup-git`. It reads only the local git configuration, from the agent's working directory. Plain `git` commands are otherwise left alone.
 - **`SessionStart`:** reports the selected profile's local session state (`ready`, `signed_out`, `store_locked`, `store_unreachable`, `store_read_only`, `token_env`, `ci_federation`, or `unknown`) as context, with the action to take. It reads only profile metadata and store state, never a secret, and never starts an unlock.
 
