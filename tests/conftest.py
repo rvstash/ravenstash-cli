@@ -1,6 +1,7 @@
 """Shared test isolation."""
 
 import pytest
+import typer.rich_utils
 from rvs import client, output
 from rvs.account import commands as account_cmd
 from rvs.auth import credentials, migrations, os_keyring
@@ -20,6 +21,17 @@ def _fresh_http_client():
     client.close_http_client()
     yield
     client.close_http_client()
+
+
+@pytest.fixture(autouse=True)
+def _plain_help(monkeypatch):
+    """Render help as plain text on every runner.
+
+    Typer forces a terminal, and with it ANSI styles, when GITHUB_ACTIONS,
+    FORCE_COLOR or PY_COLORS is set, so help assertions passed locally and
+    failed in CI.
+    """
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
 
 
 @pytest.fixture(autouse=True)
