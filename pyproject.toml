@@ -20,7 +20,7 @@ dependencies = [
     "tomli-w==1.2.0",
     "keyring==25.7.0",
     "cryptography==51.0.1; sys_platform != 'win32'",
-    "idna==3.21",
+    "idna==3.22",
     "pyyaml==6.0.4",
     "packaging==26.4",
 ]
@@ -46,7 +46,7 @@ docker-credential-rvs = "rvs.oci.credential_helper:main"
 
 [dependency-groups]
 dev = [
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "pyright==1.1.414",
     "pytest==9.2.0",
     "httpx2-pytest==2.0.0",
