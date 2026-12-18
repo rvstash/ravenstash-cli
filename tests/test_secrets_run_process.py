@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from rvs import identity
 from secrets_fakes import PERSONAL_PAT, PROJECT_REF, bundle_answer
 
 
@@ -92,7 +93,7 @@ def rvs_env(api: _Server, tmp_path: Path) -> dict[str | bytes, str | bytes]:
     (home / ".rvs").mkdir(parents=True)
     env |= {
         "HOME": str(home),
-        "RVS_HOME": str(home / ".rvs"),
+        identity.HOME_ENVIRONMENT: str(home / ".rvs"),
         "PYTHONPATH": str(ROOT),
         "RVS_API_URL": f"http://127.0.0.1:{api.server_address[1]}",
         "RVS_TOKEN": PERSONAL_PAT,

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..identity import COMMAND
 from ..paths import NOT_OWNED, SHARED_WRITE, write_access_problem
 from .errors import LINK_INVALID, SecretsError
 from .selection import (
@@ -37,9 +38,12 @@ TABLE = "secrets"
 MAX_LINK_BYTES = 65_536
 MAX_LEVELS = 64
 MAX_PROJECT_NAME_LENGTH = 129
-LINK_HEADER = "# Ravenstash link for `rvs secrets`. Safe to commit: it holds no secrets."
+# Committed and shared by every channel's CLI, so it names no command: a link
+# written by one channel stays byte-identical when another rewrites it.
+LINK_HEADER = "# Ravenstash Secrets link. Safe to commit: it holds no secrets."
 ALLOWED_KEYS = frozenset({"project", "project_name", "environment", "environment_slug", "path"})
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_REGULAR_ONLY = f"{COMMAND} reads only regular files."
 
 
 def _invalid(directory: Path, problem: str) -> SecretsError:
@@ -117,7 +121,9 @@ def _private_group(gid: int) -> bool:
 def _require_private(directory: Path, status: os.stat_result) -> None:
     problem = write_access_problem(status, private_group=_private_group)
     if problem == NOT_OWNED:
-        raise _invalid(directory, "is not owned by you; rvs reads only rvs.toml files you own.")
+        raise _invalid(
+            directory, f"is not owned by you; {COMMAND} reads only rvs.toml files you own."
+        )
     if problem == SHARED_WRITE:
         raise _invalid(
             directory, "is writable by group or others; make it private with chmod go-w rvs.toml."
@@ -127,7 +133,7 @@ def _require_private(directory: Path, status: os.stat_result) -> None:
 def _read_descriptor(directory: Path, descriptor: int) -> bytes:
     opened = os.fstat(descriptor)
     if not stat.S_ISREG(opened.st_mode):
-        raise _invalid(directory, "is not a regular file; rvs reads only regular files.")
+        raise _invalid(directory, f"is not a regular file; {_REGULAR_ONLY}")
     if opened.st_size > MAX_LINK_BYTES:
         raise _invalid(directory, "is larger than 64 KiB.")
     _require_private(directory, opened)
@@ -176,9 +182,9 @@ def read_link_file(path: Path) -> LinkFile | None:
             directory, f"cannot be read ({exc.strerror or type(exc).__name__})."
         ) from None
     if stat.S_ISLNK(status.st_mode) or _is_reparse_point(status):
-        raise _invalid(directory, "is a symbolic link; rvs reads only regular files.")
+        raise _invalid(directory, f"is a symbolic link; {_REGULAR_ONLY}")
     if not stat.S_ISREG(status.st_mode):
-        raise _invalid(directory, "is not a regular file; rvs reads only regular files.")
+        raise _invalid(directory, f"is not a regular file; {_REGULAR_ONLY}")
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -190,7 +196,7 @@ def read_link_file(path: Path) -> LinkFile | None:
         descriptor = os.open(path, flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise _invalid(directory, "is a symbolic link; rvs reads only regular files.") from None
+            raise _invalid(directory, f"is a symbolic link; {_REGULAR_ONLY}") from None
         raise _invalid(
             directory, f"cannot be read ({exc.strerror or type(exc).__name__})."
         ) from None
@@ -210,7 +216,7 @@ def _optional_text(directory: Path, table: dict[str, Any], key: str, limit: int)
     if value is None:
         return None
     if not isinstance(value, str) or not value or len(value) > limit:
-        raise _invalid(directory, f"has an invalid {key} in [secrets]; run rvs secrets init.")
+        raise _invalid(directory, f"has an invalid {key} in [secrets]; run {COMMAND} secrets init.")
     return value
 
 
@@ -237,7 +243,7 @@ def parse_link(file: LinkFile) -> Link | None:
             raise _invalid(
                 directory,
                 "names its environment by slug; a link names it by reference "
-                '(environment = "se_..."). Run rvs secrets init.',
+                f'(environment = "se_..."). Run {COMMAND} secrets init.',
             )
         raise _invalid(
             directory, 'needs environment = "se_..." (an environment reference) in [secrets].'

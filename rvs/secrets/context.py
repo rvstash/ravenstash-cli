@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import typer
 
+from ..identity import COMMAND
 from .errors import LINKED_ENVIRONMENT_RESTRICTED, NOT_FOUND, ErrorContext, SecretsError
 
 
@@ -123,7 +124,7 @@ def environment_of(entry: dict) -> dict[str, Any]:
 def missing_environment(selector: str, resolved: dict) -> SecretsError:
     return SecretsError(
         f"{project_label(resolved)} has no environment {selector}. "
-        "Run rvs secrets environment list to see its environments.",
+        f"Run {COMMAND} secrets environment list to see its environments.",
         code=NOT_FOUND,
     )
 
@@ -158,8 +159,8 @@ def note_renamed_caches(link: Link, resolved: dict, entry: dict) -> None:
         link.environment_slug is not None and link.environment_slug != slug
     ):
         output.note(
-            "The names in rvs.toml differ from the current ones; run rvs secrets init to "
-            "refresh them."
+            f"The names in rvs.toml differ from the current ones; run {COMMAND} secrets init "
+            "to refresh them."
         )
 
 

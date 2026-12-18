@@ -323,13 +323,13 @@ def test_a_file_with_other_settings_is_left_alone(
     as_json = init("--project", PROJECT_REF, "--env", "dev", "--yes", json_output=True)
 
     assert text.exit_code == 1
-    assert text.stdout.startswith("# Ravenstash link for `rvs secrets`.")
+    assert text.stdout.startswith("# Ravenstash Secrets link.")
     assert f'project = "{PROJECT_REF}"' in text.stdout
     assert "add this [secrets] table yourself" in text.stderr
     assert as_json.exit_code == 1
     error = stderr_json(as_json)
     assert error["code"] == "LinkNotWritten"
-    assert error["details"]["table"].startswith("# Ravenstash link")
+    assert error["details"]["table"].startswith("# Ravenstash Secrets link.")
     assert (secrets_home / "rvs.toml").read_text(encoding="utf-8") == original
 
 

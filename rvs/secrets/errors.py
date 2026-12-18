@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from ..groups import CONFIRMATION_REQUIRED as CONFIRMATION_REQUIRED
 from ..groups import EXIT_USAGE
 from ..groups import USAGE_INVALID as USAGE_INVALID
+from ..identity import COMMAND
 
 
 if TYPE_CHECKING:
@@ -178,7 +179,7 @@ def _request_id_clause(exc: ApiError) -> str:
 def _unavailable(exc: ApiError) -> str:
     return (
         f"Secrets management is unavailable right now ({_request_id_clause(exc)}). "
-        "rvs does not fall back to cached values."
+        f"{COMMAND} does not fall back to cached values."
     )
 
 
@@ -204,7 +205,7 @@ def _unreadable(exc: ApiError) -> str:
     if status >= 500:
         return _unavailable(exc)
     return (
-        f"The Ravenstash API answered HTTP {status} without an error rvs can read "
+        f"The Ravenstash API answered HTTP {status} without an error {COMMAND} can read "
         f"({_request_id_clause(exc)})."
     )
 
@@ -217,7 +218,7 @@ def _sign_in_invalid(context: ErrorContext) -> str:
         )
     return (
         "Your sign-in is no longer valid, or the token in RVS_TOKEN expired or was revoked. "
-        "Run rvs auth login, or replace the token."
+        f"Run {COMMAND} auth login, or replace the token."
     )
 
 
@@ -253,12 +254,12 @@ def _access_denied(context: ErrorContext, details: dict[str, Any]) -> str:
             )
         return (
             f"You are not a member of {_account(context)}. "
-            "Run rvs account list to see your accounts."
+            f"Run {COMMAND} account list to see your accounts."
         )
     if context.management and context.automation:
         return (
             "Managing projects needs a signed-in session: unset RVS_TOKEN or RVS_WORKLOAD "
-            "and run rvs auth login."
+            f"and run {COMMAND} auth login."
         )
     required = _names(details.get("required"))
     needs = f" (needs {required})" if required else ""
@@ -270,19 +271,20 @@ def _not_found(exc: ApiError, context: ErrorContext, details: dict[str, Any]) ->
         parts = [context.not_found]
         if context.credential_source == "session":
             parts.append(
-                "If the project belongs to another account, pass --account or run rvs "
-                "account switch."
+                "If the project belongs to another account, pass --account or run "
+                f"{COMMAND} account switch."
             )
         return " ".join(parts)
     parts = [exc.server_message or "Not found."]
     if details.get("hint") == "environment_renamed":
-        parts.append("The environment has been renamed; run rvs secrets environment list.")
+        parts.append(f"The environment has been renamed; run {COMMAND} secrets environment list.")
     if keys := _names(details.get("keys")):
         parts.append(f"Keys: {keys}.")
-    parts.append("Check --project, --env and --path, or run rvs secrets status.")
+    parts.append(f"Check --project, --env and --path, or run {COMMAND} secrets status.")
     if context.credential_source == "session":
         parts.append(
-            "If the project belongs to another account, pass --account or run rvs account switch."
+            "If the project belongs to another account, pass --account or run "
+            f"{COMMAND} account switch."
         )
     return " ".join(parts)
 
@@ -429,7 +431,7 @@ def _include_invalid(context: ErrorContext, details: dict[str, Any], *, reading:
     if reading:
         return (
             "An include of this selection names a folder that no longer exists. Remove the "
-            "include with rvs secrets include remove."
+            f"include with {COMMAND} secrets include remove."
         )
     target = f"{context.environment or 'this environment'}:{context.path or '/'}"
     source = context.include_source or "that folder"
@@ -574,8 +576,8 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
         if code == "CredentialStale":
             return (
                 "Your access changed after this credential was checked (account, organization "
-                "or role). Run the command again; if it repeats, run rvs auth login, or check "
-                "the grant of the token in RVS_TOKEN."
+                f"or role). Run the command again; if it repeats, run {COMMAND} auth login, or "
+                "check the grant of the token in RVS_TOKEN."
             )
         return _sign_in_invalid(context)
     if exc.unreadable:
@@ -672,7 +674,7 @@ def linked_environment_restricted(environment: str) -> str:
     return (
         f"rvs.toml selects {environment}, which is now restricted, and a link file never "
         f"selects a restricted environment. Pass --env {environment} on each command, or link "
-        "another environment with rvs secrets init."
+        f"another environment with {COMMAND} secrets init."
     )
 
 
@@ -697,7 +699,7 @@ def fail(exc: BaseException, context: ErrorContext | None = None) -> NoReturn:
     if isinstance(exc, httpx.TransportError):
         output.fatal(
             f"Could not reach the Ravenstash API ({type(exc).__name__}). "
-            "rvs does not fall back to cached values.",
+            f"{COMMAND} does not fall back to cached values.",
             fields={"code": NETWORK_ERROR},
         )
     raise exc

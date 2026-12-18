@@ -1259,7 +1259,7 @@ def test_secrets_replace_inherited_variables_and_say_so(
 @pytest.mark.parametrize(
     ("key", "allowed", "message"),
     [
-        ("RVS_TOKEN", ["RVS_TOKEN"], "Secrets named RVS_* are reserved for rvs"),
+        ("RVS_TOKEN", ["RVS_TOKEN"], "Secrets named RVS_* are reserved for the Ravenstash CLI"),
         ("ld_preload", [], "Secrets named ld_preload can load code"),
         ("NODE_OPTIONS", ["LD_PRELOAD"], "Secrets named NODE_OPTIONS can load code"),
     ],

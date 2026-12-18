@@ -18,6 +18,7 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ..identity import COMMAND
 from ..subprocesses import ENVIRONMENT_TOO_LARGE
 from .errors import PROTECTED_VARIABLE, SecretsError
 from .trust import TRUST_LINK_ENV
@@ -198,7 +199,9 @@ POINTER_BYTES = 8
 # Windows: one "NAME=VALUE" in UTF-16 code units.
 WINDOWS_MAX_VARIABLE_UNITS = 32_767
 SHOWN_NAMES = 10
-EXPORT_HINT = "Use rvs secrets export --format json -o FILE and read the file in the program."
+EXPORT_HINT = (
+    f"Use {COMMAND} secrets export --format json -o FILE and read the file in the program."
+)
 
 
 def _patterns() -> tuple[dict[str, str], tuple[tuple[str, str], ...]]:
@@ -250,7 +253,7 @@ def refuse_reserved(keys: Iterable[str]) -> None:
     reserved = sort_keys(key for key in keys if is_reserved(key))
     if reserved:
         raise SecretsError(
-            "Secrets named RVS_* are reserved for rvs and are never injected: "
+            "Secrets named RVS_* are reserved for the Ravenstash CLI and are never injected: "
             f"{shown(reserved, 20)}. Rename them.",
             code=PROTECTED_VARIABLE,
             details={"keys": reserved},

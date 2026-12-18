@@ -578,8 +578,8 @@ def test_values_reach_stdout_only_inside_mask_commands() -> None:
             [("RVS_TOKEN", "planted-5")],
             ("RVS_TOKEN",),
             "ProtectedVariable",
-            "Secrets named RVS_* are reserved for rvs and are never injected: RVS_TOKEN. "
-            "Rename them.",
+            "Secrets named RVS_* are reserved for the Ravenstash CLI and are never injected: "
+            "RVS_TOKEN. Rename them.",
         ),
         (
             [("NODE_OPTIONS", "planted-6")],

@@ -11,6 +11,7 @@ import typer
 from typer.core import TyperCommand
 
 from ..groups import ProductGroup
+from ..identity import COMMAND
 from .context import (
     ask,
     confirm,
@@ -204,15 +205,15 @@ def _trust_nearest(
     if link is None:
         raise usage_error(
             "No rvs.toml with a [secrets] table was found here or in a parent directory. "
-            "Run rvs secrets init --project PROJECT --env ENV to create one.",
+            f"Run {COMMAND} secrets init --project PROJECT --env ENV to create one.",
             code=SELECTION_REQUIRED,
         )
     if credential.automation:
         # A token or CI workload session writes nothing under the rvs home,
         # except the trust of a link that init itself wrote.
         raise SecretsError(
-            "With RVS_TOKEN or a CI workload session, rvs secrets init --trust records nothing. "
-            "In CI, pass --project and --env, or set "
+            f"With RVS_TOKEN or a CI workload session, {COMMAND} secrets init --trust records "
+            "nothing. In CI, pass --project and --env, or set "
             f"{trust.TRUST_LINK_ENV}=1 for the job. To trust the file on this computer, unset "
             "RVS_TOKEN and RVS_WORKLOAD and run the command again signed in.",
             code=LINK_NOT_TRUSTED,
@@ -223,15 +224,14 @@ def _trust_nearest(
     entry = linked_entry(context, link, resolved)
     note_renamed_caches(link, resolved, entry)
     confirm(
-        f"{link_summary(link.directory, resolved, entry, link.path)}\n"
-        "Trust this file for `rvs secrets` commands?",
+        f"{link_summary(link.directory, resolved, entry, link.path)}\n{trust.TRUST_QUESTION}",
         yes=yes,
     )
     try:
         trust.record(link, profile=credential.profile, account=owner_ref(resolved))
     except trust.TrustStoreError as exc:
         raise SecretsError(
-            f"Could not record trust for rvs.toml in {link.directory} ({exc}). Fix the rvs "
+            f"Could not record trust for rvs.toml in {link.directory} ({exc}). Fix the {COMMAND} "
             f"home, or pass --project and --env; in CI, set {trust.TRUST_LINK_ENV}=1 for the job.",
             code=TRUST_NOT_RECORDED,
         ) from None
@@ -240,7 +240,7 @@ def _trust_nearest(
 
         write_json(_init_result(link.file, True, resolved, entry, link.path))
         return
-    output.success(f"Trusted rvs.toml in {link.directory} for rvs secrets commands.")
+    output.success(f"Trusted rvs.toml in {link.directory} for {COMMAND} secrets commands.")
 
 
 def _pick_project(api: SecretsApi) -> str:
@@ -351,7 +351,7 @@ def _link_here(
         validate_environment(environment)
     if not can_ask and (project is None or environment is None):
         raise usage_error(
-            "Without a terminal, rvs secrets init needs --project and --env.",
+            f"Without a terminal, {COMMAND} secrets init needs --project and --env.",
             code=SELECTION_REQUIRED,
         )
     chosen_path = normalize_path(path) if path is not None else None
@@ -400,7 +400,7 @@ def _link_here(
             write_stdout(content)
         raise SecretsError(
             "rvs.toml has other settings; add this [secrets] table yourself, then run "
-            "rvs secrets init --trust.",
+            f"{COMMAND} secrets init --trust.",
             code=LINK_NOT_WRITTEN,
             details={"table": content.decode("utf-8")} if output.is_json() else None,
         )
@@ -426,7 +426,7 @@ def _link_here(
         return
     output.success(f"Linked {link.file} to {project_label(resolved)} / {slug} : {chosen_path}.")
     if trusted:
-        output.info("rvs secrets commands in this directory use it on this computer.")
+        output.info(f"{COMMAND} secrets commands in this directory use it on this computer.")
 
 
 # ── values: get, export, run ──────────────────────────────────────────────────
@@ -476,7 +476,7 @@ def get(
         check_key(key)
         if version is not None and not plain:
             raise usage_error(
-                f"--version needs --plain; rvs secrets history {key} lists the versions.",
+                f"--version needs --plain; {COMMAND} secrets history {key} lists the versions.",
                 code=USAGE_INVALID,
             )
         if no_expand and not plain:
@@ -485,8 +485,8 @@ def get(
             )
         if plain and output.is_json():
             raise usage_error(
-                "--plain writes raw bytes and cannot be combined with --json; use rvs secrets "
-                "export --format json -o FILE.",
+                "--plain writes raw bytes and cannot be combined with --json; use "
+                f"{COMMAND} secrets export --format json -o FILE.",
                 code=USAGE_INVALID,
             )
         selection, api, _credential = open_selection(
@@ -515,7 +515,7 @@ def get(
             return
         context.not_found = (
             f"No secret named {key} at {where}. It may be in another folder: "
-            "rvs secrets list --recursive."
+            f"{COMMAND} secrets list --recursive."
         )
         body = secret_body(selection, key)
         if no_includes:
@@ -552,7 +552,7 @@ def _print_value(
             label = f"{bundle.environment_slug}:{selection.paths[0]}"
             raise SecretsError(
                 f"No secret named {key} at {label if bundle.environment_slug else where}. "
-                "It may be in another folder: rvs secrets list --recursive.",
+                f"It may be in another folder: {COMMAND} secrets list --recursive.",
                 code=NOT_FOUND,
             )
         if len(matches) > 1:
@@ -560,7 +560,7 @@ def _print_value(
         key, value = matches[0].key, matches[0].value
     else:
         context.not_found = (
-            f"No version {version} of {key} at {where}. See rvs secrets history {key}."
+            f"No version {version} of {key} at {where}. See {COMMAND} secrets history {key}."
         )
         body = {**secret_body(selection, key), "version": version}
         if not expand:
@@ -839,7 +839,8 @@ def export(
         None,
         "--allow-env",
         metavar="NAME",
-        help="github-env: admit a secret whose name rvs secrets run refuses; repeat for each.",
+        help=f"github-env: admit a secret whose name {COMMAND} secrets run refuses; "
+        "repeat for each.",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Replace an existing file without asking."),
     profile: str | None = typer.Option(None, "--profile", "-p"),
@@ -882,8 +883,8 @@ def export(
             )
         if output.is_json() and output_file is None:
             raise usage_error(
-                "With --json, rvs secrets export needs -o FILE: the JSON result describes the "
-                "file and never holds values.",
+                f"With --json, {COMMAND} secrets export needs -o FILE: the JSON result "
+                "describes the file and never holds values.",
                 code=USAGE_INVALID,
             )
         _check_paths(paths)
@@ -970,7 +971,7 @@ def _require_keys(bundle: Bundle, wanted: Sequence[str], selection: Selection) -
         noun = "secret named" if len(missing) == 1 else "secrets named"
         raise SecretsError(
             f"No {noun} {shown(missing)} at {where}; nothing was written. They may be in "
-            "another folder: rvs secrets list --recursive.",
+            f"another folder: {COMMAND} secrets list --recursive.",
             code=NOT_FOUND,
             details={"keys": missing},
         )
@@ -1078,7 +1079,7 @@ def _export_file(
         if (mode := stdout_file_mode()) is not None and mode & 0o077:
             output.warn(
                 f"Standard output is a file that group or others can access (mode {mode:04o}). "
-                "Use -o FILE instead: rvs writes the file readable only by you."
+                f"Use -o FILE instead: {COMMAND} writes the file readable only by you."
             )
         return
     target = output_file.absolute()
@@ -1115,7 +1116,7 @@ WATCH_INTERVAL_DEFAULT = 10
 WATCH_INTERVAL_MIN = 5
 _RUN_PROGRAM = "rvs_secrets_run_program"
 _RUN_STRAY = "rvs_secrets_run_stray"
-RUN_USAGE = "rvs secrets run [options] -- CMD"
+RUN_USAGE = f"{COMMAND} secrets run [options] -- CMD"
 
 
 class RunCommand(TyperCommand):
@@ -1199,12 +1200,12 @@ def run(
 ) -> None:
     """Start a program with the secrets of an environment in its environment.
 
-    Put the program after --, as in: rvs secrets run --env dev -- npm start.
+    Put the program after the options and --, as in: --env dev -- npm start.
     No shell is involved (on Windows, a .cmd or .bat program runs in cmd.exe)
     and values never appear on a command line. The program does not receive
-    the credentials rvs signs in with, and it exits with its own status.
+    the credentials this CLI signs in with, and it exits with its own status.
 
-    With --watch, rvs checks the revisions of the environments the read
+    With --watch, the command checks the revisions of the environments the read
     visited (the selected one, the sources of its includes, and the
     environments its templates reference) without reading values. After a
     change it reads the secrets again, which is audited like any read, and
@@ -1514,7 +1515,8 @@ def set_secret(
     """Store a secret, reading its value from a hidden prompt, standard input, or a file.
 
     Values are never accepted on the command line. Without --stdin or --file,
-    rvs asks for the value with hidden input. Each change makes a new version.
+    the command asks for the value with hidden input. Each change makes a new
+    version.
     A new value without --template is stored as a literal, exactly as written.
     """
     from . import changes, templates
@@ -1695,8 +1697,8 @@ def delete(
 ) -> None:
     """Delete secrets from one folder in a single change set.
 
-    rvs shows what it would delete and asks first. A deleted secret can be
-    restored with rvs secrets rollback or rvs secrets change revert.
+    The command shows what it would delete and asks first. A deleted secret
+    can be restored with `secrets rollback` or `secrets change revert`.
     """
     from .. import output
     from . import changes
@@ -1731,7 +1733,8 @@ def delete(
         ] or names
         noun = "secret" if len(deleted) == 1 else "secrets"
         confirm(
-            "They can be restored with rvs secrets rollback or rvs secrets change revert.\n"
+            f"They can be restored with {COMMAND} secrets rollback or "
+            f"{COMMAND} secrets change revert.\n"
             f"Delete {len(deleted)} {noun} ({shown(deleted, changes.LISTED)}) from "
             f"{changes.where(selection)}?",
             yes=yes,
@@ -1758,7 +1761,7 @@ def delete(
 def rollback(
     key: str = typer.Argument(..., metavar="KEY", help="Name of the secret."),
     to: int = typer.Option(
-        ..., "--to", min=1, help="Version to restore; rvs secrets history KEY lists them."
+        ..., "--to", min=1, help=f"Version to restore; {COMMAND} secrets history KEY lists them."
     ),
     message: str | None = typer.Option(None, "--message", help=MESSAGE_HELP),
     yes: bool = typer.Option(False, "--yes", "-y", help="Roll back without asking."),
@@ -1801,7 +1804,7 @@ def rollback(
         if preview.with_result("missing"):
             _refuse_included(api, selection, context, [key])
             raise SecretsError(
-                f"{key} has no version {to}. See rvs secrets history {key}.",
+                f"{key} has no version {to}. See {COMMAND} secrets history {key}.",
                 code=NOT_FOUND,
                 details={"keys": [key]},
             )
@@ -1884,7 +1887,7 @@ def history(
         folder = selection.paths[0]
         context.not_found = (
             f"No secret named {key} at {context.environment}:{folder}. It may be in another "
-            "folder: rvs secrets list --recursive."
+            f"folder: {COMMAND} secrets list --recursive."
         )
         try:
             answer = api.versions({**secret_body(selection, key), "limit": limit})
@@ -1968,7 +1971,7 @@ def _change_set_ref(value: str) -> str:
 
     if cfg_mod.SECRET_CHANGE_SET_REF_RE.fullmatch(value) is None:
         raise usage_error(
-            "CHANGE_SET must be a change set reference (sc_...); rvs secrets change list "
+            f"CHANGE_SET must be a change set reference (sc_...); {COMMAND} secrets change list "
             "shows them.",
             code=USAGE_INVALID,
         )
@@ -2251,7 +2254,7 @@ def change_revert(
 
 # ── import ────────────────────────────────────────────────────────────────────
 
-IMPORT_MESSAGE = "rvs secrets import"
+IMPORT_MESSAGE = f"{COMMAND} secrets import"
 ON_CONFLICT = ("skip", "overwrite")
 REFERENCES_LITERAL = "literal"
 REFERENCES_TEMPLATE = "template"
@@ -2391,8 +2394,8 @@ def import_secrets(
 ) -> None:
     """Import the secrets of a dotenv, JSON, or YAML file into one folder.
 
-    The file becomes one change set. rvs previews it, asks, and then applies
-    exactly the previewed changes. Keys that already exist need --on-conflict.
+    The file becomes one change set. The command previews it, asks, and then
+    applies exactly the previewed changes. Keys that already exist need --on-conflict.
     """
     from .. import output
     from . import changes, importers
@@ -2426,7 +2429,8 @@ def import_secrets(
         if not yes and not dry_run and (source == "-" or output.is_json()):
             reason = "with standard input as the file" if source == "-" else "with --json"
             raise SecretsError(
-                f"rvs secrets import cannot ask {reason}. Pass --yes, or --dry-run to preview.",
+                f"{COMMAND} secrets import cannot ask {reason}. "
+                "Pass --yes, or --dry-run to preview.",
                 code=CONFIRMATION_REQUIRED,
             )
         parsed = importers.parse(_read_import(source), importers.format_for(source, format_name))
@@ -2603,7 +2607,7 @@ _CREDENTIAL_SOURCES = {
 _TRUST_LABELS = {
     "store": "trusted on this computer",
     "environment_variable": "used without a trust check (RVS_SECRETS_TRUST_LINK=1)",
-    "untrusted": "not trusted; check it, then run rvs secrets init --trust",
+    "untrusted": f"not trusted; check it, then run {COMMAND} secrets init --trust",
 }
 
 
@@ -2813,7 +2817,9 @@ def status(
         if restricted_link:
             output.warn(linked_environment_restricted(str(result["environment"]["slug"])))
         elif selector is None:
-            output.info("No project selected. Pass --project and --env, or run rvs secrets init.")
+            output.info(
+                f"No project selected. Pass --project and --env, or run {COMMAND} secrets init."
+            )
 
 
 # ── list and folder list ──────────────────────────────────────────────────────
@@ -2836,8 +2842,8 @@ def _listing(
 
     folder = folder or selection.paths[0]
     context.not_found = (
-        f"No folder {folder} in {context.environment}. Check --path, or run rvs secrets "
-        "folder list --recursive."
+        f"No folder {folder} in {context.environment}. Check --path, or run "
+        f"{COMMAND} secrets folder list --recursive."
     )
     body = {**selection_body(selection), "path": folder, "recursive": recursive}
     if not includes:
@@ -3107,8 +3113,9 @@ def list_secrets(
             output.note(BLOCKED_NOTE)
         if any(secret["run_refused"] for secret in shown["secrets"]):
             output.note(
-                "rvs secrets run stops when the selection holds a secret marked 'refused by "
-                "run', unless --allow-env NAME admits it; RVS_* names are never admitted."
+                f"{COMMAND} secrets run stops when the selection holds a secret marked "
+                "'refused by run', unless --allow-env NAME admits it; RVS_* names are never "
+                "admitted."
             )
 
 
@@ -3194,8 +3201,8 @@ def example_env(
 ) -> None:
     """Write the keys of an environment as a dotenv file with empty values.
 
-    Values are not read: the keys come from the same listing as rvs secrets
-    list, so this needs only metadata access and is not audited as a read.
+    Values are not read: the keys come from the same listing as `secrets list`,
+    so this needs only metadata access and is not audited as a read.
     Each key is written as KEY= with the first line of its comment above it,
     for a file such as .env.example to commit.
     """
@@ -3209,8 +3216,8 @@ def example_env(
     with reported(context):
         if output.is_json() and output_file is None:
             raise usage_error(
-                "With --json, rvs secrets example-env needs -o FILE: the JSON result describes "
-                "the file.",
+                f"With --json, {COMMAND} secrets example-env needs -o FILE: the JSON result "
+                "describes the file.",
                 code=USAGE_INVALID,
             )
         _check_paths(paths)
@@ -3245,8 +3252,8 @@ def example_env(
         if hidden:
             noun = "include hides its keys" if hidden == 1 else "includes hide their keys"
             warnings.append(
-                f"{hidden} {noun} from you, so the file lacks them: rvs secrets include list "
-                "names the sources."
+                f"{hidden} {noun} from you, so the file lacks them: "
+                f"{COMMAND} secrets include list names the sources."
             )
         _write_example(output_file, _example_bytes(keys), sort_keys(keys), warnings)
 
@@ -3490,8 +3497,8 @@ def folder_delete(
 ) -> None:
     """Delete a folder. A folder that is not empty needs --recursive.
 
-    rvs previews the deletion first; with --recursive it says what goes with
-    the folder and asks.
+    The command previews the deletion first; with --recursive it says what
+    goes with the folder and asks.
     """
     from .. import output
     from . import changes
@@ -3828,7 +3835,7 @@ def include_move(
 
 # ── projects and environments ─────────────────────────────────────────────────
 
-AMBIGUOUS_CREATE = "The request may have succeeded; check with rvs secrets project list."
+AMBIGUOUS_CREATE = f"The request may have succeeded; check with {COMMAND} secrets project list."
 TIERS = ("development", "staging", "production")
 
 project_app = typer.Typer(
@@ -3861,7 +3868,7 @@ def _project_target(
         return api, project
     if link_mod.discover() is None:
         raise usage_error(
-            "No project selected. Pass --project, or run rvs secrets init.",
+            f"No project selected. Pass --project, or run {COMMAND} secrets init.",
             code=SELECTION_REQUIRED,
         )
     selection, api, _credential = open_selection(

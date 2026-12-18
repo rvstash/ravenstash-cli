@@ -63,7 +63,7 @@ def test_render_and_parse_round_trip(tmp_path: Path) -> None:
     link = link_mod.discover(tmp_path)
 
     assert content.decode().splitlines() == [
-        "# Ravenstash link for `rvs secrets`. Safe to commit: it holds no secrets.",
+        "# Ravenstash Secrets link. Safe to commit: it holds no secrets.",
         "[secrets]",
         f'project = "{PROJECT_REF}"',
         'project_name = "platform/payments-api"   # display only',

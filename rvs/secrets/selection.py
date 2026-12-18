@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from .. import config as cfg_mod
+from ..identity import COMMAND
 from .errors import (
     PATH_INVALID,
     SELECTION_INVALID,
@@ -161,7 +162,7 @@ def require_selection(
     link = discover()
     if link is None:
         raise usage_error(
-            "No project selected. Pass --project and --env, or run rvs secrets init.",
+            f"No project selected. Pass --project and --env, or run {COMMAND} secrets init.",
             code=SELECTION_REQUIRED,
         )
     trust, entry = require_trust(link)

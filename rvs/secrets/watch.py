@@ -34,6 +34,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from ..identity import COMMAND
+
 # The signal rules of `spawn_and_wait`, shared rather than copied.
 from ..subprocesses import (
     _FORWARDED_SIGNALS,
@@ -201,7 +203,7 @@ class SecretsWatch:
             if not self.failing:
                 output.warn(
                     f"Cannot check the secrets for changes: {_problem(exc, self.context)} The "
-                    f"program keeps running; rvs tries again in {self.delay:g} seconds, then "
+                    f"program keeps running; {COMMAND} tries again in {self.delay:g} seconds, then "
                     "less often while the check fails."
                 )
             self.failing = True
@@ -223,8 +225,8 @@ class SecretsWatch:
                 if not self.read_failing:
                     output.warn(
                         f"The secrets changed, but reading them failed: "
-                        f"{_problem(exc, self.context)} The program keeps its values; rvs "
-                        f"tries again in {self.delay:g} seconds."
+                        f"{_problem(exc, self.context)} The program keeps its values; "
+                        f"{COMMAND} tries again in {self.delay:g} seconds."
                     )
                 self.read_failing = True
                 return None

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from ..identity import COMMAND
 from ..paths import NOT_OWNED, SHARED_WRITE, rvs_home, rvs_path, write_access_problem
 from .errors import CANCELLED, LINK_NOT_TRUSTED, SecretsError
 
@@ -31,6 +32,7 @@ SCHEMA = 1
 MAX_ENTRIES = 1_000
 MAX_STORE_BYTES = 4 * 1_048_576
 TRUST_LINK_ENV = "RVS_SECRETS_TRUST_LINK"
+TRUST_QUESTION = f"Trust this file for `{COMMAND} secrets` commands?"
 
 # How a link came to be used (`rvs secrets status --json`'s ``link.trust``).
 STORE = "store"
@@ -99,7 +101,7 @@ def _warn_once(problem: str) -> None:
     _warned = True
     from .. import output
 
-    output.warn(f"Ignoring the trusted links of rvs secrets: {problem}.")
+    output.warn(f"Ignoring the trusted links of {COMMAND} secrets: {problem}.")
 
 
 def reset_process_state() -> None:
@@ -237,7 +239,7 @@ def forget(file: Path) -> bool:
 def not_trusted(link: Link) -> SecretsError:
     return SecretsError(
         f"rvs.toml in {link.directory} is not trusted. Check its [secrets] table, then run "
-        "rvs secrets init --trust. In CI, pass --project and --env, or set "
+        f"{COMMAND} secrets init --trust. In CI, pass --project and --env, or set "
         f"{TRUST_LINK_ENV}=1 for the job.",
         code=LINK_NOT_TRUSTED,
     )
@@ -276,7 +278,7 @@ def require_trust(
     if not (interactive and can_record):
         raise not_trusted(link)
     summary, account = describe()
-    if not confirm(f"{summary}\nTrust this file for `rvs secrets` commands?"):
+    if not confirm(f"{summary}\n{TRUST_QUESTION}"):
         raise SecretsError("Cancelled.", code=CANCELLED)
     try:
         return STORE, record(link, profile=profile, account=account)

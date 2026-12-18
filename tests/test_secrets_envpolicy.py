@@ -118,7 +118,8 @@ def test_rvs_names_are_never_injected_even_when_allowed(key: str) -> None:
 
     assert (error.code, error.exit_code) == ("ProtectedVariable", 1)
     assert str(error) == (
-        f"Secrets named RVS_* are reserved for rvs and are never injected: {key}. Rename them."
+        "Secrets named RVS_* are reserved for the Ravenstash CLI and are never injected: "
+        f"{key}. Rename them."
     )
     assert error.details == {"keys": [key]}
 
@@ -146,7 +147,7 @@ def test_allow_env_admits_exact_names_ignoring_case() -> None:
 def test_reserved_names_are_refused_before_other_names() -> None:
     error = refused(envpolicy.check_names, ["NODE_OPTIONS", "RVS_TOKEN"], allowed=[])
 
-    assert "reserved for rvs" in str(error)
+    assert "reserved for the Ravenstash CLI" in str(error)
 
 
 def test_the_check_does_not_depend_on_the_inherited_environment(monkeypatch) -> None:

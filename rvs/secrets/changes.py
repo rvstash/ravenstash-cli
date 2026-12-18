@@ -14,6 +14,7 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ..identity import COMMAND
 from .api import (
     MAX_COMMENT_CHARACTERS,
     MAX_VALUE_BYTES,
@@ -60,8 +61,8 @@ SECRET_OPS = frozenset(
 )
 
 VALUE_ON_COMMAND_LINE_MESSAGE = (
-    "Values are never accepted on the command line. Run rvs secrets set KEY and paste the "
-    "value, or pipe it with --stdin."
+    f"Values are never accepted on the command line. Run {COMMAND} secrets set KEY and paste "
+    "the value, or pipe it with --stdin."
 )
 
 
@@ -195,8 +196,8 @@ def read_value(key: str, *, stdin: bool, file: Path | None) -> str:
         return _value_from(data, str(file))
     if not can_prompt():
         raise SecretsError(
-            "No value to set, and rvs cannot ask for one without a terminal. Pipe it with "
-            "--stdin, or pass --file FILE.",
+            f"No value to set, and {COMMAND} cannot ask for one without a terminal. Pipe it "
+            "with --stdin, or pass --file FILE.",
             code=INPUT_INVALID,
         )
     import getpass

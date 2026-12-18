@@ -1,6 +1,9 @@
 """`rvs secrets` copy for API refusals and its own errors."""
 
+import ast
 import json
+import re
+from pathlib import Path
 
 import httpx2 as httpx
 import pytest
@@ -562,3 +565,44 @@ def test_a_group_without_a_command_prints_its_help_and_exits_0(
     assert result.exit_code == 0, result.output
     assert "{" not in result.stderr
     assert listed in result.stdout
+
+
+# ── the command name ──────────────────────────────────────────────────────────
+
+
+def _docstring(node: ast.AST) -> ast.Constant | None:
+    """The docstring node of a module, class, or function, if it has one."""
+    if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+        return None
+    first = node.body[0] if node.body else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+        return first.value
+    return None
+
+
+def test_secrets_names_the_cli_command_through_the_identity() -> None:
+    # Secrets ships in the insiders channel, whose command is not `rvs`: every message
+    # and help text that names the command takes it from rvs.identity.COMMAND.
+    # Docstrings of helpers may say rvs; a command's docstring is its help, so it
+    # must not name the command. rvs.toml and RVS_* names are the same in every channel.
+    named = re.compile(r"\brvs\b(?![-.])")
+    root = Path(__file__).resolve().parents[1] / "rvs" / "secrets"
+    offenders = []
+    for path in sorted(root.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        allowed = set()
+        for node in ast.walk(tree):
+            docstring = _docstring(node)
+            is_command = isinstance(node, ast.FunctionDef) and bool(node.decorator_list)
+            if docstring is not None and not is_command:
+                allowed.add(id(docstring))
+        offenders += [
+            f"{path.name}:{node.lineno}"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in allowed
+            and named.search(node.value)
+        ]
+
+    assert offenders == []

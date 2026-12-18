@@ -106,8 +106,8 @@ def run_refused_warning(keys: Sequence[str]) -> str | None:
     if not refused:
         return None
     return (
-        "These keys are refused by rvs secrets run because they can load code or redirect "
-        f"tools: {shown(refused)}. Whatever loads this file into a process environment "
+        f"These keys are refused by {COMMAND} secrets run because they can load code or "
+        f"redirect tools: {shown(refused)}. Whatever loads this file into a process environment "
         "applies them."
     )
 
@@ -405,7 +405,7 @@ def encode_github_env(
     if with_cr:
         raise SecretsError(
             "github-env cannot carry values that contain a carriage return: "
-            f"{shown(with_cr, 20)}. Use rvs secrets run for these keys.",
+            f"{shown(with_cr, 20)}. Use {COMMAND} secrets run for these keys.",
             code=FORMAT_REFUSED,
             details={"keys": with_cr},
         )

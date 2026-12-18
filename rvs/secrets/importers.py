@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ..identity import COMMAND
 from .api import MAX_COMMENT_CHARACTERS, MAX_VALUE_BYTES, SECRET_KEY_RE
 from .envpolicy import shown
 from .errors import IMPORT_INVALID, SecretsError
@@ -502,7 +503,7 @@ def _included_note(document: list[Any]) -> str | None:
     return (
         f"{count} {noun} delivered by an include in the exported folder "
         f"({shown(included, LISTED_KEYS)}); {pronoun} of this folder. To share them instead, "
-        "keep them in their own folder and run rvs secrets include add."
+        f"keep them in their own folder and run {COMMAND} secrets include add."
     )
 
 
