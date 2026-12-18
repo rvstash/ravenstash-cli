@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 from .. import config as cfg_mod
 from .. import output
+from ..identity import COMMAND
 from ..subprocesses import find_program
 from . import credential_config, gitlocal, meta
 from .errors import GIT_FAILED, CodeError, UsageError
@@ -44,11 +45,12 @@ UNKNOWN_GIT_HOST = "UnknownGitHost"
 TEMPORARY_INSTALLATION = "TemporaryInstallation"
 CREDENTIAL_HELPER_NOT_FOUND = "CredentialHelperNotFound"
 INSTALL_HINT = (
-    "Install rvs (https://docs.ravenstash.com/cli/overview/), then run "
-    "`rvs auth setup-git` with the installed rvs."
+    f"Install {COMMAND} (https://docs.ravenstash.com/cli/overview/), then run "
+    f"`{COMMAND} auth setup-git` with the installed {COMMAND}."
 )
-# The values `rvs auth setup-git` writes: the empty helper and its own helper.
-_OWN_HELPERS = rf"^$|{HELPER_NAME}"
+# The values `rvs auth setup-git` writes: the empty helper and this channel's
+# helper, never another channel's.
+_OWN_HELPERS = rf"^$|{credential_config.HELPER_VALUE_PATTERN}"
 _HTTP_PATH_VALUE = "true"
 # Profile names that need no quoting in the shell snippet git runs.
 _PLAIN_ARGUMENT = re.compile(r"[A-Za-z0-9._@%+=:,/-]+")

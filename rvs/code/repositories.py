@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from .. import output
+from ..identity import COMMAND
 from . import gitlocal
 from .errors import INVALID_RESPONSE, CodeError, UsageError
 from .fields import full_name
@@ -121,7 +122,7 @@ def advise_git_setup(url: str) -> None:
     if base is None or gitlocal.rvs_helper_configured(base):
         return
     output.note(
-        f"Git does not sign in to {base} with rvs yet; run `rvs auth setup-git` for private "
+        f"Git does not sign in to {base} with {COMMAND} yet; run `{COMMAND} auth setup-git` for private "
         "Git repositories (public ones clone without it)."
     )
 

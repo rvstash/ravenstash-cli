@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from rvs import config as cfg_mod
 from rvs import output
 from rvs.cli import app
 from rvs.code import credential_config, gitlocal, setup_git
+from rvs.identity import CHANNELS
 from typer.testing import CliRunner
 
 
@@ -150,6 +152,18 @@ def test_unset_removes_exactly_the_entries(code_env: CodeEnv, install: Path) -> 
     assert "[user]" in code_env.git_config.read_text(encoding="utf-8")
     # Nothing left to remove is not an error.
     assert invoke("--unset").exit_code == 0
+
+
+def test_unset_and_rerun_keep_another_channels_helper(code_env: CodeEnv, install: Path) -> None:
+    other = "!'/opt/insiders/bin/git-credential-rvs-insiders'"
+    assert credential_config.HELPER_NAME == "git-credential-rvs"
+    git_config("--global", "--add", f"credential.{INTERNAL_HOST}.helper", other)
+
+    assert invoke("--host", "git.rvsta.sh").exit_code == 0
+    assert f"credential.{INTERNAL_HOST}.helper {other}" in credential_entries()
+    assert invoke("--unset").exit_code == 0
+
+    assert credential_entries() == [f"credential.{INTERNAL_HOST}.helper {other}"]
 
 
 def test_unset_keeps_a_use_http_path_set_to_another_value(code_env: CodeEnv, install: Path) -> None:
@@ -677,6 +691,34 @@ def test_url_applies_with_ports() -> None:
     assert credential_config.url_applies("http://localhost:6021", "http://localhost:6021")
     assert not credential_config.url_applies("http://localhost", "http://localhost:6021")
     assert credential_config.url_applies("http://localhost:80", "http://localhost")
+
+
+@pytest.mark.parametrize("channel", sorted(CHANNELS))
+def test_a_channel_recognizes_only_its_own_helper(channel: str) -> None:
+    own = CHANNELS[channel].git_credential_helper
+    others = {names.git_credential_helper for names in CHANNELS.values()} - {own}
+    pattern = re.compile(credential_config.helper_value_pattern(own))
+
+    for value in (
+        f"!'/home/ann/.local/bin/{own}'",
+        f"!'/home/ann/.local/bin/{own}' --profile ci",
+        f"!'C:/Users/Ann/AppData/Local/Programs/Ravenstash/{own}.exe'",
+        f"/usr/local/bin/rvs {own}",
+        f"!{own}",
+    ):
+        assert pattern.search(value), value
+    for value in (
+        *(f"!'/home/ann/.local/bin/{other}'" for other in others),
+        f"!'/home/ann/.local/bin/{own}-old'",
+        "osxkeychain",
+        "",
+    ):
+        assert not pattern.search(value), value
+
+
+def test_the_helper_pattern_takes_only_plain_names() -> None:
+    with pytest.raises(ValueError, match="unexpected Git credential helper name"):
+        credential_config.helper_value_pattern("git-credential-rvs.*")
 
 
 def test_effective_helpers_follow_git_order() -> None:

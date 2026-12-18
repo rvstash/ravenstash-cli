@@ -11,15 +11,35 @@ advises with it.
 """
 
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from ..identity import GIT_CREDENTIAL_HELPER
 from ..subprocesses import find_program
 from .hostconfig import base_url_origin
 
 
-HELPER_NAME = "git-credential-rvs"
+def helper_value_pattern(name: str) -> str:
+    """A pattern for the helper values that run the Git credential helper *name*.
+
+    It matches *name* as a whole executable name: after the start, a path, a
+    quote, ``!``, or a space, and before a quote, a space, or the end, with an
+    optional ``.exe``. So ``git-credential-rvs`` never matches
+    ``git-credential-rvs-insiders``. The text is also a POSIX extended regular
+    expression, which `rvs auth setup-git` hands to `git config` as a value
+    pattern.
+    """
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        raise ValueError(f"unexpected Git credential helper name {name!r}")
+    return rf"""(^|[/'"! ]){name}(\.exe)?('|"|$| )"""
+
+
+# This channel's helper: git-credential-rvs, or git-credential-rvs-insiders.
+HELPER_NAME = GIT_CREDENTIAL_HELPER
+HELPER_VALUE_PATTERN = helper_value_pattern(HELPER_NAME)
+_HELPER_VALUE = re.compile(HELPER_VALUE_PATTERN)
 # git's own deadline would be far longer; the hook must never wait on it.
 _TIMEOUT_SECONDS = 5
 
@@ -45,7 +65,8 @@ class HelperEntry:
 
     @property
     def is_rvs(self) -> bool:
-        return HELPER_NAME in self.value
+        """Whether this entry runs this channel's Git credential helper."""
+        return _HELPER_VALUE.search(self.value) is not None
 
 
 def parse_entries(listing: str) -> list[HelperEntry]:

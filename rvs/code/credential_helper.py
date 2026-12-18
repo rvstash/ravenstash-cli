@@ -19,13 +19,14 @@ neither prompts nor asks another helper.
 import sys
 from typing import IO
 
+from ..identity import COMMAND, GIT_CREDENTIAL_HELPER
 from . import hostconfig
 
 
-USAGE = "usage: git-credential-rvs [--profile NAME] get|store|erase"
+USAGE = f"usage: {GIT_CREDENTIAL_HELPER} [--profile NAME] get|store|erase"
 HELP = f"""{USAGE}
 
-The Git credential helper of rvs. `rvs auth setup-git` configures git to run it
+The Git credential helper of {COMMAND}. `{COMMAND} auth setup-git` configures git to run it
 for the Ravenstash Git hosts; git runs it, people do not. For `get`, it prints a
 short-lived Git token on stdout and stores nothing.
 """

@@ -16,6 +16,7 @@ import os
 from datetime import datetime
 from typing import IO, TYPE_CHECKING, Any
 
+from ..identity import COMMAND
 from .credential_helper import Request, fail, first
 
 
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 _MAX_CHALLENGE = 4096
 NOT_FOUND = "Git repository not found or no access"
 NO_PATH = (
-    "git did not send the Git repository's path; run `rvs auth setup-git` to configure "
+    f"git did not send the Git repository's path; run `{COMMAND} auth setup-git` to configure "
     "the credential helper (it sets credential.useHttpPath)"
 )
 INVALID_ANSWER = "Ravenstash returned an unexpected answer to the Git token request"
