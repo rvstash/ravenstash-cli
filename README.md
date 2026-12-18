@@ -128,7 +128,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: rvstash/setup-ravenstash@FULL_COMMIT_SHA # v0.3.1
         with:
-          version: "0.23.1"
+          version: "0.24.0"
           auth: oidc
           workload: wk_7d2mq4xp
       - run: rvs uv sync --rvs-target platform/packages
@@ -140,7 +140,7 @@ GitLab CI on GitLab.com, with the [`ravenstash/setup-ravenstash`](https://gitlab
 include:
   - component: $CI_SERVER_FQDN/ravenstash/setup-ravenstash/setup@0.1.0
     inputs:
-      version: "0.23.1"
+      version: "0.24.0"
       auth: oidc
       workload: wk_7d2mq4xp
 
