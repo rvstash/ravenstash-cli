@@ -139,7 +139,12 @@ assert loaded == [], loaded
         check=False,
         capture_output=True,
         text=True,
-        env=dict(os.environ),
+        # Without the variables that make Typer style help for a terminal.
+        env={
+            key: value
+            for key, value in os.environ.items()
+            if key not in {"GITHUB_ACTIONS", "FORCE_COLOR", "PY_COLORS"}
+        },
     )
 
     assert result.returncode == 0, result.stderr

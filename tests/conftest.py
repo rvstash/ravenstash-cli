@@ -1,6 +1,7 @@
 """Shared test isolation."""
 
 import pytest
+import typer.rich_utils
 from code_support import CodeEnv
 from mesh_support import MeshEnv
 from rvs import client, output
@@ -22,6 +23,17 @@ def _fresh_http_client():
     client.close_http_client()
     yield
     client.close_http_client()
+
+
+@pytest.fixture(autouse=True)
+def _plain_help(monkeypatch):
+    """Render help as plain text on every runner.
+
+    Typer forces a terminal, and with it ANSI styles, when GITHUB_ACTIONS,
+    FORCE_COLOR or PY_COLORS is set, so help assertions passed locally and
+    failed in CI.
+    """
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
 
 
 @pytest.fixture(autouse=True)
