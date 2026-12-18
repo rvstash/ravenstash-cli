@@ -3,7 +3,8 @@ run-name: "${{ github.event_name == 'pull_request' && format('CI · PR #{0} · {
 
 on:
   push:
-    branches: [main]
+    # insiders takes only fast-forwards and merges, never pull requests.
+    branches: [main, insiders]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -289,8 +290,9 @@ jobs:
           shellcheck \
             packaging/repository/*.sh \
             packaging/install.sh \
+            packaging/install-insiders.sh \
             packaging/scripts/common.sh
-          bash -n packaging/repository/*.sh packaging/install.sh packaging/scripts/*.sh
+          bash -n packaging/repository/*.sh packaging/install.sh packaging/install-insiders.sh packaging/scripts/*.sh
           python3 -m compileall -q packaging/repository packaging/scripts
           python3 -m unittest discover -s packaging/repository/tests
       - name: Validate pinned APT public key

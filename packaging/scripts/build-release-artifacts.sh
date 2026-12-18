@@ -13,11 +13,17 @@ STEM="$RAVENSTASH_CLI_ASSET_STEM"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || echo 0)}"
 
 packaging/scripts/build-pyinstaller.sh
-RAVENSTASH_CLI_VERSION="$VERSION" RAVENSTASH_CLI_ARCH="$ARCH" packaging/scripts/build-deb.sh
+if [[ "$RAVENSTASH_CLI_CHANNEL" == stable ]]; then
+  RAVENSTASH_CLI_VERSION="$VERSION" RAVENSTASH_CLI_ARCH="$ARCH" packaging/scripts/build-deb.sh
+fi
 RAVENSTASH_CLI_VERSION="$VERSION" RAVENSTASH_CLI_ARCH="$ARCH" packaging/scripts/build-tarball.sh
 # Exercise the bundle and unpack the archive exactly as `rvs update --apply` does.
 uv run --no-sync python packaging/scripts/smoke_portable.py \
   "build/release/${STEM}-v${VERSION}-linux-${ARCH}"
+# Other channels ship the portable archive alone: no package, installer, or SBOM.
+if [[ "$RAVENSTASH_CLI_CHANNEL" != stable ]]; then
+  exit 0
+fi
 
 mkdir -p dist/release
 cp "dist/packages/${RAVENSTASH_CLI_PACKAGE}_${VERSION}_${ARCH}.deb" dist/release/

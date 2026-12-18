@@ -1,0 +1,273 @@
+name: insiders-build
+run-name: Insiders build · ${{ inputs.source_sha || 'insiders tip' }}
+
+# Builds rvs-insiders from a commit of the insiders branch. The output is an
+# unsigned GitHub Actions artifact with a build-provenance attestation, kept for
+# 30 days; nothing is tagged, signed, or published. Install it with
+# packaging/install-insiders.sh or packaging/install-insiders.ps1.
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact 40-character insiders commit to build; empty builds the insiders tip
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Select the insiders commit
+    runs-on: ubuntu-24.04
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      # The workflow's own commit on main, with every branch for the checks below.
+      - name: Check out the workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate the source and derive its version
+        id: source
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          # Re-running every job would resolve the insiders tip again and mix
+          # two commits in one run; re-run failed jobs or dispatch a new run.
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo "::error::dispatch a new run instead of re-running every job"
+            exit 1
+          fi
+          tip="$(git rev-parse refs/remotes/origin/insiders)"
+          source_sha="${REQUESTED_SHA:-$tip}"
+          if [[ ! "$source_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_sha must be a full 40-character commit"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$source_sha" "$tip"; then
+            echo "::error::$source_sha is not on the insiders branch"
+            exit 1
+          fi
+          released="$(
+            git show "$source_sha:pyproject.toml" \
+              | python3 -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["project"]["version"])'
+          )"
+          # Order every insiders build after the stable release it builds on.
+          base="$(python3 packaging/scripts/prepare_test_build.py next-minor "$released")"
+          version="$(
+            python3 packaging/scripts/prepare_test_build.py derive \
+              "$base" "$source_sha" "$GITHUB_RUN_ID"
+          )"
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Insiders build"
+            echo
+            echo "- Source: \`$source_sha\` (insiders tip: \`$tip\`)"
+            echo "- Version: \`$version\`"
+            echo "- Retention: 30 days"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  linux-amd64:
+    name: Build · Linux · amd64
+    needs: prepare
+    uses: ./.github/workflows/_build-release-target.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      version_override: ${{ needs.prepare.outputs.version }}
+      channel: insiders
+      artifact_prefix: ravenstash-cli-insiders-target
+      target: linux-amd64
+      runner: ubuntu-24.04
+      kind: glibc
+      architecture: amd64
+      artifact_paths: dist/release/ravenstash-cli-insiders-v${{ needs.prepare.outputs.version }}-linux-amd64.tar.gz
+
+  linux-arm64:
+    name: Build · Linux · arm64
+    needs: prepare
+    uses: ./.github/workflows/_build-release-target.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      version_override: ${{ needs.prepare.outputs.version }}
+      channel: insiders
+      artifact_prefix: ravenstash-cli-insiders-target
+      target: linux-arm64
+      runner: ubuntu-24.04-arm
+      kind: glibc
+      architecture: arm64
+      artifact_paths: dist/release/ravenstash-cli-insiders-v${{ needs.prepare.outputs.version }}-linux-arm64.tar.gz
+
+  macos-arm64:
+    name: Build · macOS · Apple Silicon
+    needs: prepare
+    uses: ./.github/workflows/_build-release-target.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      version_override: ${{ needs.prepare.outputs.version }}
+      channel: insiders
+      artifact_prefix: ravenstash-cli-insiders-target
+      target: macos-arm64
+      runner: macos-15
+      kind: portable
+      architecture: arm64
+      artifact_paths: dist/release/ravenstash-cli-insiders-v${{ needs.prepare.outputs.version }}-macos-arm64.tar.gz
+
+  macos-amd64:
+    name: Build · macOS · Intel
+    needs: prepare
+    uses: ./.github/workflows/_build-release-target.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      version_override: ${{ needs.prepare.outputs.version }}
+      channel: insiders
+      artifact_prefix: ravenstash-cli-insiders-target
+      target: macos-amd64
+      runner: macos-15-intel
+      kind: portable
+      architecture: amd64
+      artifact_paths: dist/release/ravenstash-cli-insiders-v${{ needs.prepare.outputs.version }}-macos-amd64.tar.gz
+
+  windows-amd64:
+    name: Build · Windows · x64
+    needs: prepare
+    uses: ./.github/workflows/_build-release-target.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      version_override: ${{ needs.prepare.outputs.version }}
+      channel: insiders
+      artifact_prefix: ravenstash-cli-insiders-target
+      target: windows-amd64
+      runner: windows-2022
+      kind: portable
+      architecture: amd64
+      artifact_paths: dist/release/ravenstash-cli-insiders-v${{ needs.prepare.outputs.version }}-windows-amd64.zip
+
+  attest:
+    name: Attest and keep the insiders build
+    needs:
+      - prepare
+      - linux-amd64
+      - linux-arm64
+      - macos-arm64
+      - macos-amd64
+      - windows-amd64
+    runs-on: ubuntu-24.04
+    # This job never checks out or runs source code: it only hashes, attests,
+    # and uploads the archives the build jobs produced.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the target archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ravenstash-cli-insiders-target-*-${{ needs.prepare.outputs.source_sha }}
+          path: build/targets
+          merge-multiple: true
+      - name: Assemble the build inventory
+        env:
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          install -d build/insiders
+          while IFS= read -r -d '' source; do
+            filename="$(basename "$source")"
+            test ! -e "build/insiders/$filename"
+            install -m 0644 "$source" "build/insiders/$filename"
+          done < <(find build/targets -type f -print0)
+          test "$(find build/insiders -type f | wc -l)" -eq 5
+          printf '%s\n' \
+            "source_repository=${GITHUB_REPOSITORY}" \
+            "source_sha=${SOURCE_SHA}" \
+            "version=${VERSION}" \
+            "insiders_build_run_id=${GITHUB_RUN_ID}" \
+            "insiders_build_run_attempt=${GITHUB_RUN_ATTEMPT}" \
+            "insiders_build_workflow=.github/workflows/insiders-build.yml" \
+            "expires_after_days=30" \
+            > build/insiders/source-identity.txt
+          (
+            cd build/insiders
+            find . -maxdepth 1 -type f -printf '%f\n' \
+              | LC_ALL=C sort | xargs sha256sum > "ravenstash-cli-insiders-v${VERSION}-checksums.txt"
+          )
+      # The build jobs ran insiders source code, so check here, without running
+      # any of it, that each archive holds only insiders commands.
+      - name: Check the archives hold only insiders commands
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          for target in linux-amd64 linux-arm64 macos-arm64 macos-amd64 windows-amd64; do
+            root="ravenstash-cli-insiders-v${VERSION}-${target}"
+            if [[ "$target" == windows-* ]]; then
+              archive="build/insiders/${root}.zip"
+              suffix=".exe"
+              members="$(unzip -Z1 "$archive")"
+            else
+              archive="build/insiders/${root}.tar.gz"
+              suffix=""
+              members="$(tar -tzf "$archive")"
+              # Like the updater, accept regular files and directories only.
+              listing="$(tar -tvzf "$archive")"
+              if grep -qv '^[-d]' <<<"$listing"; then
+                fail "$archive holds a link or a special file"
+              fi
+            fi
+            launcher=0
+            while IFS= read -r member; do
+              member="${member%/}"
+              [[ "$member" == "$root" ]] && continue
+              [[ "$member" == "$root/"* ]] || fail "$archive has $member outside $root"
+              name="${member#"$root/"}"
+              [[ "$name" == */* ]] && continue
+              case "$name" in
+                README.md | LICENSE | NOTICE | _internal) ;;
+                "rvs-insiders${suffix}") launcher=1 ;;
+                *"-rvs-insiders${suffix}") ;;
+                *) fail "$archive has an unexpected top-level file: $name" ;;
+              esac
+            done <<<"$members"
+            [[ "$launcher" == 1 ]] || fail "$archive has no rvs-insiders${suffix} launcher"
+          done
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            build/insiders/*.tar.gz
+            build/insiders/*.zip
+            build/insiders/*-checksums.txt
+            build/insiders/source-identity.txt
+      - name: Upload the insiders build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ravenstash-cli-insiders-build-${{ needs.prepare.outputs.version }}
+          path: build/insiders/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Show the install commands
+        run: |
+          {
+            echo
+            echo "### Install"
+            echo
+            echo '```bash'
+            echo "curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/packaging/install-insiders.sh | bash -s -- ${GITHUB_RUN_ID}"
+            echo '```'
+            echo
+            echo '```powershell'
+            echo "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/packaging/install-insiders.ps1))) -RunId ${GITHUB_RUN_ID}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

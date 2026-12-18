@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
@@ -8,6 +9,9 @@ from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
 ROOT = Path.cwd()
 IS_WINDOWS = os.name == "nt"
+# The release channel's launcher names the executable and the bundle directory.
+sys.path.insert(0, str(ROOT / "packaging" / "scripts"))
+from release_identity import COMMAND  # noqa: E402
 
 
 def _metadata(package: str):
@@ -99,7 +103,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="rvs",
+    name=COMMAND,
     debug=False,
     bootloader_ignore_signals=False,
     strip=not IS_WINDOWS,
@@ -118,5 +122,5 @@ coll = COLLECT(
     strip=not IS_WINDOWS,
     upx=True,
     upx_exclude=[],
-    name="rvs",
+    name=COMMAND,
 )

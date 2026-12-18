@@ -21,14 +21,20 @@ SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" PYTHONHASHSEED=1 "$PYINSTALLER_BIN" 
   --workpath build/pyinstaller \
   packaging/pyinstaller/rvs.spec
 
-ln -sfn rvs dist/pyinstaller/rvs/ravenstash
-ln -sfn rvs dist/pyinstaller/rvs/docker-credential-rvs
-dist/pyinstaller/rvs/rvs --version
-dist/pyinstaller/rvs/rvs --help >/dev/null
-dist/pyinstaller/rvs/ravenstash --version
-test -x dist/pyinstaller/rvs/docker-credential-rvs
+for alias in "${RAVENSTASH_CLI_ALIASES[@]}"; do
+  ln -sfn "$RAVENSTASH_CLI_COMMAND" "$FROZEN_BUNDLE/$alias"
+done
+"$FROZEN_BUNDLE/$RAVENSTASH_CLI_COMMAND" --version
+"$FROZEN_BUNDLE/$RAVENSTASH_CLI_COMMAND" --help >/dev/null
+for alias in "${RAVENSTASH_CLI_ALIASES[@]}"; do
+  test -x "$FROZEN_BUNDLE/$alias"
+  # Credential helpers speak their own protocol; every other alias is the CLI.
+  if [[ "$alias" != *-credential-* ]]; then
+    "$FROZEN_BUNDLE/$alias" --version
+  fi
+done
 
-if ! find dist/pyinstaller/rvs -maxdepth 2 -type f -name 'libpython3.14.so*' \
+if ! find "$FROZEN_BUNDLE" -maxdepth 2 -type f -name 'libpython3.14.so*' \
   -print -quit | grep -q .; then
   echo "error: frozen launcher does not identify a Python 3.14 runtime" >&2
   exit 1

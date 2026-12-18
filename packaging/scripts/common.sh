@@ -7,6 +7,12 @@ cd "$ROOT"
 # Every package, asset, and storage name comes from the release identity.
 # shellcheck source=../identity.env disable=SC1091
 source "$ROOT/packaging/identity.env"
+# The channel's executables: the launcher first, then the names that run it.
+IFS=, read -r -a RAVENSTASH_CLI_EXECUTABLE_NAMES <<<"$RAVENSTASH_CLI_EXECUTABLES"
+# shellcheck disable=SC2034 # Used by the scripts that source this file.
+RAVENSTASH_CLI_ALIASES=("${RAVENSTASH_CLI_EXECUTABLE_NAMES[@]:1}")
+# shellcheck disable=SC2034
+FROZEN_BUNDLE="dist/pyinstaller/${RAVENSTASH_CLI_COMMAND}"
 
 require_cmd() {
   local name="$1"

@@ -651,10 +651,13 @@ def test_release_slot_check_accepts_candidate_tag(tmp_path: Path) -> None:
     assert result.returncode == 0
 
 
-def test_ci_only_tracks_main() -> None:
+def test_ci_tracks_main_and_the_insiders_branch() -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    triggers = yaml.safe_load(workflow)[True]
 
-    assert workflow.count("branches: [main]") == 2
+    # Pull requests target main; insiders takes fast-forwards and merges only.
+    assert triggers["push"] == {"branches": ["main", "insiders"]}
+    assert triggers["pull_request"]["branches"] == ["main"]
     assert "release/v" not in workflow
 
 
@@ -749,7 +752,8 @@ def test_frozen_bundle_dispatches_docker_credential_helper() -> None:
     assert "from rvs.entrypoint import main" in entrypoint
     assert "Path(sys.argv[0]).stem == CREDENTIAL_HELPER" in shared_entrypoint
     assert identity.CREDENTIAL_HELPER == "docker-credential-rvs"
-    assert "dist/pyinstaller/rvs/docker-credential-rvs" in build
+    assert identity.CREDENTIAL_HELPER in identity.EXECUTABLES[1:]
+    assert 'ln -sfn "$RAVENSTASH_CLI_COMMAND" "$FROZEN_BUNDLE/$alias"' in build
 
 
 def _gnu_tar_is_available() -> bool:
@@ -845,7 +849,7 @@ def test_portable_archive_builds_copy_aliases_and_run_the_updater_extraction() -
         assert link_call not in portable
         assert link_call not in tarball
     assert "_copy_alias(executable, bundle" in portable
-    assert 'install -m 0755 "$STAGING/rvs" "$STAGING/$alias"' in tarball
+    assert 'install -m 0755 "$STAGING/$RAVENSTASH_CLI_COMMAND" "$STAGING/$alias"' in tarball
     assert "contains members that are not regular files or directories" in tarball
     # Every target unpacks its own archive with the updater before it is handed off.
     assert "extracted = extract_release(archive," in smoke
