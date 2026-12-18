@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx2 as httpx
 
 from .. import output
+from ..identity import COMMAND, HOME_DIRECTORY, HOME_ENVIRONMENT
 from ..paths import rvs_home
 from ..subprocesses import child_environment
 
@@ -224,14 +225,14 @@ def write_shim(
         if windows:
             script = (
                 "@echo off\r\n"
-                f'for /f "delims=" %%i in (\'rvs runtime which "{runtime_kind}"{version_arg} '
+                f'for /f "delims=" %%i in (\'{COMMAND} runtime which "{runtime_kind}"{version_arg} '
                 f'--executable "{name}"\') do set "RVS_RUNTIME_TARGET=%%i"\r\n'
                 '"%RVS_RUNTIME_TARGET%" %*\r\n'
             )
         else:
             script = (
                 "#!/bin/sh\n"
-                f'target="$(rvs runtime which "{runtime_kind}"{version_arg} '
+                f'target="$({COMMAND} runtime which "{runtime_kind}"{version_arg} '
                 f'--executable "{name}")" || exit $?\n'
                 'exec "$target" "$@"\n'
             )
@@ -248,14 +249,14 @@ def write_env_file() -> None:
     """Write (or overwrite) ~/.rvs/env — a shell snippet adding rvs shims to PATH."""
     RVS_DIR.mkdir(parents=True, exist_ok=True)
     ENV_FILE.write_text(
-        "# rvs managed runtimes — source this in ~/.bashrc or ~/.zshrc\n"
-        'export RVS_HOME="$HOME/.rvs"\n'
-        'export PATH="$RVS_HOME/shims:$PATH"\n',
+        f"# {COMMAND} managed runtimes — source this in ~/.bashrc or ~/.zshrc\n"
+        f'export {HOME_ENVIRONMENT}="$HOME/{HOME_DIRECTORY}"\n'
+        f'export PATH="${HOME_ENVIRONMENT}/shims:$PATH"\n',
         encoding="utf-8",
     )
     if os.name == "nt":
         (RVS_DIR / "env.ps1").write_text(
-            '$env:RVS_HOME = Join-Path $HOME ".rvs"\n'
-            '$env:PATH = "$env:RVS_HOME\\shims;$env:PATH"\n',
+            f'$env:{HOME_ENVIRONMENT} = Join-Path $HOME "{HOME_DIRECTORY}"\n'
+            f'$env:PATH = "$env:{HOME_ENVIRONMENT}\\shims;$env:PATH"\n',
             encoding="utf-8",
         )

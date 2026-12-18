@@ -9,7 +9,7 @@ from .account.commands import app as account_app
 from .artifacts.commands import app as artifacts_app
 from .auth.commands import app as auth_app
 from .auth.commands import profile_app
-from .identity import PACKAGE_NAME, PRODUCT_NAME
+from .identity import COMMAND, PACKAGE_NAME, PRODUCT_NAME
 from .installations import Installation, write_receipt
 from .integrations.commands import app as integration_app
 from .native import commands as native_commands
@@ -60,7 +60,7 @@ class CategorizedHelpGroup(TyperGroup):
 
 
 app = typer.Typer(
-    name="rvs",
+    name=COMMAND,
     cls=CategorizedHelpGroup,
     help="Ravenstash developer CLI.",
     no_args_is_help=False,

@@ -52,6 +52,33 @@ def _isolated_apt(monkeypatch: Any, tmp_path: Path) -> None:
     monkeypatch.setattr(update_mod, "_channel_manifest", lambda: None)
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["update"],
+        ["update", "--apply", "--yes"],
+        ["update", "--to", "v0"],
+        ["update", "--candidate", "0.16.0rc1"],
+    ],
+)
+def test_insiders_build_never_updates_or_inspects_the_stable_installation(
+    monkeypatch: Any, arguments: list[str]
+) -> None:
+    def stable_state() -> tuple[str, str]:
+        raise AssertionError("an insiders build must not read the stable APT state")
+
+    monkeypatch.setattr(update_mod, "INSIDERS", True)
+    monkeypatch.setattr(update_mod, "COMMAND", "rvs-insiders")
+    monkeypatch.setattr(update_mod, "_apt_versions", stable_state)
+    monkeypatch.setattr(update_mod, "_portable_update", stable_state)
+
+    result = runner.invoke(app, arguments)
+
+    assert result.exit_code == 1
+    assert "rvs-insiders is an insiders build and does not update itself" in result.output
+    assert "insiders install script" in result.output
+
+
 def test_update_reports_new_apt_candidate(monkeypatch: Any) -> None:
     monkeypatch.setattr(update_mod, "_apt_versions", lambda: ("0.16.3", "0.16.4"))
     monkeypatch.setattr(update_mod, "_upgrade_available", lambda installed, candidate: True)

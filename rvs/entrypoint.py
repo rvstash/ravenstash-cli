@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-from .identity import PACKAGE_NAME, PRODUCT_NAME
+from .identity import CREDENTIAL_HELPER, PACKAGE_NAME, PRODUCT_NAME
 
 
 HOOK_COMMAND = ["integration", "claude-code", "hook"]
@@ -15,7 +15,7 @@ def _version_requested(arguments: list[str]) -> bool:
 
 def main() -> None:
     """Dispatch fast, standalone paths before importing the full CLI graph."""
-    if Path(sys.argv[0]).stem == "docker-credential-rvs":
+    if Path(sys.argv[0]).stem == CREDENTIAL_HELPER:
         from .oci.credential_helper import main as credential_helper_main
 
         credential_helper_main()

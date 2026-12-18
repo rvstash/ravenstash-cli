@@ -14,6 +14,7 @@ from typing import Any
 import httpx2 as httpx
 
 from .. import output
+from ..identity import HOME_DIRECTORY
 from ..openpgp import VerificationError, keybox_signing_keys, verify_detached_with_keys
 from ._install import (
     RUNTIMES_DIR,
@@ -154,9 +155,9 @@ def install(version: str) -> Path:
     write_env_file()
     output.success(f"Node.js {full_ver} installed at {dest}")
     output.info(
-        "Add to PATH: . $HOME/.rvs/env.ps1"
+        f"Add to PATH: . $HOME/{HOME_DIRECTORY}/env.ps1"
         if platform_target.windows
-        else "Add to PATH: source ~/.rvs/env"
+        else f"Add to PATH: source ~/{HOME_DIRECTORY}/env"
     )
     return dest
 

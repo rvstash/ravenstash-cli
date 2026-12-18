@@ -5,12 +5,111 @@ published, installed, and updated. Build and release tooling reads the same
 values from ``packaging/identity.env``; the test suite keeps the two files, the
 standalone installers, and every other embedded copy in agreement.
 
-The commands (``rvs``, ``ravenstash``, ``docker-credential-rvs``), the ``rvs``
-Python package, ``RVS_*`` user environment variables, and ``~/.rvs`` are command
-contracts, not release identity, and do not belong here.
+A build belongs to one release channel. The stable channel installs ``rvs``;
+the insiders channel installs ``rvs-insiders`` beside it, built from the
+``insiders`` branch. The two never share an executable name, a state directory,
+or a keychain entry, so neither can read, migrate, or replace the other's state.
+Source trees always select the stable channel; an insiders build rewrites only
+the ``CHANNEL`` line below (``packaging/scripts/apply_channel.py``).
+
+The ``rvs`` Python package and the ``RVS_*`` environment variables that hold no
+local state (tokens, profiles, endpoints) are the same in every channel.
 """
 
-PRODUCT_NAME = "Ravenstash CLI"
+# Release channel of this build. Keep the exact form: the build rewrites it.
+CHANNEL = "stable"
+
+
+class ChannelNames:
+    """The executable, state, and asset names that differ between channels."""
+
+    __slots__ = (
+        "aliases",
+        "asset_stem",
+        "command",
+        "home_directory",
+        "home_environment",
+        "keyring_service",
+        "product_name",
+        "runtime_directory",
+    )
+
+    def __init__(
+        self,
+        *,
+        product_name: str,
+        command: str,
+        aliases: tuple[str, ...],
+        home_directory: str,
+        home_environment: str,
+        keyring_service: str,
+        runtime_directory: str,
+        asset_stem: str,
+    ) -> None:
+        self.product_name = product_name
+        # Executable users run and its aliases; the Docker credential helper
+        # is named after the command.
+        self.command = command
+        self.aliases = aliases
+        # User state: directory below the home directory and its override variable.
+        self.home_directory = home_directory
+        self.home_environment = home_environment
+        # OS keyring service of the credential store and the vault agent's
+        # runtime directory.
+        self.keyring_service = keyring_service
+        self.runtime_directory = runtime_directory
+        # Stem of the release assets and of the portable installation receipt.
+        self.asset_stem = asset_stem
+
+    @property
+    def credential_helper(self) -> str:
+        """Return the Docker credential-helper executable of this channel."""
+        return f"docker-credential-{self.command}"
+
+    @property
+    def executables(self) -> tuple[str, ...]:
+        """Return every executable a release of this channel installs."""
+        return (self.command, *self.aliases, self.credential_helper)
+
+    @property
+    def receipt_name(self) -> str:
+        """Return the receipt written beside the launcher of a portable install."""
+        return f"{self.asset_stem}-install.json"
+
+
+CHANNELS = {
+    "stable": ChannelNames(
+        product_name="Ravenstash CLI",
+        command="rvs",
+        aliases=("ravenstash",),
+        home_directory=".rvs",
+        home_environment="RVS_HOME",
+        keyring_service="rvs",
+        runtime_directory="rvs",
+        asset_stem="ravenstash-cli",
+    ),
+    "insiders": ChannelNames(
+        product_name="Ravenstash CLI Insiders",
+        command="rvs-insiders",
+        aliases=(),
+        home_directory=".rvs-insiders",
+        home_environment="RVS_INSIDERS_HOME",
+        keyring_service="rvs-insiders",
+        runtime_directory="rvs-insiders",
+        asset_stem="ravenstash-cli-insiders",
+    ),
+}
+NAMES = CHANNELS[CHANNEL]
+INSIDERS = CHANNEL == "insiders"
+
+PRODUCT_NAME = NAMES.product_name
+COMMAND = NAMES.command
+EXECUTABLES = NAMES.executables
+CREDENTIAL_HELPER = NAMES.credential_helper
+HOME_DIRECTORY = NAMES.home_directory
+HOME_ENVIRONMENT = NAMES.home_environment
+KEYRING_SERVICE = NAMES.keyring_service
+RUNTIME_DIRECTORY = NAMES.runtime_directory
 
 # GitHub repository that owns the source and the signed release assets.
 REPOSITORY = "rvstash/ravenstash-cli"
@@ -19,10 +118,12 @@ RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}"
 RELEASE_DOWNLOAD_ROOT = f"{REPOSITORY_URL}/releases/download"
 NIX_FLAKE = f"github:{REPOSITORY}"
 
-# Python project, Debian package, and Nix package and profile element.
+# Python project, Debian package, and Nix package and profile element. Every
+# channel builds the same Python project; only the stable channel publishes
+# Debian and Nix packages.
 PACKAGE_NAME = "ravenstash-cli"
 # Stem of every release asset and of the root directory in a portable archive.
-ASSET_STEM = "ravenstash-cli"
+ASSET_STEM = NAMES.asset_stem
 
 # Public release storage: the signed APT repository and channel manifest.
 RELEASES_URL = "https://releases.ravenstash.com"
@@ -38,7 +139,7 @@ APT_KEYRING_PATH = f"/etc/apt/keyrings/{KEYRING_NAME}"
 APT_SOURCE_PATH = f"/etc/apt/sources.list.d/{SOURCE_LIST_NAME}"
 
 # Receipt written beside the launcher of a portable installation.
-RECEIPT_NAME = "ravenstash-cli-install.json"
+RECEIPT_NAME = NAMES.receipt_name
 
 # Package-manager identifiers; each is completed by a release channel.
 HOMEBREW_CASK = "ravenstash-cli"
@@ -74,3 +175,13 @@ def homebrew_cask(channel: str) -> str:
 def winget_package(channel: str) -> str:
     """Return the WinGet package identifier for a release channel such as ``v0``."""
     return f"{WINGET_PACKAGE}.{channel}"
+
+
+# Names of every channel. The credential guard protects the state of all of
+# them, whichever channel runs it.
+ALL_COMMANDS = frozenset(
+    name for names in CHANNELS.values() for name in (names.command, *names.aliases)
+)
+ALL_HOME_DIRECTORIES = frozenset(names.home_directory for names in CHANNELS.values())
+ALL_HOME_ENVIRONMENTS = frozenset(names.home_environment for names in CHANNELS.values())
+ALL_KEYRING_SERVICES = frozenset(names.keyring_service for names in CHANNELS.values())

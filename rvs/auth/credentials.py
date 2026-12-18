@@ -37,7 +37,7 @@ from ..api import (
 from ..api import (
     api_url as endpoint_url,
 )
-from ..identity import PACKAGE_NAME
+from ..identity import KEYRING_SERVICE, PACKAGE_NAME
 from . import control, file_store, locks, os_keyring, stores
 from .token_format import validate_public_token
 
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_SERVICE = "rvs"
+_SERVICE = KEYRING_SERVICE
 _REFRESH_SUFFIX = ":refresh"
 _REFRESH_SKEW_SECONDS = 60
 EXPIRING_CREDENTIAL_TYPE = "expiring"
