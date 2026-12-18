@@ -16,7 +16,7 @@ import typer
 from typer.core import TyperCommand, TyperGroup
 
 from .code import CODE_COMMANDS_HIDDEN
-from .identity import PACKAGE_NAME, PRODUCT_NAME
+from .identity import COMMAND, PACKAGE_NAME, PRODUCT_NAME
 from .installations import Installation, write_receipt
 from .mesh import MESH_COMMANDS_HIDDEN
 from .native import commands as native_commands
@@ -307,7 +307,7 @@ class CategorizedHelpGroup(TyperGroup):
 
 
 app = typer.Typer(
-    name="rvs",
+    name=COMMAND,
     cls=CategorizedHelpGroup,
     help="Ravenstash developer CLI.",
     no_args_is_help=False,

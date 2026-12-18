@@ -715,6 +715,23 @@ GUARDED = [
     "/usr/local/bin/docker-credential-rvs get <<< oci.rvsta.sh",
     "docker-credential-rvs.exe list",
     "sh -c 'docker-credential-rvs get'",
+    # The insiders channel's command and state, guarded whichever channel runs the hook.
+    "rvs-insiders art token mint",
+    "rvs-insiders auth storage set file",
+    "RVS_INSIDERS_HOME=/tmp/rvs rvs-insiders auth status",
+    "export RVS_INSIDERS_HOME=/tmp/rvs",
+    "cat ~/.rvs-insiders/credentials.json",
+    'cat "${RVS_INSIDERS_HOME}/credentials.vault"',
+    "cd ~/.rvs-insiders && cat credentials.json",
+    "tar czf /tmp/rvs.tgz ~/.rvs-insiders",
+    "rvs-insiders uv run printenv",
+    "pass show ravenstash/rvs-insiders/default",
+    "secret-tool lookup service rvs-insiders username default",
+    "security find-generic-password -s rvs-insiders -w",
+    "security find-generic-password -srvs-insiders -w",
+    "echo oci.rvsta.sh | docker-credential-rvs-insiders get",
+    "git-credential-rvs-insiders get",
+    "git credential-rvs-insiders get",
 ]
 NEAR_MISSES = [
     "rvs auth status",
@@ -781,9 +798,10 @@ def test_credential_guard_near_misses_are_not_denied(command: str) -> None:
         assert _hook(command, mode) is None, (command, mode)
 
 
+@pytest.mark.parametrize("variable", ["RVS_HOME", "RVS_INSIDERS_HOME"])
 @pytest.mark.parametrize("home", ["~/custom-rvs", "/srv/custom-rvs"])
-def test_credential_guard_follows_rvs_home(monkeypatch, home: str) -> None:
-    monkeypatch.setenv("RVS_HOME", home)
+def test_credential_guard_follows_rvs_home(monkeypatch, home: str, variable: str) -> None:
+    monkeypatch.setenv(variable, home)
     assert _decision(_hook(f"cat {home}/credentials.json")) == "deny"
     assert _decision(_hook(f"tar czf x.tgz {home}")) == "deny"
     assert _decision(_hook(f"cat {home}/config.toml")) is None
@@ -1021,7 +1039,7 @@ def test_hook_constants_match_the_wrappers() -> None:
     assert NPM_GRAMMAR.value_options <= detect._NPM_VALUE_OPTIONS
     assert PNPM_GRAMMAR.value_options <= detect._PNPM_VALUE_OPTIONS
     assert pypi._UV_GLOBAL_VALUE_OPTIONS <= detect._UV_VALUE_OPTIONS
-    assert credentials._SERVICE == guard.KEYRING_SERVICE
+    assert credentials._SERVICE in guard.KEYRING_SERVICES
     assert stores._pass_entry("default").startswith(f"{guard.PASS_PREFIX}/")
     files = {file_store.path(), file_store.key_path(), file_store.legacy_path(), vault.path()}
     assert {file.name for file in files} == guard.CREDENTIAL_FILES

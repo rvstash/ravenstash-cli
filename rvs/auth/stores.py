@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..identity import KEYRING_SERVICE
 from ..subprocesses import child_environment, find_program
 from . import file_store, os_keyring, vault
 
@@ -150,7 +151,7 @@ def pass_status() -> StoreStatus:
 
 def _pass_entry(account: str) -> str:
     encoded = base64.urlsafe_b64encode(account.encode("utf-8")).decode("ascii").rstrip("=")
-    return f"ravenstash/rvs/{encoded}"
+    return f"ravenstash/{KEYRING_SERVICE}/{encoded}"
 
 
 def _pass_environment() -> dict[str, str]:

@@ -18,6 +18,7 @@ from .common import (
     positionals,
     remove_value_options,
 )
+from .pin import PinSource, npm_pin_source
 
 
 if TYPE_CHECKING:
@@ -302,12 +303,17 @@ class Npm(NativeAdapter):
             append_native_options(cmd, ["--registry", registry_url], native_arg_start)
         env["NPM_CONFIG_REGISTRY"] = registry_url
         inject_npm_auth(env, [registry_url], route.package_token, "NPM_CONFIG_")
+        for scoped_url, token in route.scoped_tokens:
+            inject_npm_auth(env, [scoped_url], token, "NPM_CONFIG_")
         if isolate:
             write_empty_npmrc_files(env, temp_dir)
 
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
         del argv
         return npmrc_files(env)
+
+    def pin_source(self, argv: list[str]) -> PinSource | None:
+        return npm_pin_source(self.project_dir(argv))
 
     def project_dir(self, argv: list[str]) -> Path:
         return Path(arg_value(argv, "--prefix") or Path.cwd()).resolve()

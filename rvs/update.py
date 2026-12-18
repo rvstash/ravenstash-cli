@@ -25,6 +25,8 @@ from .identity import (
     APT_KEYRING_PATH,
     APT_REPOSITORY_URL,
     APT_SOURCE_PATH,
+    COMMAND,
+    INSIDERS,
     NIX_FLAKE,
     PACKAGE_NAME,
     debian_package_name,
@@ -640,6 +642,13 @@ def update(
     ),
 ) -> None:
     """Check for a Ravenstash CLI update, or install it with --apply."""
+    if INSIDERS:
+        # Insiders builds are not published through the stable channels; every
+        # path below would inspect or replace the stable installation instead.
+        output.fatal(
+            f"{COMMAND} is an insiders build and does not update itself. "
+            "Rerun the insiders install script to install the newest build."
+        )
     if yes and not apply:
         output.fatal("--yes requires --apply.")
     if candidate is not None and to is not None:

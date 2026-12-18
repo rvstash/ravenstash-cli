@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import httpx2 as httpx
 
 from .. import output
+from ..identity import HOME_DIRECTORY
 from ._install import (
     RUNTIMES_DIR,
     download,
@@ -122,10 +123,10 @@ def install(version: str) -> Path:
     output.success(f"Java {semver} (Temurin) installed at {dest}")
     if platform_target.windows:
         output.info(f"Set JAVA_HOME: $env:JAVA_HOME = '{dest}'")
-        output.info("Add to PATH: . $HOME/.rvs/env.ps1")
+        output.info(f"Add to PATH: . $HOME/{HOME_DIRECTORY}/env.ps1")
     else:
         output.info(f"Set JAVA_HOME: export JAVA_HOME={dest}")
-        output.info("Add to PATH: source ~/.rvs/env")
+        output.info(f"Add to PATH: source ~/{HOME_DIRECTORY}/env")
     return dest
 
 

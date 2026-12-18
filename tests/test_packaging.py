@@ -12,6 +12,7 @@ import pytest
 import yaml
 from packaging.markers import Marker
 from packaging.utils import canonicalize_name
+from rvs import identity
 from rvs.portable_update import extract_release
 
 
@@ -747,8 +748,10 @@ def test_frozen_bundle_dispatches_the_credential_helpers() -> None:
     build = (ROOT / "packaging" / "scripts" / "build-pyinstaller.sh").read_text(encoding="utf-8")
 
     assert "from rvs.entrypoint import main" in entrypoint
-    assert 'Path(sys.argv[0]).stem == "docker-credential-rvs"' in shared_entrypoint
-    assert 'Path(sys.argv[0]).stem == "git-credential-rvs"' in shared_entrypoint
+    assert "Path(sys.argv[0]).stem == CREDENTIAL_HELPER" in shared_entrypoint
+    assert identity.CREDENTIAL_HELPER == "docker-credential-rvs"
+    assert "Path(sys.argv[0]).stem == GIT_CREDENTIAL_HELPER" in shared_entrypoint
+    assert identity.GIT_CREDENTIAL_HELPER == "git-credential-rvs"
     assert "dist/pyinstaller/rvs/docker-credential-rvs" in build
     assert "dist/pyinstaller/rvs/git-credential-rvs" in build
 

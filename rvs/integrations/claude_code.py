@@ -19,6 +19,7 @@ import os
 import sys
 from typing import IO, TYPE_CHECKING, Any
 
+from ..identity import COMMAND
 from . import detect, guard
 
 
@@ -222,8 +223,8 @@ def pre_tool_use(
 
 _SETUP_GIT = (
     "Ravenstash: git is not set up to sign in to {hosts}, so it will fail to authenticate "
-    "over HTTPS. Ask the user to run `rvs auth setup-git` once (it needs no sign-in), then "
-    "rerun the git command. Never put a token in a remote URL."
+    f"over HTTPS. Ask the user to run `{COMMAND} auth setup-git` once (it needs no sign-in), "
+    "then rerun the git command. Never put a token in a remote URL."
 )
 
 

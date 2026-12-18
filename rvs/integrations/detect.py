@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from ..identity import ALL_COMMANDS, COMMAND
 from .shell import Command, ShellSyntaxError, Word, assignment_name, is_assignment, split
 
 
@@ -148,7 +149,8 @@ _PREFIX_VALUE_OPTIONS = {
 _PREFIX_OPERANDS = {"timeout": 1, "flock": 1, "chroot": 1}
 
 
-CLI_NAMES = frozenset({"rvs", "ravenstash"})
+# The commands of every channel (`rvs`, `ravenstash`, `rvs-insiders`).
+CLI_NAMES = ALL_COMMANDS
 # Programs that print what the program after them reads and writes.
 TRACERS = frozenset({"strace", "ltrace"})
 HELP_OPTIONS = frozenset({"--help", "-h"})
@@ -533,7 +535,7 @@ def _pip(
         return None  # It reaches no index.
     if args[sub].text == "install" and _only_archive_urls(args[sub + 1 :]):
         return context.advise("pip", _ARCHIVE_NOTE)
-    tokens = ["rvs", "pip"]
+    tokens = [COMMAND, "pip"]
     if interpreter is not None:
         tokens += ["--rvs-python", interpreter]
     return context.redirect(
@@ -596,7 +598,7 @@ def _build(context: _Context, start: int, *, exact: bool = True) -> Invocation |
     # Without isolation, build installs nothing.
     if "-n" in rest or "--no-isolation" in rest:
         return None
-    tokens = ["rvs", "python", "-m", "build", *context.raw_args(start)]
+    tokens = [COMMAND, "python", "-m", "build", *context.raw_args(start)]
     return context.redirect("build", tokens, exact=exact)
 
 
@@ -622,25 +624,25 @@ def _uv(context: _Context) -> Invocation | None:
             return None
         if _truthy(context.env.get("UV_NO_SYNC", "")):
             return None
-        return context.redirect("uv", ["rvs", "uv", *context.raw_args()], runs_code=True)
+        return context.redirect("uv", [COMMAND, "uv", *context.raw_args()], runs_code=True)
     if _uv_offline(context, [word.text for word in args]):
         return None
     texts = [word.text for word in after]
     if name == "build" and "--no-build-isolation" in texts:
         return None
     if name in _UV_INSTALLS or (name == "venv" and "--seed" in texts):
-        return context.redirect("uv", ["rvs", "uv", *context.raw_args()])
+        return context.redirect("uv", [COMMAND, "uv", *context.raw_args()])
     second = subcommand_index(after, _UV_VALUE_OPTIONS)
     action = after[second].text if second is not None else None
     if name == "pip" and action in _UV_PIP_INSTALLS:
-        return context.redirect("uv", ["rvs", "uv", *context.raw_args()])
+        return context.redirect("uv", [COMMAND, "uv", *context.raw_args()])
     if name == "tool" and action in _UV_TOOL_INSTALLS:
-        return context.redirect("uv", ["rvs", "uv", *context.raw_args()])
+        return context.redirect("uv", [COMMAND, "uv", *context.raw_args()])
     if name == "tool" and action == "run" and second is not None:
         command_at = subcommand_index(after[second + 1 :], _UV_VALUE_OPTIONS)
         if command_at is None:
             return None
-        return context.redirect("uv", ["rvs", "uv", *context.raw_args()], runs_code=True)
+        return context.redirect("uv", [COMMAND, "uv", *context.raw_args()], runs_code=True)
     return None
 
 
@@ -650,7 +652,7 @@ def _uvx(context: _Context) -> Invocation | None:
     if command_at is None or _uv_offline(context, _options_before(args, command_at)):
         return None
     return context.redirect(
-        "uvx", ["rvs", "uv", "tool", "run", *context.raw_args()], runs_code=True
+        "uvx", [COMMAND, "uv", "tool", "run", *context.raw_args()], runs_code=True
     )
 
 
@@ -673,16 +675,16 @@ def _npm(context: _Context) -> Invocation | None:
     if name in _NPM_INSTALLS or audit_fix:
         if "--offline" in options or _npm_offline(context, []):
             return None
-        return context.redirect("npm", ["rvs", "npm", *context.raw_args()])
+        return context.redirect("npm", [COMMAND, "npm", *context.raw_args()])
     if name in _NPM_EXECS:
         if _npm_offline(context, options):
             return None
-        return context.redirect("npm", ["rvs", "npm", *context.raw_args()], runs_code=True)
+        return context.redirect("npm", [COMMAND, "npm", *context.raw_args()], runs_code=True)
     if name in _NPM_INITS:
         initializer = subcommand_index(args[sub + 1 :], _NPM_VALUE_OPTIONS)
         if initializer is None or _npm_offline(context, options):
             return None
-        return context.redirect("npm", ["rvs", "npm", *context.raw_args()], runs_code=True)
+        return context.redirect("npm", [COMMAND, "npm", *context.raw_args()], runs_code=True)
     return None
 
 
@@ -709,9 +711,9 @@ def _npx(context: _Context) -> Invocation | None:
     if command_at is None:
         if not has_call:
             return None
-        return context.redirect("npx", ["rvs", "npm", "exec", *raw], runs_code=True)
+        return context.redirect("npx", [COMMAND, "npm", "exec", *raw], runs_code=True)
     option_raw = [word for word in raw[:command_at] if word != "--"]
-    tokens = ["rvs", "npm", "exec", *option_raw, "--", *raw[command_at:]]
+    tokens = [COMMAND, "npm", "exec", *option_raw, "--", *raw[command_at:]]
     return context.redirect("npx", tokens, runs_code=True)
 
 
@@ -727,18 +729,18 @@ def _pnpm(context: _Context) -> Invocation | None:
     if "--offline" in options:
         return None
     if name in _PNPM_INSTALLS:
-        return context.redirect("pnpm", ["rvs", "pnpm", *context.raw_args()])
+        return context.redirect("pnpm", [COMMAND, "pnpm", *context.raw_args()])
     if name in _PNPM_RUNS:
         if subcommand_index(args[sub + 1 :], _PNPM_VALUE_OPTIONS) is None:
             return None
-        return context.redirect("pnpm", ["rvs", "pnpm", *context.raw_args()], runs_code=True)
+        return context.redirect("pnpm", [COMMAND, "pnpm", *context.raw_args()], runs_code=True)
     return None
 
 
 def _pnpx(context: _Context) -> Invocation | None:
     if subcommand_index(context.args, _PNPM_VALUE_OPTIONS) is None:
         return None
-    return context.redirect("pnpx", ["rvs", "pnpm", "dlx", *context.raw_args()], runs_code=True)
+    return context.redirect("pnpx", [COMMAND, "pnpm", "dlx", *context.raw_args()], runs_code=True)
 
 
 def _maven_goal(context: _Context, no_resolve: frozenset[str]) -> bool:
@@ -751,13 +753,13 @@ def _maven_goal(context: _Context, no_resolve: frozenset[str]) -> bool:
 def _mvn(context: _Context) -> Invocation | None:
     if not _maven_goal(context, _MVN_NO_RESOLVE):
         return None
-    return context.redirect("mvn", ["rvs", "mvn", *context.raw_args()])
+    return context.redirect("mvn", [COMMAND, "mvn", *context.raw_args()])
 
 
 def _mvnw(context: _Context) -> Invocation | None:
     if not _maven_goal(context, _MVN_NO_RESOLVE):
         return None
-    suggestion = context.suggest(["rvs", "mvn", *context.raw_args()])
+    suggestion = context.suggest([COMMAND, "mvn", *context.raw_args()])
     return context.advise("mvnw", _MVNW_NOTE.format(suggestion=suggestion), suggestion)
 
 

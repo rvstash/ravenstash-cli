@@ -16,7 +16,8 @@ from .native_config import render
 
 
 native_app = typer.Typer(
-    help="Print setup instructions for native package tools.", no_args_is_help=True
+    help="Set up native package tools: print instructions, or pin a project.",
+    no_args_is_help=True,
 )
 
 
@@ -100,5 +101,64 @@ def config(
                 click.echo(
                     f"# {snippet['kind']}: {snippet.get('filename', snippet.get('shell'))}\n{snippet['text']}\n"
                 )
+            if tool in {"uv", "npm", "pnpm"}:
+                click.echo(
+                    f"# `rvs art native init {tool}` writes the project part of this setup "
+                    "(no credentials) after you confirm."
+                )
     except (ApiError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         output.fatal_exception(exc)
+
+
+@native_app.command("init")
+def init(
+    tools: list[str] | None = typer.Argument(
+        None, help="uv, npm, or pnpm. Detected from the project files when omitted."
+    ),
+    target: str | None = typer.Option(
+        None,
+        "--target",
+        "-t",
+        help=(
+            "Repository or mirror to pin. Without it: the existing pin, else a list in a "
+            "terminal, or the saved selection with --yes."
+        ),
+    ),
+    account: str | None = typer.Option(None, "--account"),
+    profile: str | None = typer.Option(None, "--profile", "-p"),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Write without asking. Needs --target or a saved selection.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show the changes; write nothing."),
+    replace: bool = typer.Option(
+        False, "--replace", help="Replace another default index or registry the project sets."
+    ),
+) -> None:
+    """Pin this project to one Ravenstash repository or mirror, in its own config files.
+
+    Writes the uv index (pyproject.toml or uv.toml) or the npm registry (.npmrc)
+    with no credentials, and moves the lockfile's package addresses to the target
+    once. Commit the result: `rvs uv`, `rvs npm`, and `rvs pnpm` then use this
+    target for everyone, ahead of each person's own selection.
+    """
+    from .native_init import InitError, run_init
+
+    try:
+        result = run_init(
+            tools or [],
+            target=target,
+            profile=profile,
+            account=account,
+            yes=yes,
+            dry_run=dry_run,
+            replace=replace,
+        )
+    except InitError as exc:
+        output.fatal(str(exc))
+    except (ApiError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        output.fatal_exception(exc)
+    if output.is_json():
+        click.echo(json.dumps(result))

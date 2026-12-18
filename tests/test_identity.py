@@ -32,6 +32,17 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 INSTALLER = ROOT / "packaging" / "install.sh"
 WINDOWS_INSTALLER = ROOT / "packaging" / "install.ps1"
 IDENTITY_ENV = ROOT / "packaging" / "identity.env"
+INSIDERS_IDENTITY_ENV = ROOT / "packaging" / "identity-insiders.env"
+# Keys whose values belong to a channel; every other key is shared.
+CHANNEL_KEYS = frozenset(
+    {
+        "RAVENSTASH_CLI_CHANNEL",
+        "RAVENSTASH_CLI_COMMAND",
+        "RAVENSTASH_CLI_EXECUTABLES",
+        "RAVENSTASH_CLI_ASSET_STEM",
+        "RAVENSTASH_CLI_RECEIPT",
+    }
+)
 
 # The command name, spelled once so that the naming patterns below never match
 # their own source. It is the name of the command, never of a distribution.
@@ -40,6 +51,9 @@ CMD_ENV = CMD.upper()
 
 # packaging/identity.env key -> the value rvs/identity.py holds for the same name.
 BUILD_IDENTITY = {
+    "RAVENSTASH_CLI_CHANNEL": identity.CHANNEL,
+    "RAVENSTASH_CLI_COMMAND": identity.COMMAND,
+    "RAVENSTASH_CLI_EXECUTABLES": ",".join(identity.EXECUTABLES),
     "RAVENSTASH_CLI_REPOSITORY": identity.REPOSITORY,
     "RAVENSTASH_CLI_PACKAGE": identity.PACKAGE_NAME,
     "RAVENSTASH_CLI_ASSET_STEM": identity.ASSET_STEM,
@@ -98,8 +112,8 @@ RELEASE_TARGETS = (
 LOAD_IDENTITY = "grep -E '^[A-Z_]+=' packaging/identity.env >> \"$GITHUB_ENV\""
 
 
-def _build_identity() -> dict[str, str]:
-    lines = IDENTITY_ENV.read_text(encoding="utf-8").splitlines()
+def _build_identity(path: Path = IDENTITY_ENV) -> dict[str, str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
     return dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
 
 
@@ -120,6 +134,106 @@ def _workflow_names() -> list[str]:
 
 def test_build_identity_matches_the_runtime_identity() -> None:
     assert _build_identity() == BUILD_IDENTITY | BUILD_ONLY_IDENTITY
+
+
+def test_source_tree_selects_the_stable_channel() -> None:
+    assert identity.CHANNEL == "stable"
+    assert not identity.INSIDERS
+    assert identity.COMMAND == "rvs"
+    assert identity.EXECUTABLES == (
+        "rvs",
+        "ravenstash",
+        "docker-credential-rvs",
+        "git-credential-rvs",
+    )
+    assert identity.GIT_CREDENTIAL_HELPER == "git-credential-rvs"
+    assert identity.CREDENTIAL_HELPER == "docker-credential-rvs"
+    assert identity.HOME_DIRECTORY == ".rvs"
+    assert identity.HOME_ENVIRONMENT == "RVS_HOME"
+    assert identity.KEYRING_SERVICE == identity.RUNTIME_DIRECTORY == "rvs"
+
+
+def test_insiders_channel_shares_no_executable_or_state_with_stable() -> None:
+    stable, insiders = identity.CHANNELS["stable"], identity.CHANNELS["insiders"]
+
+    assert insiders.product_name == "Ravenstash CLI Insiders"
+    assert insiders.executables == (
+        "rvs-insiders",
+        "docker-credential-rvs-insiders",
+        "git-credential-rvs-insiders",
+    )
+    assert insiders.home_directory == ".rvs-insiders"
+    assert insiders.home_environment == "RVS_INSIDERS_HOME"
+    assert insiders.keyring_service == insiders.runtime_directory == "rvs-insiders"
+    assert insiders.asset_stem == "ravenstash-cli-insiders"
+    assert insiders.receipt_name == "ravenstash-cli-insiders-install.json"
+    assert not set(stable.executables) & set(insiders.executables)
+    for name in (
+        "home_directory",
+        "home_environment",
+        "keyring_service",
+        "runtime_directory",
+        "asset_stem",
+        "receipt_name",
+    ):
+        assert getattr(stable, name) != getattr(insiders, name), name
+    assert identity.ALL_COMMANDS == {"rvs", "ravenstash", "rvs-insiders"}
+    assert identity.ALL_HOME_DIRECTORIES == {".rvs", ".rvs-insiders"}
+    assert identity.ALL_HOME_ENVIRONMENTS == {"RVS_HOME", "RVS_INSIDERS_HOME"}
+    assert identity.ALL_KEYRING_SERVICES == {"rvs", "rvs-insiders"}
+
+
+def test_insiders_build_profile_changes_only_the_channel_names() -> None:
+    stable = _build_identity()
+    insiders = _build_identity(INSIDERS_IDENTITY_ENV)
+    names = identity.CHANNELS["insiders"]
+
+    assert insiders.keys() == stable.keys()
+    assert {key for key in stable if stable[key] != insiders[key]} == CHANNEL_KEYS
+    assert insiders["RAVENSTASH_CLI_CHANNEL"] == "insiders"
+    assert insiders["RAVENSTASH_CLI_COMMAND"] == names.command
+    assert insiders["RAVENSTASH_CLI_EXECUTABLES"] == ",".join(names.executables)
+    assert insiders["RAVENSTASH_CLI_ASSET_STEM"] == names.asset_stem
+    assert insiders["RAVENSTASH_CLI_RECEIPT"] == names.receipt_name
+    assert b"\r" not in INSIDERS_IDENTITY_ENV.read_bytes()
+    assert "packaging/identity-insiders.env text eol=lf" in _read(".gitattributes").splitlines()
+
+
+def test_apply_channel_switches_only_the_channel_of_a_checkout(tmp_path: Path) -> None:
+    for relative in (
+        "rvs/identity.py",
+        "packaging/identity.env",
+        "packaging/identity-insiders.env",
+    ):
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, tmp_path / relative)
+    script = ROOT / "packaging" / "scripts" / "apply_channel.py"
+
+    subprocess.run([sys.executable, "-I", script, "insiders", "--root", tmp_path], check=True)
+
+    switched = (tmp_path / "rvs/identity.py").read_text(encoding="utf-8")
+    assert switched == _read("rvs/identity.py").replace(
+        'CHANNEL = "stable"', 'CHANNEL = "insiders"', 1
+    )
+    assert (tmp_path / "packaging/identity.env").read_bytes() == INSIDERS_IDENTITY_ENV.read_bytes()
+    namespace: dict[str, object] = {}
+    exec(compile(switched, "identity.py", "exec"), namespace)
+    assert namespace["COMMAND"] == "rvs-insiders"
+    assert namespace["HOME_DIRECTORY"] == ".rvs-insiders"
+    assert namespace["KEYRING_SERVICE"] == "rvs-insiders"
+    assert namespace["ASSET_STEM"] == "ravenstash-cli-insiders"
+    assert namespace["PRODUCT_NAME"] == "Ravenstash CLI Insiders"
+    # The Python project and the Debian and Nix names stay those of every channel.
+    assert namespace["PACKAGE_NAME"] == identity.PACKAGE_NAME
+
+    # A second run, or a tree that is not on the stable channel, is refused.
+    refused = subprocess.run(
+        [sys.executable, "-I", script, "insiders", "--root", tmp_path],
+        capture_output=True,
+        text=True,
+    )
+    assert refused.returncode == 2
+    assert 'expected one CHANNEL = "stable" line' in refused.stderr
 
 
 def test_identity_values_follow_the_naming_contract() -> None:
@@ -172,7 +286,7 @@ def test_build_identity_is_plain_key_value_text() -> None:
         if line and not line.startswith("#"):
             # Bash, Python, and the workflow environment file must all read the
             # same value, so nothing may need quoting or expansion.
-            assert re.fullmatch(r"RAVENSTASH_CLI_[A-Z_]+=[A-Za-z0-9._:/-]+", line), line
+            assert re.fullmatch(r"RAVENSTASH_CLI_[A-Z_]+=[A-Za-z0-9._:/,-]+", line), line
     assert b"\r" not in IDENTITY_ENV.read_bytes()
     assert "packaging/identity.env text eol=lf" in _read(".gitattributes").splitlines()
     assert not BUILD_INPUTS & _build_identity().keys()
@@ -1106,7 +1220,7 @@ ALLOWED = {
 USER_ENVIRONMENT = {
     r"RVS_TOKEN|RVS_ACCOUNT_REF|RVS_SESSION_ID": "credentials and the acting account",
     r"RVS_AUTH|RVS_WORKLOAD|RVS_OIDC_TOKEN|RVS_OIDC_AUDIENCE|RVS_WRAPPED_TOOL": "CI federation",
-    r"RVS_HOME|RVS_ENV_FILE|RVS_DIR": "locations of user state and configuration",
+    r"RVS_HOME|RVS_INSIDERS_HOME|RVS_ENV_FILE|RVS_DIR": "locations of user state and configuration",
     r"RVS_PROFILE(?:_[A-Z_]*)?|RVS_API_URL|RVS_REPOSITORY_DOMAIN": "profile and endpoint selection",
     r"RVS_CREDENTIAL_STORE|RVS_GITHUB_TOKEN|RVS_RUNTIME_TARGET": "credential store and downloads",
     r"RVS_INSTALL_[A-Z_]*": "options of the standalone installers",

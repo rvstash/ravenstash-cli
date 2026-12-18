@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from ..artifacts.targets import PackageFormat
     from ..publishing import PublishItem
     from .common import PackageOperation, RegistryRoute
+    from .pin import PinSource
 
 
 # Help and version do not resolve packages and need no account or target.
@@ -113,6 +114,15 @@ class NativeAdapter:
             for key, value in env.items()
             if key.startswith(self.env_prefixes) and isinstance(value, str)
         ]
+
+    def pin_source(self, argv: list[str]) -> PinSource | None:
+        """Return the default package source the project configures, if the tool has one.
+
+        Whether it pins a Ravenstash target is decided against the profile's
+        registry hosts (see `pin.py`).
+        """
+        del argv
+        return None
 
     def existing_config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
         return [path for path in self.config_files(argv, env) if path.is_file()]

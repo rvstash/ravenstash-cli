@@ -245,6 +245,7 @@ def test_the_fast_path_imports_only_the_standard_library(
         "rvs.code",
         "rvs.code.credential_helper",
         "rvs.code.hostconfig",
+        "rvs.identity",
         "rvs.paths",
     }
     assert not {"typer", "rich", "click", "httpx2"} & top_level

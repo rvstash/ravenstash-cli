@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..identity import RUNTIME_DIRECTORY
+
 
 _FORMAT_VERSION = 1
 _AAD = b"ravenstash-rvs-credential-vault-v1"
@@ -306,13 +308,13 @@ def _runtime_directory() -> Path:
 
 
 def _socket_path_within_limit(runtime_directory: Path) -> bool:
-    placeholder = runtime_directory / "rvs" / f"vault-{'0' * 16}.sock"
+    placeholder = runtime_directory / RUNTIME_DIRECTORY / f"vault-{'0' * 16}.sock"
     return len(os.fsencode(placeholder)) <= _UNIX_SOCKET_PATH_MAX_BYTES
 
 
 def _socket_path() -> Path:
     identity = hashlib.sha256(str(path().parent.resolve()).encode("utf-8")).hexdigest()[:16]
-    agent_dir = _runtime_directory() / "rvs"
+    agent_dir = _runtime_directory() / RUNTIME_DIRECTORY
     agent_dir.mkdir(mode=0o700, exist_ok=True)
     agent_dir.chmod(0o700)
     return agent_dir / f"vault-{identity}.sock"

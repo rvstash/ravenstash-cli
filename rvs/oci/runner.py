@@ -25,6 +25,7 @@ from ..artifacts.targets import (
 from ..artifacts.trash import NATIVE_MANIFEST_DELETE_NOTICE
 from ..auth.token_format import STATIC_NATIVE_DURATION_SECONDS, validate_public_token
 from ..client import ApiClient, ApiError
+from ..identity import COMMAND
 from ..publishing import confirm_publish, oci_artifacts
 from ..runtime import tools
 from ..subprocesses import (
@@ -316,7 +317,7 @@ def _write_registry_config(
             for key, value in helpers.items()
             if not isinstance(key, str) or normalized_registry_host(key) != route.registry_host
         }
-    helpers[route.registry_host] = "rvs"
+    helpers[route.registry_host] = COMMAND
     config["credHelpers"] = helpers
     path = temp_dir / "config.json"
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

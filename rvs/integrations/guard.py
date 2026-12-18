@@ -13,6 +13,12 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from ..code.hostconfig import known_git_host_origins
+from ..identity import (
+    ALL_CREDENTIAL_HELPERS,
+    ALL_HOME_DIRECTORIES,
+    ALL_HOME_ENVIRONMENTS,
+    ALL_KEYRING_SERVICES,
+)
 from .detect import (
     _NPM_VALUE_OPTIONS,
     _PNPM_VALUE_OPTIONS,
@@ -44,7 +50,7 @@ GUARDED_VARIABLES = frozenset(
     {
         *SECRET_VARIABLES,
         "RVS_CREDENTIAL_STORE",
-        "RVS_HOME",
+        *ALL_HOME_ENVIRONMENTS,
         # They choose how rvs signs in, or where GitHub sends an OIDC token request.
         "RVS_AUTH",
         "RVS_WORKLOAD",
@@ -59,17 +65,20 @@ CREDENTIAL_FILES = frozenset(
 # The links a person trusted for `rvs secrets`; its name is unique to rvs.
 TRUST_FILES = frozenset({"trusted-links.toml"})
 _PROFILE_FILE = "config.toml"
-KEYRING_SERVICE = "rvs"
+# Every channel's keyring service (`rvs`, `rvs-insiders`) is guarded, whichever
+# channel runs the guard.
+KEYRING_SERVICES = ALL_KEYRING_SERVICES
 PASS_PREFIX = "ravenstash"
 
-# The rvs launchers git and Docker run themselves; called directly, each prints a credential.
-GIT_CREDENTIAL_HELPER = "git-credential-rvs"
-DOCKER_CREDENTIAL_HELPER = "docker-credential-rvs"
+# The launchers git and Docker run themselves, for every channel; called
+# directly, each prints a credential.
 _CREDENTIAL_HELPERS = {
-    GIT_CREDENTIAL_HELPER: f"`{GIT_CREDENTIAL_HELPER}` prints a Ravenstash Git token; "
-    "git runs it itself",
-    DOCKER_CREDENTIAL_HELPER: f"`{DOCKER_CREDENTIAL_HELPER}` prints a Ravenstash registry "
-    "credential; Docker runs it itself",
+    helper: (
+        f"`{helper}` prints a Ravenstash Git token; git runs it itself"
+        if helper.startswith("git-")
+        else f"`{helper}` prints a Ravenstash registry credential; Docker runs it itself"
+    )
+    for helper in sorted(ALL_CREDENTIAL_HELPERS)
 }
 _RVS_WRAPPERS = frozenset(
     {"pip", "uv", "twine", "python", "npm", "pnpm", "mvn", "docker", "helm", "oras"}
@@ -244,8 +253,8 @@ def _check_git(command: Command, text: str) -> str | None:
     if found is None:
         return None
     subcommand, args = found
-    if subcommand == "credential-rvs":
-        return f"`git credential-rvs` runs {GIT_CREDENTIAL_HELPER}, which prints a Git token"
+    if f"git-{subcommand}" in ALL_CREDENTIAL_HELPERS:
+        return f"`git {subcommand}` runs git-{subcommand}, which prints a Git token"
     action = next((arg for arg in args if not arg.startswith("-")), None)
     if subcommand != "credential" or action not in _CREDENTIAL_ACTIONS:
         return None
@@ -571,16 +580,16 @@ def _script_prints_environment(text: str, depth: int = 0) -> bool:
 
 def _attribute(texts: list[str], key: str) -> bool:
     return any(
-        texts[index] == key and texts[index + 1] == KEYRING_SERVICE
+        texts[index] == key and texts[index + 1] in KEYRING_SERVICES
         for index in range(len(texts) - 1)
     )
 
 
 def _macos_service(texts: list[str]) -> bool:
     for index, text in enumerate(texts):
-        if text == "-s" and index + 1 < len(texts) and texts[index + 1] == KEYRING_SERVICE:
+        if text == "-s" and index + 1 < len(texts) and texts[index + 1] in KEYRING_SERVICES:
             return True
-        if text == f"-s{KEYRING_SERVICE}":
+        if text.startswith("-s") and text[2:] in KEYRING_SERVICES:
             return True
     return False
 
@@ -590,16 +599,22 @@ def _is_pass_entry(text: str) -> bool:
     return entry == PASS_PREFIX or entry.startswith(f"{PASS_PREFIX}/")
 
 
-_HOME_PARTS = frozenset({".rvs", "$RVS_HOME", "${RVS_HOME}"})
+_HOME_PARTS = frozenset(
+    {*ALL_HOME_DIRECTORIES}
+    | {f"${name}" for name in ALL_HOME_ENVIRONMENTS}
+    | {f"${{{name}}}" for name in ALL_HOME_ENVIRONMENTS}
+)
 
 
 def _rvs_home_prefixes() -> tuple[str, ...]:
-    """Return the configured `RVS_HOME`, as written and expanded."""
-    configured = os.environ.get("RVS_HOME")
-    if not configured:
-        return ()
-    written = configured.replace("\\", "/").rstrip("/")
-    return (written, os.path.expanduser(configured).replace("\\", "/").rstrip("/"))
+    """Return every channel's configured home override, as written and expanded."""
+    prefixes: list[str] = []
+    for name in sorted(ALL_HOME_ENVIRONMENTS):
+        configured = os.environ.get(name)
+        if configured:
+            prefixes.append(configured.replace("\\", "/").rstrip("/"))
+            prefixes.append(os.path.expanduser(configured).replace("\\", "/").rstrip("/"))
+    return tuple(prefixes)
 
 
 def _in_rvs_home(path: str) -> bool:

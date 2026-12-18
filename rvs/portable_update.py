@@ -22,6 +22,7 @@ import httpx2 as httpx
 from .apt_channels import minor_target_for_version, normalize_channel, normalize_minor_target
 from .identity import (
     CHANNELS_URL,
+    EXECUTABLES,
     RECEIPT_NAME,
     RELEASE_API,
     RELEASE_DOWNLOAD_ROOT,
@@ -42,8 +43,9 @@ if TYPE_CHECKING:
 _VERSION = re.compile(
     r"^(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)(?:rc(?P<rc>[1-9][0-9]*))?$"
 )
-# Every portable archive ships these launchers; an update replaces all of them or none.
-COMMANDS = ("rvs", "ravenstash", "docker-credential-rvs", "git-credential-rvs")
+# Every portable archive ships these launchers, the primary command first; an
+# update replaces all of them or none.
+COMMANDS = EXECUTABLES
 
 
 class UpdateError(RuntimeError):
@@ -430,7 +432,7 @@ def activate_posix(extracted: Path, installation: Installation, version: str) ->
     command_paths = [bin_directory / command for command in (*COMMANDS[1:], COMMANDS[0])]
     old_links: dict[Path, str | None] = {}
     try:
-        _smoke(destination / "rvs", version)
+        _smoke(destination / COMMANDS[0], version)
         if current.is_symlink():
             old_current = os.readlink(current)
         elif current.exists():
@@ -448,7 +450,7 @@ def activate_posix(extracted: Path, installation: Installation, version: str) ->
         switched = True
         for path in command_paths:
             _replace_symlink(path, current / path.name)
-        _smoke(bin_directory / "rvs", version)
+        _smoke(bin_directory / COMMANDS[0], version)
     except Exception:
         if switched:
             if old_current is None:

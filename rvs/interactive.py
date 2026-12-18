@@ -23,6 +23,15 @@ _ESCAPE_SEQUENCE_TIMEOUT_SECONDS = 0.25
 _ESCAPE_SEQUENCE_MAX_CHARS = 8
 
 
+def terminal_available() -> bool:
+    """Whether a person can answer: a terminal on both ends and no JSON output."""
+    return (
+        bool(getattr(sys.stdin, "isatty", lambda: False)())
+        and output.console.is_terminal
+        and not output.is_json()
+    )
+
+
 @contextmanager
 def _raw_terminal() -> Iterator[None]:
     if sys.platform == "win32":
@@ -139,7 +148,7 @@ def select_index(
     """Select an item index with arrow keys and Enter."""
     if item_count < 1:
         raise ValueError("An interactive selector requires at least one item.")
-    if not sys.stdin.isatty() or not output.console.is_terminal or output.is_json():
+    if not terminal_available():
         output.fatal(unavailable_message)
 
     selected_index = initial_index

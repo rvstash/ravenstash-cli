@@ -34,7 +34,6 @@ _MANIFEST_DEPENDENCY_KEYS = (
     "peerDependencies",
 )
 
-NPM_LOCKFILES = ("npm-shrinkwrap.json", "package-lock.json")
 PNPM_LOCKFILE = "pnpm-lock.yaml"
 YARN_LOCKFILE = "yarn.lock"
 

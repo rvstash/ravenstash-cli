@@ -64,6 +64,16 @@ rvs art clear                                   # forget every selection
 
 The formats are recorded when you select: if the repository gains a format later, select it again to use it for that format.
 
+## Pin a project
+
+A selection belongs to you. To make every install of a uv, npm, or pnpm project come from the same repository or mirror, for everyone and in CI, pin the project once and commit the files it changes:
+
+```bash
+rvs art native init
+```
+
+`init` writes the registry in the tool's own project configuration (a default index for uv, `registry=` in `.npmrc` for npm and pnpm), moves the lockfile to it, and shows every change before asking to write it. It never writes a token. Without a terminal, pass `--yes` with `--target` or a saved selection; CI jobs need no init, because the pin is committed. Inside a pinned project, `rvs uv`, `rvs npm`, and `rvs pnpm` use the pin before your selection; `--rvs-target` still wins for one command.
+
 ## Private mirrors
 
 A private mirror gives your account a read-only view of a public or custom package source. A personal account comes with a private mirror of each Ravenstash-provided source, so with nothing selected for a format, `rvs pip`, `rvs uv`, `rvs npm`, `rvs pnpm`, and `rvs mvn` install from the default mirror of that format right away:
@@ -118,7 +128,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: rvstash/setup-ravenstash@FULL_COMMIT_SHA # v0.3.1
         with:
-          version: "0.23.1"
+          version: "0.24.0"
           auth: oidc
           workload: wk_7d2mq4xp
       - run: rvs uv sync --rvs-target platform/packages
@@ -130,7 +140,7 @@ GitLab CI on GitLab.com, with the [`ravenstash/setup-ravenstash`](https://gitlab
 include:
   - component: $CI_SERVER_FQDN/ravenstash/setup-ravenstash/setup@0.1.0
     inputs:
-      version: "0.23.1"
+      version: "0.24.0"
       auth: oidc
       workload: wk_7d2mq4xp
 

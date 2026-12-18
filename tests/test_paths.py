@@ -67,3 +67,18 @@ def test_write_access_problem_leaves_windows_to_its_access_lists(monkeypatch) ->
     monkeypatch.delattr(os, "geteuid", raising=False)
 
     assert paths.write_access_problem(status(0o666, uid=0)) is None
+
+
+def test_insiders_build_keeps_its_own_home(monkeypatch, tmp_path) -> None:
+    # An insiders build reads only its own directory and override variable, so
+    # it never sees, migrates, or replaces the stable channel's state.
+    monkeypatch.setattr(paths, "HOME_DIRECTORY", ".rvs-insiders")
+    monkeypatch.setattr(paths, "HOME_ENVIRONMENT", "RVS_INSIDERS_HOME")
+    monkeypatch.setattr(paths.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("RVS_HOME", str(tmp_path / "stable"))
+    monkeypatch.delenv("RVS_INSIDERS_HOME", raising=False)
+
+    assert paths.rvs_home() == tmp_path / ".rvs-insiders"
+
+    monkeypatch.setenv("RVS_INSIDERS_HOME", str(tmp_path / "insiders"))
+    assert paths.rvs_home() == tmp_path / "insiders"
