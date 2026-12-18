@@ -16,6 +16,7 @@ from typer.core import TyperCommand
 
 from .. import output
 from ..code.cli import CodeTyper
+from ..identity import COMMAND
 from . import client_program, device, dns, install, key, network, policy, route
 from .context import (
     account_option,
@@ -127,7 +128,7 @@ def mesh_up(
     arguments = forwarded(ctx)
     if client_program.passes_a_key(arguments):
         raise UsageError(
-            "rvs mesh up mints its own registration key; it takes no --auth-key.",
+            f"{COMMAND} mesh up mints its own registration key; it takes no --auth-key.",
             hint="To join with a key of your own, run `rvs-mesh up --auth-key ...`.",
         )
     program = client_program.client_program()

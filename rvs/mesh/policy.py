@@ -20,6 +20,7 @@ import typer
 from .. import output
 from ..code.cli import CodeTyper, confirm, yes_option
 from ..code.discussion import read_text_file
+from ..identity import COMMAND
 from . import render
 from .context import (
     account_option,
@@ -113,7 +114,7 @@ def _check_or_stop(result: dict[str, Any]) -> None:
     raise CodeError(
         f"The policy is not valid: {errors} error(s), {failed} failed test(s).",
         code=POLICY_INVALID,
-        hint="Fix the file and run `rvs mesh policy test FILE` again."
+        hint=f"Fix the file and run `{COMMAND} mesh policy test FILE` again."
         if errors or failed
         else None,
         details={"error_count": errors, "failed_test_count": failed},
@@ -160,8 +161,8 @@ def policy_get(
 ) -> None:
     """Print a network's access policy, as saved, with renamed Teams under their new names.
 
-    The text goes to standard output alone, so `rvs mesh policy get > policy.hujson`
-    keeps only the policy.
+    The text goes to standard output alone, so redirecting it to a file keeps only
+    the policy.
     """
     as_json = render.use_json(json_output)
     mesh = context(profile, account)

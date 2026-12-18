@@ -1,6 +1,9 @@
 """`rvs mesh network`, `device`, and `key`: the Mesh routes of the Ravenstash API."""
 
+import ast
 import json
+import re
+from pathlib import Path
 
 import pytest
 from mesh_support import (
@@ -56,6 +59,44 @@ def test_mesh_paths_live_below_the_mesh_product() -> None:
     )
     with pytest.raises(ValueError, match="mesh_path"):
         api.mesh_path("mesh/networks")
+
+
+def _docstring(node: ast.AST) -> ast.Constant | None:
+    """The docstring node of a module, class, or function, if it has one."""
+    if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+        return None
+    first = node.body[0] if node.body else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+        return first.value
+    return None
+
+
+def test_mesh_names_the_cli_command_through_the_identity() -> None:
+    # Mesh ships in the insiders channel, whose command is not `rvs`: every message
+    # and help text that names the command takes it from rvs.identity.COMMAND.
+    # Docstrings of helpers may say rvs; a command's docstring is its help, so it
+    # must not name the command.
+    named = re.compile(r"\brvs\b(?![-.])")
+    root = Path(__file__).resolve().parents[1] / "rvs" / "mesh"
+    offenders = []
+    for path in sorted(root.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        allowed = set()
+        for node in ast.walk(tree):
+            docstring = _docstring(node)
+            is_command = isinstance(node, ast.FunctionDef) and bool(node.decorator_list)
+            if docstring is not None and not is_command:
+                allowed.add(id(docstring))
+        offenders += [
+            f"{path.name}:{node.lineno}"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in allowed
+            and named.search(node.value)
+        ]
+
+    assert offenders == []
 
 
 @pytest.mark.parametrize(

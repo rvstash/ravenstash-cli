@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from ..client import ApiError
 from ..code import errors as code_errors
 from ..code.errors import CodeError, UsageError, report
+from ..identity import COMMAND
 
 
 if TYPE_CHECKING:
@@ -48,17 +49,17 @@ _CODE_HINTS = {
     "PolicyVersionConflict": (
         "Someone saved another policy version since; run the command again to compare with it."
     ),
-    "PolicyInvalid": "Run `rvs mesh policy test FILE` to see what is wrong.",
+    "PolicyInvalid": f"Run `{COMMAND} mesh policy test FILE` to see what is wrong.",
     "DnsVersionConflict": (
         "Someone changed the network's DNS settings meanwhile; check them with "
-        "`rvs mesh dns get`, then run the command again."
+        f"`{COMMAND} mesh dns get`, then run the command again."
     ),
     "TagNotOwned": "The network's policy (tagOwners) names who may apply these tags.",
 }
 
 # Mesh's validation reasons that a command line can fix.
 _REASON_HINTS = {
-    "account_required": "Pass --account, or choose one with `rvs account switch`.",
+    "account_required": f"Pass --account, or choose one with `{COMMAND} account switch`.",
     "account_ref_conflict": "Pass --account only once.",
     "ipv4_pool": "Pass each --ipv4-pool as a CIDR range inside 100.64.0.0/10.",
     "pool_excludes_devices": "Keep every device's address inside the new --ipv4-pool.",
@@ -82,7 +83,7 @@ _RULE_HINTS = {
     "dns_record_name": "A record name is one or more DNS labels inside the network's domain.",
     "dns_record_value": "Pass --record NAME=ADDRESS with an IPv4 or IPv6 address.",
     "dns_duplicate": "Pass each value once.",
-    "dns_label": "Pick a label from `rvs mesh dns labels`.",
+    "dns_label": f"Pick a label from `{COMMAND} mesh dns labels`.",
     "route": (
         "A ROUTE is a CIDR prefix without host bits, such as 10.1.0.0/24; "
         "--exit-node stands for 0.0.0.0/0 and ::/0."
@@ -90,7 +91,7 @@ _RULE_HINTS = {
     "routes_empty": "Pass a ROUTE or --exit-node.",
 }
 _CONFLICT_HINTS = {
-    "dns_label": "Pick a label from `rvs mesh dns labels`.",
+    "dns_label": f"Pick a label from `{COMMAND} mesh dns labels`.",
     "device_name": "A one-label --record name may not be a device's name; rename one of them.",
 }
 
@@ -177,7 +178,7 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
             code=ROUTE_NOT_ALLOWED,
             hint=(
                 "A route may not overlap Mesh's own addresses: the network's IPv4 pool "
-                "(`rvs mesh network get`) and Mesh's reserved IPv4 and IPv6 ranges."
+                f"(`{COMMAND} mesh network get`) and Mesh's reserved IPv4 and IPv6 ranges."
             ),
             **common,
         )

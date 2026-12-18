@@ -21,6 +21,7 @@ import typer
 
 from .. import output
 from ..code.cli import CodeTyper
+from ..identity import COMMAND
 from . import render
 from .context import (
     account_option,
@@ -153,7 +154,7 @@ def _change(
     if not prefixes and not exit_node:
         raise UsageError(
             f"Nothing to {verb}: pass a ROUTE, --exit-node, or both.",
-            hint=f"For example: rvs mesh route {verb} {device} 10.1.0.0/24",
+            hint=f"For example: {COMMAND} mesh route {verb} {device} 10.1.0.0/24",
         )
     as_json = render.use_json(json_output)
     mesh = context(profile, account)

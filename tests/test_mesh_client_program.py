@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from mesh_support import NETWORK_REF, OTHER_NETWORK_REF, SECRET, error, network, page
+from rvs import identity
 from rvs.mesh import client_program
 from rvs.mesh.commands import command_names, split_up_arguments
 
@@ -276,7 +277,7 @@ def process_env(tmp_path: Path) -> dict[str, str]:
         if not key.startswith(("RVS_", "COV_", "COVERAGE_"))
     }
     env["PATH"] = f"{tools}{os.pathsep}{env.get('PATH', '')}"
-    env["RVS_HOME"] = str(tmp_path / "home")
+    env[identity.HOME_ENVIRONMENT] = str(tmp_path / "home")
     env["PYTHONPATH"] = str(ROOT)
     return env
 

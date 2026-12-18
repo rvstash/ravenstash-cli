@@ -10,6 +10,7 @@ import typer
 
 from .. import output
 from ..code.cli import CodeTyper, confirm_typed_name, yes_option
+from ..identity import COMMAND
 from . import render
 from .context import (
     account_option,
@@ -89,7 +90,7 @@ def network_list(
         render.print_json(networks)
         return
     if not networks:
-        output.note("No Mesh networks. Create one with `rvs mesh network create NAME`.")
+        output.note(f"No Mesh networks. Create one with `{COMMAND} mesh network create NAME`.")
         return
     render.network_table(networks)
 
@@ -154,7 +155,7 @@ def network_create(
         return
     output.success(f"Created Mesh network {created.get('name')} ({created.get('ref')}).")
     render.network_view(created)
-    output.note("Join this device with `rvs mesh up`.")
+    output.note(f"Join this device with `{COMMAND} mesh up`.")
 
 
 @app.command("set")

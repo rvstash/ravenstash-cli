@@ -26,6 +26,7 @@ from ..api import collection_all, mesh_path, platform_path, segment
 from ..auth import control
 from ..client import ApiClient, ApiError
 from ..code.cli import interactive
+from ..identity import COMMAND
 from .errors import AMBIGUOUS_DEVICE, AMBIGUOUS_NETWORK, NOT_FOUND, CodeError, UsageError
 
 
@@ -46,7 +47,7 @@ NETWORK_HELP = (
 )
 ACCOUNT_HELP = (
     "Account whose networks a network name is looked up in: user:HANDLE, org:HANDLE, "
-    "or a bare handle. Default: the account chosen with `rvs account switch`."
+    f"or a bare handle. Default: the account chosen with `{COMMAND} account switch`."
 )
 
 
@@ -59,7 +60,7 @@ def account_option() -> Any:
 
 
 def profile_option() -> Any:
-    return typer.Option(None, "--profile", help="rvs profile to use.")
+    return typer.Option(None, "--profile", help=f"{COMMAND} profile to use.")
 
 
 def json_option() -> Any:
@@ -156,7 +157,7 @@ def resolve_network(ctx: Context, selector: str | None, *, fetch: bool = True) -
             raise CodeError(
                 "No Mesh network in this account.",
                 code=NOT_FOUND,
-                hint="Create one with `rvs mesh network create NAME`, or pass --account.",
+                hint=f"Create one with `{COMMAND} mesh network create NAME`, or pass --account.",
             )
         if len(networks) == 1:
             return networks[0]
@@ -172,7 +173,7 @@ def resolve_network(ctx: Context, selector: str | None, *, fetch: bool = True) -
         raise CodeError(
             f"No Mesh network {selector} in this account.",
             code=NOT_FOUND,
-            hint="Run `rvs mesh network list` to see them, or pass --account.",
+            hint=f"Run `{COMMAND} mesh network list` to see them, or pass --account.",
         )
     if len(matches) > 1:
         return choose(matches, what="network", code=AMBIGUOUS_NETWORK, hint="Pass its mn_... ID.")
@@ -229,7 +230,7 @@ def resolve_device(ctx: Context, network_ref: str, selector: str) -> dict[str, A
         raise CodeError(
             f"No device {selector} in this network that you can see.",
             code=NOT_FOUND,
-            hint="Run `rvs mesh device list` to see them.",
+            hint=f"Run `{COMMAND} mesh device list` to see them.",
         )
     if len(matches) > 1:
         return choose(matches, what="device", code=AMBIGUOUS_DEVICE, hint="Pass its md_... ID.")
@@ -248,7 +249,7 @@ def resolve_key(ctx: Context, network_ref: str, selector: str) -> dict[str, Any]
     if not KEY_REF_RE.match(wanted):
         raise UsageError(
             f'Invalid value "{selector}" for KEY: use the registration key\'s mk_... ID.',
-            hint="Run `rvs mesh key list` to see them.",
+            hint=f"Run `{COMMAND} mesh key list` to see them.",
         )
     try:
         found = ctx.client.get(network_path(network_ref, "registration-keys", wanted)).json()
@@ -258,7 +259,7 @@ def resolve_key(ctx: Context, network_ref: str, selector: str) -> dict[str, Any]
         raise CodeError(
             f"No registration key {wanted} in this network.",
             code=NOT_FOUND,
-            hint="Run `rvs mesh key list` to see them.",
+            hint=f"Run `{COMMAND} mesh key list` to see them.",
         ) from None
     if not isinstance(found, dict):
         raise ValueError("the Mesh registration key is not an object")

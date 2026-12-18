@@ -206,7 +206,7 @@ def _sudo(system: System) -> str | None:
         raise CodeError(
             "Installing Mesh needs root, and sudo is not installed.",
             code=ROOT_REQUIRED,
-            hint="Run rvs mesh install as root.",
+            hint=f"Run {identity.COMMAND} mesh install as root.",
         )
     return sudo
 
@@ -249,7 +249,10 @@ def _failed(number: int, text: str, status: ChildStatus) -> NoReturn:
     raise CodeError(
         f"{message} (exit status {status.exit_code}).",
         code=INSTALL_FAILED,
-        hint="The steps before it are done. Fix the problem, then run rvs mesh install again.",
+        hint=(
+            "The steps before it are done. Fix the problem, "
+            f"then run {identity.COMMAND} mesh install again."
+        ),
     )
 
 
@@ -268,7 +271,10 @@ def run_steps(plan: Plan, staging: Path) -> None:
             raise CodeError(
                 f"Step {number} needs {argv[0]}, which is not installed.",
                 code=INSTALL_FAILED,
-                hint="The steps before it are done. Install it, then run rvs mesh install again.",
+                hint=(
+                    "The steps before it are done. Install it, "
+                    f"then run {identity.COMMAND} mesh install again."
+                ),
             )
         command = [program, *argv[1:]]
         output.note(f"Step {number}: {text}")
@@ -332,7 +338,7 @@ def install(*, track: str, tray: bool, method: str, dry_run: bool, yes: bool) ->
         show(plan, missing, dry_run=True)
         if missing:
             output.warn(
-                f"This rvs pins no {' and no '.join(missing)} yet, so the install would "
+                f"This {identity.COMMAND} pins no {' and no '.join(missing)} yet, so the install would "
                 "stop before it downloads anything."
             )
         if not system.root and install_plan.system_program("sudo") is None:

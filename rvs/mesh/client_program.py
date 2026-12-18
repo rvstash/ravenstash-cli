@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..identity import COMMAND
 from ..subprocesses import (
     child_environment,
     exit_like,
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
 CLIENT_PROGRAM = "rvs-mesh"
 INSTALL_HINT = (
     "Install the Ravenstash Mesh client (rvs-mesh and its service, rvs-meshd), "
-    "on Linux with `rvs mesh install`, then run this command again."
+    f"on Linux with `{COMMAND} mesh install`, then run this command again."
 )
 # The options of `rvs-mesh up` that carry a registration key, and the control server.
 _KEY_OPTIONS = frozenset({"-auth-key", "--auth-key", "-authkey", "--authkey"})

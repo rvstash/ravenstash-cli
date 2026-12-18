@@ -10,6 +10,7 @@ import typer
 
 from .. import output
 from ..code.cli import CodeTyper, confirm, yes_option
+from ..identity import COMMAND
 from . import render
 from .context import (
     account_option,
@@ -66,7 +67,7 @@ def device_list(
         render.print_json(devices)
         return
     if not devices:
-        output.note("No devices. Join this one with `rvs mesh up`.")
+        output.note(f"No devices. Join this one with `{COMMAND} mesh up`.")
         return
     render.device_table(devices)
 

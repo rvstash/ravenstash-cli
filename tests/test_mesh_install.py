@@ -28,7 +28,7 @@ from release_signing import (
     old_format_packet,
     public_key_body,
 )
-from rvs import openpgp
+from rvs import identity, openpgp
 from rvs.mesh import install_plan, install_trust, installer
 from rvs.mesh.errors import CodeError
 from rvs.mesh.install_plan import (
@@ -238,6 +238,23 @@ def test_an_empty_pin_set_fails_closed(unpinned) -> None:
         "OpenPGP key for the Mesh APT, RPM, and Arch packages",
         "Alpine key for the Mesh APK repository",
     ]
+    assert caught.value.hint == (
+        "Update rvs (`rvs update`): a release that pins the Mesh keys can install Mesh."
+    )
+
+
+def test_an_insiders_build_without_the_pins_points_to_its_install_script(
+    unpinned, monkeypatch
+) -> None:
+    # Insiders builds do not update themselves, so `update` is not the way to new pins.
+    monkeypatch.setattr(identity, "INSIDERS", True)
+    monkeypatch.setattr(identity, "COMMAND", "rvs-insiders")
+    with pytest.raises(CodeError) as caught:
+        install_trust.require([install_trust.OPENPGP])
+    assert "This rvs-insiders pins no OpenPGP key" in caught.value.message
+    assert caught.value.hint is not None
+    assert "insiders install script" in caught.value.hint
+    assert "update" not in caught.value.hint
 
 
 @pytest.mark.parametrize(

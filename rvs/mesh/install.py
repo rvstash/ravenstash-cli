@@ -33,10 +33,10 @@ def mesh_install(
     """Install the Mesh client on this Linux device: rvs-mesh and its service, rvs-meshd.
 
     Detects the distribution and architecture, adds the signed Mesh package
-    repository with its key (checked against the key this rvs pins), installs the
+    repository with its key (checked against the key this CLI pins), installs the
     packages, and enables and starts rvs-meshd. Shows every step that runs as root
     and asks first; --yes runs them without asking, --dry-run only shows them.
-    Then join a network with `rvs mesh up`.
+    Then join a network with the `mesh up` command.
     """
     from . import installer
 

@@ -17,6 +17,7 @@ from typer.core import TyperCommand
 
 from .. import output
 from ..code.cli import CodeTyper
+from ..identity import COMMAND
 from . import client_program, render
 from .context import (
     account_option,
@@ -130,7 +131,7 @@ def dns_labels(
         output.note("No free labels right now; try again.")
         return
     render.label_list(labels)
-    output.note("Change the label once with `rvs mesh dns set --label LABEL`.")
+    output.note(f"Change the label once with `{COMMAND} mesh dns set --label LABEL`.")
 
 
 @app.command("set")
@@ -192,7 +193,7 @@ def dns_set(
         None,
         "--label",
         metavar="LABEL",
-        help="New network label, from `rvs mesh dns labels`. A network's label changes once.",
+        help=f"New network label, from `{COMMAND} mesh dns labels`. A network's label changes once.",
     ),
     account: str | None = account_option(),
     profile: str | None = profile_option(),

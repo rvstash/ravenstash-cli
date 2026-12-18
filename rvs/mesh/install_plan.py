@@ -240,7 +240,7 @@ def check_platform(system: System) -> None:
         name = _OS_NAMES.get(system.kernel, system.kernel or "this operating system")
         raise unsupported(
             f"The Mesh installer is not available for {name} yet; "
-            "rvs mesh install installs the Mesh client on Linux.",
+            f"{identity.COMMAND} mesh install installs the Mesh client on Linux.",
         )
     if system.arch is None:
         raise unsupported(
@@ -274,7 +274,7 @@ def choose_method(system: System, requested: str) -> MethodChoice:
         problem = _problem(system, requested)
         if problem is not None:
             raise unsupported(
-                f"rvs mesh install cannot use --method {requested} here: {problem}.",
+                f"{identity.COMMAND} mesh install cannot use --method {requested} here: {problem}.",
                 hint="Pass --method auto to pick the method that fits this system.",
             )
         return MethodChoice(requested)
@@ -283,14 +283,15 @@ def choose_method(system: System, requested: str) -> MethodChoice:
         problem = _problem(system, family)
         if problem is None:
             return MethodChoice(family)
-        reason = f"{problem}, so rvs installs the release archive instead"
+        reason = f"{problem}, so {identity.COMMAND} installs the release archive instead"
     else:
         reason = (
-            f"{system.name} has no Mesh package repository, so rvs installs the release archive"
+            f"{system.name} has no Mesh package repository, "
+            f"so {identity.COMMAND} installs the release archive"
         )
     problem = _problem(system, "archive")
     if problem is not None:  # pragma: no cover - check_platform already refused it
-        raise unsupported(f"rvs mesh install cannot install Mesh here: {problem}.")
+        raise unsupported(f"{identity.COMMAND} mesh install cannot install Mesh here: {problem}.")
     return MethodChoice("archive", reason)
 
 
@@ -577,7 +578,7 @@ def build_plan(
     else:
         _package_steps(plan, fingerprints)
     _start_steps(plan)
-    plan.notes.append("Then join a Mesh network: rvs mesh up")
+    plan.notes.append(f"Then join a Mesh network: {identity.COMMAND} mesh up")
     return plan
 
 
@@ -618,7 +619,7 @@ def plan_lines(plan: Plan, *, next_steps: bool = False) -> list[str]:
         lines.append(f"  Version:  {plan.version}")
     if plan.reason:
         lines.append(f"  Note:     {plan.reason}.")
-    lines += ["", "rvs downloads and checks, without privileges:"]
+    lines += ["", f"{identity.COMMAND} downloads and checks, without privileges:"]
     for number, fetch in enumerate(plan.fetches, start=1):
         lines += [f"  {number}. {fetch.url}", f"     {fetch.check}"]
     who = "as root" if system.root else "as root, through sudo"

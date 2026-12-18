@@ -33,6 +33,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .. import identity
 from ..openpgp import (
     PUBLIC_KEY_TAG,
     PUBLIC_SUBKEY_TAG,
@@ -115,15 +116,28 @@ def missing(kinds: Iterable[str]) -> list[str]:
     return [_TRUST_NAMES[kind] for kind in kinds if not pinned(kind)]
 
 
+def _update_hint() -> str:
+    """How to get a build that pins the Mesh keys; insiders builds do not update themselves."""
+    if identity.INSIDERS:
+        return (
+            "Rerun the insiders install script: "
+            "a newer build that pins the Mesh keys can install Mesh."
+        )
+    return (
+        f"Update {identity.COMMAND} (`{identity.COMMAND} update`): "
+        "a release that pins the Mesh keys can install Mesh."
+    )
+
+
 def require(kinds: Iterable[str]) -> None:
     """Stop with ``MeshKeyNotPinned`` unless every key *kinds* need is pinned."""
     names = missing(kinds)
     if names:
         raise CodeError(
-            f"This rvs pins no {' and no '.join(names)} yet, so it cannot check what it "
-            "would download, and installs nothing.",
+            f"This {identity.COMMAND} pins no {' and no '.join(names)} yet, "
+            "so it cannot check what it would download, and installs nothing.",
             code=KEY_NOT_PINNED,
-            hint="Update rvs (`rvs update`): a release that pins the Mesh keys can install Mesh.",
+            hint=_update_hint(),
         )
 
 
@@ -195,7 +209,7 @@ def _mismatch(url: str, reason: str) -> CodeError:
         code=KEY_MISMATCH,
         hint=(
             "Someone may have changed the key or the connection. Check RVS_MESH_PACKAGES_URL "
-            "and your network, and update rvs if Mesh changed its keys."
+            f"and your network, and update {identity.COMMAND} if Mesh changed its keys."
         ),
     )
 

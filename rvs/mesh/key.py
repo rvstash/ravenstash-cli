@@ -12,6 +12,7 @@ import typer
 
 from .. import output
 from ..code.cli import CodeTyper, confirm, yes_option
+from ..identity import COMMAND
 from . import render
 from .context import (
     account_option,
@@ -54,7 +55,7 @@ def key_list(
         render.print_json(keys)
         return
     if not keys:
-        output.note("No registration keys. Create one with `rvs mesh key create`.")
+        output.note(f"No registration keys. Create one with `{COMMAND} mesh key create`.")
         return
     render.key_table(keys)
 
@@ -98,7 +99,7 @@ def key_create(
     """Create a registration key and print its secret, once.
 
     The secret goes to standard output and everything else to standard error,
-    so `KEY=$(rvs mesh key create ...)` keeps only the secret. Give it to
+    so capturing the output in a shell variable keeps only the secret. Give it to
     `rvs-mesh up --auth-key` on the device.
     """
     as_json = render.use_json(json_output)
