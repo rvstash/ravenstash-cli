@@ -2,11 +2,11 @@
 
 Accepted forms (anything else is a usage error, exit 2):
 
-- ``<namespace>/<repo>``, looked up in the explicitly selected account
-  (``--account``, ``RVS_ACCOUNT_REF``, the shell session, `rvs account switch`),
-  else in every account the person belongs to, and when that finds nothing,
-  among global names, as ``gh`` finds ``owner/repo``. As on the SSH server, an
-  internal match in the person's accounts wins over a global one;
+- ``<namespace>/<repo>``, which the server looks up as the SSH server does: in
+  the internal namespaces of the explicitly selected account (``--account``,
+  ``RVS_ACCOUNT_REF``, the shell session, `rvs account switch`), else of every
+  account the person belongs to, and among global names only when no such
+  account has (or had) an internal namespace of that name;
 - ``internal:<namespace>/<repo>`` and ``global:<namespace>/<repo>`` (the realm
   prefixes), looked up in that realm only: an internal name as above, a
   global name in every account, since a global name is unique;
@@ -39,7 +39,6 @@ from ..identity import COMMAND
 from . import errors, fields, gitlocal, hostconfig
 from .cli import interactive
 from .client import code_client, repository_path
-from .error_details import REPOSITORY_TARGET_AMBIGUOUS
 from .errors import UsageError
 from .meta import FEATURE_REPOSITORIES, GitHosts, Realm, git_hosts, require_feature
 
@@ -282,13 +281,7 @@ class ResolvedRepository:
         return str(self.repository["namespace"]["realm"])
 
 
-def _not_found_hint(
-    selector: RepoSelector,
-    account_ref: str | None,
-    profile_name: str,
-    *,
-    tried_global: bool = False,
-) -> str:
+def _not_found_hint(selector: RepoSelector, account_ref: str | None, profile_name: str) -> str:
     if selector.via == "ref":
         return "Check the reference and that you can read the Git repository."
     if selector.via != "path":
@@ -298,20 +291,33 @@ def _not_found_hint(
             "Check the name and that you can read it, or use the stable gn/cr_... form or "
             "the clone URL."
         )
-    internal = selector.realm == "internal"
-    stable = "in/cr_..." if internal else "in/cr_... or gn/cr_..."
-    if account_ref:
-        where = "the internal namespaces of account" if internal else "account"
-        searched = f"{where} {_account_label(profile_name, account_ref)}"
-        searched += f", then as global:{selector.path}." if tried_global else " only."
+    namespace = selector.path.split("/", 1)[0]
+    if selector.realm == "internal":
+        if account_ref:
+            return (
+                "It was looked up in the internal namespaces of account "
+                f"{_account_label(profile_name, account_ref)} only. Pass --account, run "
+                f"`{COMMAND} account switch`, or use the stable in/cr_... form or the clone URL."
+            )
         return (
-            f"It was looked up in {searched} Pass --account, run `{COMMAND} account switch`, "
-            f"or use the stable {stable} form or the clone URL."
+            "Check the name and that you can read it; pass --account, or use the stable "
+            "in/cr_... form or the clone URL."
         )
-    also = f" (it was also looked up as global:{selector.path})" if tried_global else ""
+    # The server's search: internal namespaces, then global names only when no
+    # account it searched has (or had) an internal namespace of that name.
+    if account_ref:
+        return (
+            "It was looked up in the internal namespaces of account "
+            f"{_account_label(profile_name, account_ref)}, and among global names only if "
+            f"that account has no internal namespace {namespace}. Use global:{selector.path} "
+            f"for a global name, pass --account, run `{COMMAND} account switch`, or use the "
+            "stable in/cr_... or gn/cr_... form or the clone URL."
+        )
     return (
-        f"Check the name and that you can read it{also}; pass --account, or use the stable "
-        f"{stable} form or the clone URL."
+        "It was looked up in the internal namespaces of your accounts, and among global "
+        f"names only if none of them has an internal namespace {namespace}. Check the name "
+        f"and that you can read it; use global:{selector.path} for a global name, pass "
+        "--account, or use the stable in/cr_... or gn/cr_... form or the clone URL."
     )
 
 
@@ -322,18 +328,15 @@ def resolve_selector(
     account_ref: str | None = None,
     profile_name: str = "default",
 ) -> ResolvedRepository:
-    """Resolve *selector* with ``GET /v0/code/repositories/resolve``.
+    """Resolve *selector* with one ``GET /v0/code/repositories/resolve``.
 
     ``account_ref`` applies only to ``NAMESPACE/REPO`` and ``internal:``; an
     HTTPS URL and a realm prefix send their realm, and ``global:`` no account,
     since a global name is unique; SSH URLs and stable forms send neither. A
     bare ``cr_...`` reads the Git repository itself, whichever account and
-    realm it is in.
-
-    A ``NAMESPACE/REPO`` without a prefix that names nothing is looked up again
-    as ``global:NAMESPACE/REPO``, silently. When it names a single internal Git
-    repository of the person's accounts and global ones besides, the internal
-    one is used, as the SSH server does.
+    realm it is in. For a ``NAMESPACE/REPO`` without a prefix, the server
+    decides between internal and global names (see the module documentation);
+    rvs never retries it in another realm.
     """
     if selector.via == "ref":
         return _read_by_reference(client, selector, profile_name)
@@ -342,75 +345,18 @@ def resolve_selector(
         params["account_ref"] = account_ref
     if selector.via in {"path", "https"} and selector.realm is not None:
         params["realm"] = selector.realm
-    bare = selector.via == "path" and selector.realm is None
     try:
         payload = client.get(repository_resolve_path(), params=params).json()
     except ApiError as exc:
-        if bare and exc.status_code == 404:
-            payload = _resolve_global(client, selector, profile_name)
-            if payload is None:
-                hint = _not_found_hint(selector, account_ref, profile_name, tried_global=True)
-                raise errors.from_api_error(exc, not_found_hint=hint) from exc
-        elif bare and (internal := _only_internal_match(exc)) is not None:
-            return _internal_over_global(client, selector, internal, profile_name)
-        else:
-            raise errors.from_api_error(
-                exc, not_found_hint=_not_found_hint(selector, account_ref, profile_name)
-            ) from exc
+        raise errors.from_api_error(
+            exc, not_found_hint=_not_found_hint(selector, account_ref, profile_name)
+        ) from exc
     repository = payload["repository"]
     return ResolvedRepository(
         repository=repository,
         selector=selector,
         canonical_path=str(payload.get("canonical_path") or fields.full_name(repository)),
         redirected=bool(payload.get("redirected")),
-    )
-
-
-def _resolve_global(
-    client: ApiClient, selector: RepoSelector, profile_name: str
-) -> dict[str, Any] | None:
-    """The resolution of ``global:NAMESPACE/REPO``, or ``None`` when it names nothing."""
-    params = {"path": selector.path, "realm": "global"}
-    try:
-        return client.get(repository_resolve_path(), params=params).json()
-    except ApiError as exc:
-        if exc.status_code == 404:
-            return None
-        raise errors.from_api_error(exc) from exc
-
-
-def _only_internal_match(exc: ApiError) -> str | None:
-    """The reference of the one internal match of an internal-or-global ambiguity.
-
-    ``None`` unless *exc* is ``RepositoryTargetAmbiguous`` whose matches are one
-    internal Git repository and only global ones besides.
-    """
-    detail = exc.detail if isinstance(exc.detail, dict) else {}
-    matches = detail.get("matches")
-    if exc.code != REPOSITORY_TARGET_AMBIGUOUS or not isinstance(matches, list):
-        return None
-    prefixes = [
-        str(item.get("namespace_ref") or "")[:3] if isinstance(item, dict) else ""
-        for item in matches
-    ]
-    internal = [item for item, prefix in zip(matches, prefixes, strict=True) if prefix == "in_"]
-    if len(internal) != 1 or prefixes.count("gn_") != len(matches) - 1:
-        return None
-    ref = internal[0].get("repository_ref")
-    return ref if isinstance(ref, str) and GIT_REPOSITORY_REF_RE.match(ref) else None
-
-
-def _internal_over_global(
-    client: ApiClient, selector: RepoSelector, ref: str, profile_name: str
-) -> ResolvedRepository:
-    """Read the internal Git repository that wins over global ones of the same name."""
-    found = _read_by_reference(client, RepoSelector(ref, "ref"), profile_name)
-    canonical = found.canonical_path
-    return ResolvedRepository(
-        repository=found.repository,
-        selector=selector,
-        canonical_path=canonical,
-        redirected=canonical.casefold() != selector.path.casefold(),
     )
 
 

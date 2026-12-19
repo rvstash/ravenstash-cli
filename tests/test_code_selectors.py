@@ -395,12 +395,6 @@ def test_not_found_names_the_account_it_looked_in(code_env: CodeEnv) -> None:
         status=404,
         json=error("NotFound", "Git repository not found"),
     )
-    code_env.resolve(
-        "acme/widget",
-        params={"realm": "global"},
-        status=404,
-        json=error("NotFound", "Not found in the global realm"),
-    )
 
     with pytest.raises(CodeError) as raised:
         selectors.select_repository("acme/widget")
@@ -409,50 +403,61 @@ def test_not_found_names_the_account_it_looked_in(code_env: CodeEnv) -> None:
     assert raised.value.exit_code == 1
     assert raised.value.message == "Git repository not found"
     assert raised.value.hint is not None
-    assert f"acme ({ORG_REF}), then as global:acme/widget." in raised.value.hint
+    assert (
+        f"internal namespaces of account acme ({ORG_REF}), and among global names only if "
+        "that account has no internal namespace acme." in raised.value.hint
+    )
+    assert "Use global:acme/widget for a global name" in raised.value.hint
     assert "--account" in raised.value.hint
     assert "rvs account switch" in raised.value.hint
+    assert len(code_env.requests("GET")) == 1
 
 
-def test_not_found_without_an_account_suggests_the_other_forms(code_env: CodeEnv) -> None:
+def test_not_found_without_an_account_describes_the_servers_search(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget", status=404, json=error("NotFound", "Git repository not found"))
-    code_env.resolve(
-        "acme/widget", params={"realm": "global"}, status=404, json=error("NotFound", "x")
-    )
 
     with pytest.raises(CodeError) as raised:
         selectors.select_repository("acme/widget")
 
-    assert raised.value.hint is not None and "in/cr_..." in raised.value.hint
-    assert "it was also looked up as global:acme/widget" in raised.value.hint
+    hint = raised.value.hint
+    assert hint is not None and "in/cr_... or gn/cr_..." in hint
+    assert "internal namespaces of your accounts, and among global names only if none" in hint
+    assert "use global:acme/widget for a global name" in hint
 
 
-def test_bare_name_falls_back_to_the_global_realm(code_env: CodeEnv, capsys) -> None:
-    code_env.write_profile(active_account_ref=ORG_REF)
+def test_internal_prefix_not_found_does_not_suggest_global(code_env: CodeEnv) -> None:
     code_env.resolve(
-        "alice/project",
-        params={"account_ref": ORG_REF},
-        status=404,
-        json=error("GitRepositoryNotFound", "Git repository not found"),
+        "acme/widget", params={"realm": "internal"}, status=404, json=error("NotFound", "x")
     )
+
+    with pytest.raises(CodeError) as raised:
+        selectors.select_repository("internal:acme/widget")
+
+    assert raised.value.hint is not None
+    assert "global:" not in raised.value.hint
+    assert "in/cr_..." in raised.value.hint
+
+
+def test_a_bare_name_is_one_resolve_call_whatever_realm_answers(code_env: CodeEnv, capsys) -> None:
+    code_env.write_profile(active_account_ref=ORG_REF)
     project = git_repository("project", "alice", realm="global", account_handle="alice")
-    code_env.resolve("alice/project", repository=project, params={"realm": "global"})
+    code_env.resolve("alice/project", repository=project, params={"account_ref": ORG_REF})
 
     context = selectors.select_repository("alice/project")
 
     sent = [dict(request.url.params) for request in code_env.requests("GET")]
-    assert sent == [
-        {"path": "alice/project", "account_ref": ORG_REF},
-        {"path": "alice/project", "realm": "global"},
-    ]
+    assert sent == [{"path": "alice/project", "account_ref": ORG_REF}]
     assert context.full_name == "alice/project"
     assert context.resolved.realm == "global"
     captured = capsys.readouterr()
     assert captured.out == captured.err == ""
 
 
-@pytest.mark.parametrize("selector", ["internal:acme/widget", "git@git.rvsta.sh:acme/widget"])
-def test_only_a_bare_name_falls_back(code_env: CodeEnv, selector: str) -> None:
+@pytest.mark.parametrize(
+    "selector", ["acme/widget", "internal:acme/widget", "git@git.rvsta.sh:acme/widget"]
+)
+def test_a_missing_name_is_never_looked_up_again(code_env: CodeEnv, selector: str) -> None:
+    # A global Git repository must never stand in for a missing internal one.
     params = {"realm": "internal"} if selector.startswith("internal:") else None
     code_env.resolve("acme/widget", params=params, status=404, json=error("NotFound", "x"))
 
@@ -462,74 +467,24 @@ def test_only_a_bare_name_falls_back(code_env: CodeEnv, selector: str) -> None:
     assert len(code_env.requests("GET")) == 1
 
 
-def test_the_global_fallback_reports_other_refusals(code_env: CodeEnv) -> None:
-    code_env.resolve("alice/project", status=404, json=error("NotFound", "x"))
-    code_env.resolve(
-        "alice/project",
-        params={"realm": "global"},
-        status=403,
-        json=error("CodeBetaAccessRequired", "Git hosting is in private beta."),
-    )
-
-    with pytest.raises(CodeError) as raised:
-        selectors.select_repository("alice/project")
-
-    assert raised.value.code == "CodeBetaAccessRequired"
-
-
-def _match(ref: str, namespace_ref: str, handle: str) -> dict[str, str]:
-    prefix = "gn" if namespace_ref.startswith("gn_") else "in"
-    return {
-        "account_ref": ORG_REF,
-        "account_handle": handle,
-        "namespace_ref": namespace_ref,
-        "repository_ref": ref,
-        "git_url": f"https://git.rvsta.sh/{prefix}/{ref}.git",
-    }
-
-
-def test_an_internal_match_wins_over_a_global_one(code_env: CodeEnv, capsys) -> None:
+def test_an_ambiguous_name_is_reported_without_another_request(code_env: CodeEnv) -> None:
+    matches = [
+        {
+            "account_ref": ORG_REF,
+            "account_handle": "acme",
+            "namespace_ref": namespace_ref,
+            "repository_ref": ref,
+            "git_url": f"https://git.rvsta.sh/in/{ref}.git",
+        }
+        for ref, namespace_ref in (("cr_8kq2m9xd", "in_bcdefghi"), (REPO_REF, "in_abcdefgh"))
+    ]
     code_env.resolve(
         "alice/project",
         status=409,
         json=error(
             "RepositoryTargetAmbiguous",
             "alice/project matches several Git repositories you can read",
-            {
-                "matches": [
-                    _match("cr_8kq2m9xd", "gn_bcdefghi", "alice"),
-                    _match(REPO_REF, "in_abcdefgh", "acme"),
-                ]
-            },
-        ),
-    )
-    code_env.detail(git_repository("project", "alice"))
-
-    context = selectors.select_repository("alice/project")
-
-    assert context.ref == REPO_REF
-    assert context.resolved.realm == "internal"
-    assert not context.resolved.redirected
-    captured = capsys.readouterr()
-    assert captured.out == captured.err == ""
-
-
-@pytest.mark.parametrize(
-    "matches",
-    [
-        [("cr_8kq2m9xd", "in_bcdefghi"), (REPO_REF, "in_abcdefgh")],
-        [("cr_8kq2m9xd", "in_bcdefghi"), (REPO_REF, "in_abcdefgh"), ("cr_9kq2m9xd", "gn_x")],
-    ],
-    ids=["two internal", "two internal and a global one"],
-)
-def test_several_internal_matches_stay_ambiguous(code_env: CodeEnv, matches) -> None:
-    code_env.resolve(
-        "alice/project",
-        status=409,
-        json=error(
-            "RepositoryTargetAmbiguous",
-            "alice/project matches several Git repositories you can read",
-            {"matches": [_match(ref, namespace, "acme") for ref, namespace in matches]},
+            {"matches": matches},
         ),
     )
 

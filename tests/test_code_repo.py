@@ -848,13 +848,7 @@ def test_view_web_prints_and_opens_only_in_a_terminal(
 
 
 def test_view_not_found_has_a_hint(code_env: CodeEnv) -> None:
-    for params in (None, {"realm": "global"}):
-        code_env.resolve(
-            "acme/nope",
-            params=params,
-            status=404,
-            json=error("NotFound", "Git repository not found"),
-        )
+    code_env.resolve("acme/nope", status=404, json=error("NotFound", "Git repository not found"))
 
     result = code_env.invoke("repo", "view", "acme/nope")
 
