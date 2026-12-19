@@ -1,8 +1,10 @@
 """The git side of `rvs code pr`: remotes, the push check, commit text, and checkout.
 
-rvs never pushes. `pr create` reads the remote-tracking branches git already
-has, as gh does, and stops with the `git push` command to run when the branch
-is not on a Ravenstash Git remote or the remote lacks some of its commits.
+rvs pushes no commits. `pr create` reads the remote-tracking branches git
+already has, as gh does, and stops with the `git push` command to run when the
+branch is not on a Ravenstash Git remote or the remote lacks some of its
+commits. The one push rvs makes is `git push REMOTE --delete BRANCH` for
+`pr close --delete-branch`, which the API cannot do yet.
 Remotes are matched to Git repositories by their configured URL (before any
 ``url.*.insteadOf`` rewrite) and by the URL git uses.
 """
@@ -324,3 +326,46 @@ def delete_local_branch(
         switched = base
     gitlocal.run_git(["branch", "-D", branch], cwd=cwd)
     return switched
+
+
+# ── pr close --delete-branch ─────────────────────────────────────────────────
+
+
+def delete_closed_head(branch: str, head_oid: str, cwd: str | Path | None = None) -> bool:
+    """Delete a closed pull request's local head branch; whether it was deleted.
+
+    It is kept when it is checked out, or when it has commits the pull
+    request lacks (or git cannot tell), and a warning says so.
+    """
+    tip = ref_oid(f"refs/heads/{branch}", cwd)
+    if tip is None:
+        return False
+    if gitlocal.current_branch(cwd) == branch:
+        output.warn(f"Kept local branch {branch}: it is checked out.")
+        return False
+    if tip != head_oid and not (head_oid and is_ancestor(tip, head_oid, cwd)):
+        output.warn(f"Kept local branch {branch}: it has commits the pull request lacks.")
+        return False
+    gitlocal.run_git(["branch", "-D", branch], cwd=cwd)
+    return True
+
+
+def delete_remote_branch(
+    destination: str, branch: str, cwd: str | Path | None = None
+) -> str | None:
+    """Run ``git push DESTINATION --delete BRANCH``; git's error text when it fails, else ``None``.
+
+    git signs in as for any push, through the credential helper it is set up with.
+    """
+    completed = gitlocal.run_git(
+        ["push", "--quiet", destination, "--delete", f"refs/heads/{branch}"], cwd=cwd, check=False
+    )
+    if completed.returncode == 0:
+        return None
+    lines = [line.strip() for line in completed.stderr.splitlines() if line.strip()]
+    # The server's own words (a branch rule, a missing sign-in) say most; else git's last line.
+    said = [line.removeprefix("remote:").strip() for line in lines if line.startswith("remote:")]
+    said = [line for line in said if line]
+    if said:
+        return " ".join(said)
+    return lines[-1] if lines else f"git push ended with status {completed.returncode}"

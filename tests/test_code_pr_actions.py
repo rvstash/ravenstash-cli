@@ -22,7 +22,7 @@ from code_pr_support import (
     status_entry,
 )
 from code_support import INTERNAL_HOST, error, git_repository, page, validate_output
-from rvs.code import gitlocal
+from rvs.code import gitlocal, pr_git
 
 
 if TYPE_CHECKING:
@@ -855,6 +855,131 @@ def test_close_with_a_comment(code_env: CodeEnv) -> None:
 
     assert result.exit_code == 0, result.output
     assert "Closed pull request acme/widget#7 (Add the widget)" in result.stdout
+
+
+def _close_with_delete(code_env: CodeEnv, *args: str, root_json: bool = False, **pull: Any):
+    code_env.resolve("acme/widget", params={"realm": "internal"})
+    add_pull(code_env, **pull)
+    code_env.add(
+        "PATCH", f"{PULLS}/7", match_json={"state": "closed"}, json=pull_request(state="closed")
+    )
+    return code_env.invoke("pr", "close", "7", "--delete-branch", *args, root_json=root_json)
+
+
+def _branches(code_env: CodeEnv, repository: Path) -> list[str]:
+    return code_env.git("branch", "--format=%(refname:short)", cwd=repository).split()
+
+
+def test_close_deletes_the_head_branch_here_and_on_the_server(code_env: CodeEnv) -> None:
+    bare, head = _served(code_env)
+    _clone(code_env, bare)
+    _git(code_env, "branch", "feature", "origin/feature")
+
+    result = _close_with_delete(code_env, head_oid=head)
+
+    assert result.exit_code == 0, result.output
+    assert "Closed pull request acme/widget#7" in result.stdout
+    assert "Deleted local branch feature" in result.stdout
+    assert "Deleted branch feature" in result.stdout
+    assert _branches(code_env, Path.cwd()) == ["main"]
+    assert _branches(code_env, bare) == ["main"]
+    assert _git(code_env, "branch", "-r", "--list", "origin/feature") == ""
+
+
+def test_close_keeps_a_checked_out_or_further_local_branch(code_env: CodeEnv) -> None:
+    bare, head = _served(code_env)
+    path = _clone(code_env, bare)
+    _git(code_env, "checkout", "-q", "-b", "feature", "origin/feature")
+
+    current = _close_with_delete(code_env, head_oid=head)
+
+    assert current.exit_code == 0, current.output
+    assert "Kept local branch feature: it is checked out." in current.stderr
+    assert "Deleted branch feature" in current.stdout
+    assert _branches(code_env, bare) == ["main"]
+
+    (path / "more.txt").write_text("more\n", encoding="utf-8")
+    _git(code_env, "add", "more.txt")
+    _git(code_env, "commit", "-q", "-m", "More")
+    _git(code_env, "checkout", "-q", "main")
+    _git(code_env, "push", "-q", str(bare), f"{head}:refs/heads/feature")
+
+    further = _close_with_delete(code_env, head_oid=head)
+
+    assert "Kept local branch feature: it has commits the pull request lacks." in further.stderr
+    assert "feature" in _branches(code_env, path)
+    assert _branches(code_env, bare) == ["main"]
+
+
+def test_close_outside_a_checkout_keeps_the_branch_with_the_command(code_env: CodeEnv) -> None:
+    code_env.resolve("acme/widget")
+    add_pull(code_env)
+    code_env.add("PATCH", f"{PULLS}/7", json=pull_request(state="closed"))
+
+    result = code_env.invoke("pr", "close", "7", "-R", "acme/widget", "-d")
+
+    assert result.exit_code == 0, result.output
+    assert "Closed pull request" in result.stdout
+    assert (
+        "Kept branch feature on the server: run `git push origin --delete feature` in a "
+        "checkout of acme/widget."
+    ) in " ".join(result.stderr.split())
+
+
+def test_close_of_a_fork_pull_request_keeps_the_fork_branch(code_env: CodeEnv) -> None:
+    bare, head = _served(code_env)
+    _clone(code_env, bare)
+
+    result = _close_with_delete(
+        code_env, head_oid=head, head_repository_ref=FORK_REF, head_repository=fork_head()
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Skipped deleting the branch of a pull request from a fork." in result.stderr
+    assert "feature" in _branches(code_env, bare)
+
+
+def test_close_reports_a_failed_branch_deletion(code_env: CodeEnv) -> None:
+    bare, head = _served(code_env)
+    _clone(code_env, bare)
+    hook = bare / "hooks" / "pre-receive"
+    hook.write_text(
+        "#!/bin/sh\necho 'branch rule: deletion is not allowed' >&2\nexit 1\n", newline="\n"
+    )
+    hook.chmod(0o755)
+
+    result = _close_with_delete(code_env, head_oid=head, root_json=True)
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["state"] == "CLOSED"
+    envelope = json.loads(result.stderr.strip().splitlines()[-1])
+    assert envelope["code"] == "GitFailed"
+    assert envelope["message"] == (
+        "Could not delete branch feature on the server: branch rule: deletion is not allowed"
+    )
+    assert "feature" in _branches(code_env, bare)
+    assert "git push origin --delete feature" in envelope["hint"]
+
+
+def test_a_failed_branch_deletion_without_server_words_is_gits_last_line(
+    code_env: CodeEnv,
+) -> None:
+    path = code_env.checkout()
+
+    failure = pr_git.delete_remote_branch(str(code_env.work / "missing.git"), "feature", path)
+
+    assert failure == "and the repository exists."
+
+
+def test_close_skips_a_head_branch_the_server_no_longer_has(code_env: CodeEnv) -> None:
+    bare, head = _served(code_env)
+    _clone(code_env, bare)
+
+    result = _close_with_delete(code_env, head_oid=head, head_ref_exists=False)
+
+    assert result.exit_code == 0, result.output
+    assert "Deleted branch" not in result.stdout
+    assert "feature" in _branches(code_env, bare)
 
 
 def test_reopen_and_root_json(code_env: CodeEnv) -> None:

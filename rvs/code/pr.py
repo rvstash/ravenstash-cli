@@ -13,7 +13,7 @@ import typer
 
 from .. import output
 from ..client import ApiError
-from . import errors, fields, gitlocal, meta, pr_git, pulls
+from . import errors, fields, gitlocal, meta, pr_git, pulls, repositories
 from .browse import show_web, web_address
 from .cli import (
     CodeTyper,
@@ -1088,16 +1088,73 @@ def merge(
 # ── close, reopen, ready ─────────────────────────────────────────────────────
 
 
+def _delete_closed_head(target: PullTarget) -> None:
+    """``pr close --delete-branch``: the local head branch, then the server's, as gh does.
+
+    No API route deletes a branch yet, so the server's branch is deleted with
+    ``git push REMOTE --delete BRANCH`` from a checkout, signed in through git's
+    credential helper; outside a checkout it is kept, with the command to run.
+    A pull request from a fork keeps its branch in the fork, as in gh.
+    """
+    pull = target.pull
+    head_ref = str(pull.get("head_ref") or "")
+    if not head_ref:
+        return
+    context = target.context
+    checkout = gitlocal.checkout_root()
+    quiet = output.is_json()
+    if checkout is not None and pr_git.delete_closed_head(
+        head_ref, str(pull.get("head_oid") or "")
+    ):
+        if not quiet:
+            output.success(f"Deleted local branch {head_ref}")
+    if pull.get("head_repository_ref") is not None:
+        output.warn("Skipped deleting the branch of a pull request from a fork.")
+        return
+    if pull.get("head_ref_exists") is False:
+        return
+    if checkout is None:
+        output.warn(
+            f"Kept branch {head_ref} on the server: run "
+            f"`git push origin --delete {head_ref}` in a checkout of {context.full_name}."
+        )
+        return
+    remotes = pr_git.code_remotes(meta.git_hosts(context.profile))
+    remote = pr_git.remote_for(context.repository, remotes, preferred=context.resolved.remote)
+    destination = remote.name if remote is not None else _clone_url(context.repository)
+    repositories.advise_git_setup(remote.url if remote is not None else destination)
+    failure = pr_git.delete_remote_branch(destination, head_ref)
+    if failure is not None:
+        raise CodeError(
+            f"Could not delete branch {head_ref} on the server: {failure}",
+            code=errors.GIT_FAILED,
+            hint=f"The pull request is closed. Retry with `git push {destination} --delete {head_ref}`.",
+        )
+    if not quiet:
+        output.success(f"Deleted branch {head_ref}")
+
+
 @app.command("close")
 @code_command
 def close(
     value: str = _pull_argument(required=True),
     comment: str | None = typer.Option(None, "--comment", "-c", help="Leave a closing comment."),
+    delete_branch: bool = typer.Option(
+        False,
+        "--delete-branch",
+        "-d",
+        help="Delete the head branch, here and on the server, after closing.",
+    ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Close a pull request."""
+    """Close a pull request.
+
+    --delete-branch deletes the head branch locally (unless it is checked out
+    or has commits the pull request lacks) and on the server, with git, from a
+    checkout of the Git repository.
+    """
     target = _target(value, repo, account, profile)
     pull = target.pull
     name = f"{target.label} ({_title(pull)})"
@@ -1113,6 +1170,8 @@ def close(
         target.context.client.post(target.path("comments"), json={"body": comment})
     changed = _patch(target, {"state": "closed"})
     _done(f"Closed pull request {name}", changed, target.context)
+    if delete_branch:
+        _delete_closed_head(target)
 
 
 @app.command("reopen")
