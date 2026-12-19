@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 
 from .. import config as cfg_mod
 from .. import output
-from ..api import code_path, collection_all, platform_path
+from ..api import code_path, collection_all, platform_path, segment
 from ..auth import control
 from ..client import ApiError
 from ..identity import COMMAND
@@ -616,6 +616,103 @@ def resolve_namespace(
             },
         )
     return matches[0]
+
+
+NAMESPACE_REF = re.compile(r"(?:in|gn)_[a-z0-9]{8}")
+
+
+@dataclass(frozen=True)
+class NamespaceContext:
+    """The profile, API client, and namespace a namespace-level command works with."""
+
+    profile: str
+    client: ApiClient
+    ref: str
+    name: str
+
+    @property
+    def full_name(self) -> str:
+        """How messages name the namespace: ``namespace NAME``."""
+        return f"namespace {self.name}"
+
+    def path(self, *parts: str | int) -> str:
+        """``/v0/code/namespaces/<ref>/<parts...>``; each part is one encoded segment."""
+        return code_path(
+            "/".join(["namespaces", *(segment(str(part)) for part in (self.ref, *parts))])
+        )
+
+
+def select_namespace(
+    value: str,
+    *,
+    account: str | None = None,
+    profile: str | None = None,
+    feature: str | None = None,
+) -> NamespaceContext:
+    """Resolve ``NAME``, ``internal:NAME``, ``global:NAME``, or an ``in_``/``gn_`` reference.
+
+    A name is looked up among the namespaces of the selected account, else of
+    every account, as a Git repository's namespace is: an internal namespace
+    of that name wins over a global name, and ``global:NAME`` names the global
+    one. A reference is used as it is.
+    """
+    profile_name = profile or cfg_mod.current_profile_name()
+    if feature is not None:
+        require_feature(feature, profile_name)
+    client = code_client(profile_name)
+    if NAMESPACE_REF.fullmatch(value):
+        return NamespaceContext(profile_name, client, value, value)
+    realm: str | None = None
+    name = value
+    for prefix in ("internal", "global"):
+        if value.startswith(f"{prefix}:"):
+            realm, name = prefix, value[len(prefix) + 1 :]
+    if not name or "/" in name:
+        raise UsageError(
+            f'Invalid value "{value}" for --namespace: use NAME, internal:NAME, global:NAME, '
+            "or an in_... or gn_... reference."
+        )
+    acting = selected_account_ref(profile_name, account)
+    query = {"account_ref": acting} if acting else None
+    matches = [
+        item
+        for item in collection_all(client, platform_path("namespaces"), query)
+        if str(item.get("name", "")).casefold() == name.casefold()
+        and (realm is None or item.get("realm") == realm)
+    ]
+    if realm is None and any(item.get("realm") == "internal" for item in matches):
+        matches = [item for item in matches if item.get("realm") == "internal"]
+    if not matches:
+        where = f" in account {_account_label(profile_name, acting)}" if acting else ""
+        raise errors.CodeError(
+            f"No namespace {value} you can use{where}.",
+            code=errors.NOT_FOUND,
+            hint=(
+                f"Check the name with `{COMMAND} code repo list`, pass --account, "
+                "or use its in_... or gn_... reference."
+            ),
+        )
+    if len(matches) > 1:
+        accounts = ", ".join(sorted({str(item["account"]["handle"]) for item in matches}))
+        raise errors.CodeError(
+            f"Namespace {value} exists in several of your accounts: {accounts}.",
+            code="NamespaceAmbiguous",
+            hint=f"Pass --account with one of them, or run `{COMMAND} account switch`.",
+            details={
+                "matches": [
+                    {"namespace_ref": item["ref"], "account_handle": item["account"]["handle"]}
+                    for item in matches
+                ]
+            },
+        )
+    found = matches[0]
+    label = str(found.get("name") or name)
+    return NamespaceContext(
+        profile_name,
+        client,
+        str(found["ref"]),
+        f"global:{label}" if found.get("realm") == "global" else label,
+    )
 
 
 def _personal_account_ref(profile_name: str) -> str | None:

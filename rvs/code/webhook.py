@@ -1,9 +1,14 @@
-"""`rvs code webhook`: the webhooks of a Git repository and their deliveries.
+"""`rvs code webhook`: the webhooks of a Git repository or a namespace, and their deliveries.
 
 gh has no webhook commands; these follow its flag style. A secret is never
 taken from the command line: Ravenstash generates one and rvs prints it once,
 or ``--secret-stdin`` reads it from standard input. Webhooks need an
 `rvs auth login` session; API tokens and CI sessions cannot manage them.
+
+``--namespace`` works on a namespace's webhooks instead, which receive the
+events of every Git repository in the namespace; only the namespace's Admins
+manage them. Every command takes it in place of ``-R``, and a namespace's
+delivery log names the Git repository of each event (``repositoryRef``).
 """
 
 import contextlib
@@ -14,24 +19,26 @@ import typer
 
 from .. import output
 from ..client import ApiError
+from ..identity import COMMAND
 from . import cli, discussion, errors, fields, meta, paging
 from .cli import (
     CodeTyper,
     account_option,
     confirm,
+    only_one,
     profile_option,
     repo_option,
     yes_option,
 )
 from .errors import UsageError, code_command
-from .selectors import RepoContext, select_repository
+from .selectors import NamespaceContext, RepoContext, select_namespace, select_repository
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-app = CodeTyper(name="webhook", help="Manage the webhooks of a Git repository.")
+app = CodeTyper(name="webhook", help="Manage the webhooks of a Git repository or a namespace.")
 
 FEATURE = meta.FEATURE_WEBHOOKS
 SESSION_REQUIRED = "DeveloperSessionRequired"
@@ -40,7 +47,12 @@ EVENTS_HELP = (
     "pull_request_review, pull_request_review_comment, issue_comment, issues, status, bird, "
     'milestone, release, fork, deploy_key, or "*" for all.'
 )
-NUMBER_HELP = "The webhook's number (its id in `rvs code webhook list`)."
+NUMBER_HELP = f"The webhook's number (its id in `{COMMAND} code webhook list`)."
+NAMESPACE_HELP = (
+    "Work on the webhooks of this namespace instead of a Git repository's: NAME, "
+    "internal:NAME, global:NAME, or its in_... or gn_... reference. They receive the "
+    "events of every Git repository in the namespace."
+)
 
 _WEBHOOK_MAPPING: dict[str, fields.Extractor] = {
     "active": lambda w: bool(w.get("active")),
@@ -63,43 +75,75 @@ WEBHOOK_FIELDS = fields.field_set("webhook", _WEBHOOK_MAPPING)
 WEBHOOK_SECRET_FIELDS = fields.field_set(
     "webhook-with-secret", {**_WEBHOOK_MAPPING, "secret": fields.key("secret")}
 )
-DELIVERY_FIELDS = fields.field_set(
-    "webhook-delivery",
-    {
-        "action": fields.key("action"),
-        "attempts": lambda d: d.get("attempts") or 0,
-        "createdAt": fields.key("created_at"),
-        "deliveredAt": fields.key("finished_at"),
-        "durationMs": fields.key("duration_ms"),
-        "errorClass": fields.key("error_class"),
-        "event": fields.key("event"),
-        "id": fields.key("id"),
-        "kind": fields.key("kind"),
-        "nextAttemptAt": fields.key("next_attempt_at"),
-        "redeliveryOf": fields.key("redelivery_of"),
-        "responseStatus": fields.key("response_status"),
-        "status": lambda d: fields.upper(d.get("state")),
-    },
+_DELIVERY_MAPPING: dict[str, fields.Extractor] = {
+    "action": fields.key("action"),
+    "attempts": lambda d: d.get("attempts") or 0,
+    "createdAt": fields.key("created_at"),
+    "deliveredAt": fields.key("finished_at"),
+    "durationMs": fields.key("duration_ms"),
+    "errorClass": fields.key("error_class"),
+    "event": fields.key("event"),
+    "id": fields.key("id"),
+    "kind": fields.key("kind"),
+    "nextAttemptAt": fields.key("next_attempt_at"),
+    "redeliveryOf": fields.key("redelivery_of"),
+    "responseStatus": fields.key("response_status"),
+    "status": lambda d: fields.upper(d.get("state")),
+}
+DELIVERY_FIELDS = fields.field_set("webhook-delivery", _DELIVERY_MAPPING)
+# A namespace webhook's deliveries also name the Git repository of the event
+# (``null`` for a ping).
+NAMESPACE_DELIVERY_FIELDS = fields.field_set(
+    "namespace-webhook-delivery",
+    {**_DELIVERY_MAPPING, "repositoryRef": fields.key("repository_ref")},
 )
+
+Target = RepoContext | NamespaceContext
+
+
+def namespace_option() -> Any:
+    return typer.Option(None, "--namespace", metavar="NAMESPACE", help=NAMESPACE_HELP)
 
 
 @contextlib.contextmanager
-def _session_hint() -> Iterator[None]:
-    """Explain the refusal of API tokens and CI sessions."""
+def _session_hint(target: Target, *, conflict: str | None = None) -> Iterator[None]:
+    """Explain the refusals a webhook route answers with."""
     try:
         yield
     except ApiError as exc:
         translated = errors.from_api_error(exc)
+        namespace = isinstance(target, NamespaceContext)
         if translated.code == SESSION_REQUIRED:
             translated.hint = (
-                "Webhooks need an `rvs auth login` session; API tokens and CI sessions "
+                f"Webhooks need an `{COMMAND} auth login` session; API tokens and CI sessions "
                 "cannot manage them."
             )
+        elif namespace and exc.status_code == 403:
+            translated.hint = "Only the namespace's Admins manage its webhooks."
+        elif exc.status_code == 422 and discussion.has_error_type(exc, "webhook_limit"):
+            translated.hint = (
+                f"Delete a webhook {target.full_name} no longer needs first "
+                f"(`{COMMAND} code webhook list`)."
+            )
+        elif exc.status_code == 409 and (conflict or namespace):
+            translated.hint = conflict or "The namespace is being deleted."
         raise translated from exc
 
 
-def _select(repo: str | None, account: str | None, profile: str | None) -> RepoContext:
+def _select(
+    repo: str | None,
+    namespace: str | None,
+    account: str | None,
+    profile: str | None,
+) -> Target:
+    only_one(("--repo", repo is not None), ("--namespace", namespace is not None))
+    if namespace is not None:
+        return select_namespace(namespace, account=account, profile=profile, feature=FEATURE)
     return select_repository(repo, account=account, profile=profile, feature=FEATURE)
+
+
+def _delivery_fields(namespace: str | None) -> fields.FieldSet:
+    return NAMESPACE_DELIVERY_FIELDS if namespace is not None else DELIVERY_FIELDS
 
 
 def _events(values: list[str] | None) -> list[str] | None:
@@ -143,13 +187,14 @@ def webhook_list(
     limit: int = paging.limit_option(noun="webhooks"),
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
+    namespace: str | None = namespace_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
     """List the webhooks of a Git repository."""
     selection = fields.selection(json_fields, WEBHOOK_FIELDS)
-    context = _select(repo, account, profile)
-    with _session_hint():
+    context = _select(repo, namespace, account, profile)
+    with _session_hint(context):
         hooks = paging.list_items(context.client, context.path("webhooks"), limit=limit)
     if selection.active:
         selection.emit_list(hooks)
@@ -195,6 +240,7 @@ def webhook_create(
     active: bool = typer.Option(True, "--active/--inactive", help="Whether deliveries are sent."),
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
+    namespace: str | None = namespace_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
@@ -208,13 +254,13 @@ def webhook_create(
     if not chosen:
         raise UsageError("Pass at least one event with --events.")
     secret = _read_secret() if secret_stdin else None
-    context = _select(repo, account, profile)
+    context = _select(repo, namespace, account, profile)
     payload: dict[str, Any] = {"url": url, "events": chosen, "active": active}
     if secret is not None:
         payload["secret"] = secret
     else:
         payload["generate_secret"] = True
-    with _session_hint():
+    with _session_hint(context):
         answer = context.client.post(context.path("webhooks"), json=payload).json()
     _show_saved(answer, selection, verb="Created")
 
@@ -240,6 +286,7 @@ def webhook_edit(
     ),
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
+    namespace: str | None = namespace_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
@@ -262,8 +309,8 @@ def webhook_edit(
             "Pass at least one change: --url, --events, --active, --inactive, "
             "--secret-stdin, or --rotate-secret."
         )
-    context = _select(repo, account, profile)
-    with _session_hint():
+    context = _select(repo, namespace, account, profile)
+    with _session_hint(context):
         answer = context.client.patch(context.path("webhooks", number), json=patch).json()
     _show_saved(answer, selection, verb="Updated")
 
@@ -274,12 +321,13 @@ def webhook_delete(
     number: int = typer.Argument(..., metavar="ID", help=NUMBER_HELP),
     yes: bool = yes_option("Confirm deletion without prompting."),
     repo: str | None = repo_option(),
+    namespace: str | None = namespace_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
     """Delete a webhook and its delivery log."""
-    context = _select(repo, account, profile)
-    with _session_hint():
+    context = _select(repo, namespace, account, profile)
+    with _session_hint(context):
         hook = context.client.get(context.path("webhooks", number)).json()
         confirm(
             f"Delete webhook {number} ({hook.get('url') or hook.get('url_host')}) "
@@ -294,9 +342,9 @@ def webhook_delete(
 # ── deliveries ───────────────────────────────────────────────────────────────
 
 
-def _show_delivery(delivery: dict[str, Any], message: str) -> None:
+def _show_delivery(delivery: dict[str, Any], message: str, namespace: str | None) -> None:
     if output.is_json():
-        fields.print_json(DELIVERY_FIELDS.project(delivery))
+        fields.print_json(_delivery_fields(namespace).project(delivery))
         return
     output.success(message)
 
@@ -306,14 +354,17 @@ def _show_delivery(delivery: dict[str, Any], message: str) -> None:
 def webhook_ping(
     number: int = typer.Argument(..., metavar="ID", help=NUMBER_HELP),
     repo: str | None = repo_option(),
+    namespace: str | None = namespace_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
     """Send a ping delivery to a webhook."""
-    context = _select(repo, account, profile)
-    with _session_hint():
+    context = _select(repo, namespace, account, profile)
+    with _session_hint(context):
         delivery = context.client.post(context.path("webhooks", number, "ping")).json()
-    _show_delivery(delivery, f"Queued ping delivery {delivery.get('id')} for webhook {number}")
+    _show_delivery(
+        delivery, f"Queued ping delivery {delivery.get('id')} for webhook {number}", namespace
+    )
 
 
 @app.command("deliveries")
@@ -323,13 +374,18 @@ def webhook_deliveries(
     limit: int = paging.limit_option(noun="deliveries"),
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
+    namespace: str | None = namespace_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """List a webhook's recent deliveries, newest first, with their status and attempts."""
-    selection = fields.selection(json_fields, DELIVERY_FIELDS)
-    context = _select(repo, account, profile)
-    with _session_hint():
+    """List a webhook's recent deliveries, newest first, with their status and attempts.
+
+    A namespace webhook's deliveries also name the Git repository of each
+    event by its cr_... reference.
+    """
+    selection = fields.selection(json_fields, _delivery_fields(namespace))
+    context = _select(repo, namespace, account, profile)
+    with _session_hint(context):
         deliveries = paging.list_items(
             context.client, context.path("webhooks", number, "deliveries"), limit=limit
         )
@@ -339,14 +395,24 @@ def webhook_deliveries(
     if not deliveries:
         output.note(f"Webhook {number} has no deliveries.")
         return
+    by_namespace = isinstance(context, NamespaceContext)
     output.table(
-        ["ID", "EVENT", "STATUS", "ATTEMPTS", "RESPONSE", "DELIVERED"],
+        [
+            "ID",
+            "EVENT",
+            *(["REPOSITORY"] if by_namespace else []),
+            "STATUS",
+            "ATTEMPTS",
+            "RESPONSE",
+            "DELIVERED",
+        ],
         [
             [
                 str(delivery.get("id")),
                 ".".join(
                     str(part) for part in (delivery.get("event"), delivery.get("action")) if part
                 ),
+                *([str(delivery.get("repository_ref") or "-")] if by_namespace else []),
                 str(delivery.get("state") or ""),
                 str(delivery.get("attempts") or 0),
                 str(delivery.get("response_status") or delivery.get("error_class") or ""),
@@ -363,13 +429,21 @@ def webhook_redeliver(
     number: int = typer.Argument(..., metavar="ID", help=NUMBER_HELP),
     delivery_id: str = typer.Argument(..., metavar="DELIVERY-ID", help="The delivery to repeat."),
     repo: str | None = repo_option(),
+    namespace: str | None = namespace_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
     """Send a delivery again, as a new delivery."""
-    context = _select(repo, account, profile)
-    with _session_hint():
+    context = _select(repo, namespace, account, profile)
+    conflict = (
+        "The event's Git repository has left the namespace or was deleted."
+        if isinstance(context, NamespaceContext)
+        else None
+    )
+    with _session_hint(context, conflict=conflict):
         delivery = context.client.post(
             context.path("webhooks", number, "deliveries", delivery_id, "redeliver")
         ).json()
-    _show_delivery(delivery, f"Queued delivery {delivery.get('id')}, repeating {delivery_id}")
+    _show_delivery(
+        delivery, f"Queued delivery {delivery.get('id')}, repeating {delivery_id}", namespace
+    )

@@ -219,6 +219,8 @@ Events are comma-separated or repeated: `push`, `create`, `delete`, `pull_reques
 
 `rvs` never takes a webhook secret from an argument or an environment variable. By default, Ravenstash generates the secret, and `create` and `edit --rotate-secret` print it once (`secret` in JSON); copy it then, because Ravenstash does not show it again. `--secret-stdin` reads your own secret from standard input, or from a hidden prompt in a terminal.
 
+Every command takes `--namespace NAMESPACE` in place of `-R` to work on the webhooks of a namespace, which receive the events of every Git repository in it, including Git repositories created in it or moved into it later, with the same bodies; events stop once a Git repository leaves the namespace. `NAMESPACE` is a name, `internal:NAME` or `global:NAME`, or the namespace's `in_...` or `gn_...` reference. A name is looked up among the namespaces of the selected account (`--account`), else of every account, and an internal namespace of that name wins over a global name. Only the namespace's Admins manage its webhooks; a namespace has at most 20. `deliveries` adds a `REPOSITORY` column with the `cr_...` reference of the Git repository whose event each delivery carries (none for a ping), and `repositoryRef` in JSON.
+
 `--json` fields of a webhook: `active`, `consecutiveFailures`, `createdAt`, `disabledReason`, `events`, `id`, `lastDeliveryAt`, `lastOutcome`, `payloadVersion`, `secretSet`, `updatedAt`, `url`, and `urlHost`; `create` and `edit` add `secret`. Fields of a delivery: `action`, `attempts`, `createdAt`, `deliveredAt`, `durationMs`, `errorClass`, `event`, `id`, `kind`, `nextAttemptAt`, `redeliveryOf`, `responseStatus`, and `status`.
 
 ### Web addresses (`rvs code browse`)
