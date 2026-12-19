@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code pr review-comment --json fields",
+  "type": "object",
+  "properties": {
+    "author": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "is_bot": {
+              "type": "boolean"
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "is_bot",
+            "login",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "body": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "commit": {
+      "type": "object",
+      "properties": {
+        "oid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "oid"
+      ],
+      "additionalProperties": false
+    },
+    "createdAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "diffSide": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "isDeleted": {
+      "type": "boolean"
+    },
+    "isOutdated": {
+      "type": "boolean"
+    },
+    "isResolved": {
+      "type": "boolean"
+    },
+    "lastEditedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "line": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "originalCommit": {
+      "type": "object",
+      "properties": {
+        "oid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "oid"
+      ],
+      "additionalProperties": false
+    },
+    "originalLine": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "originalStartLine": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pullRequestNumber": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reviewId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "startLine": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "threadId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "author",
+    "body",
+    "commit",
+    "createdAt",
+    "diffSide",
+    "id",
+    "isDeleted",
+    "isOutdated",
+    "isResolved",
+    "lastEditedAt",
+    "line",
+    "originalCommit",
+    "originalLine",
+    "originalStartLine",
+    "path",
+    "pullRequestNumber",
+    "reviewId",
+    "startLine",
+    "threadId"
+  ],
+  "additionalProperties": false
+}

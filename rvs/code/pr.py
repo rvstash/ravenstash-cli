@@ -13,7 +13,7 @@ import typer
 
 from .. import output
 from ..client import ApiError
-from . import diffs, errors, fields, gitlocal, meta, pr_git, pulls, repositories
+from . import diffs, errors, fields, gitlocal, meta, pr_git, pr_reviews, pulls, repositories
 from .browse import show_web, web_address
 from .cli import (
     CodeTyper,
@@ -55,13 +55,20 @@ from .pulls import (
     select_pull,
     summary_has,
 )
+from .pulls import pull_argument as _pull_argument
 from .selectors import RepoContext, resolve_selector, select_repository
 
 
-app = CodeTyper(name="pr", help="Work with pull requests: create, review, merge, and more.")
+app = CodeTyper(
+    name="pr",
+    help="Work with pull requests: create, review, merge, and more.",
+    cls=pr_reviews.PullRequestGroup,
+)
+# `pr review view|dismiss` (PullRequestGroup routes them) and `pr review-comment`.
+app.command("review-view", hidden=True)(pr_reviews.review_view)
+app.command("review-dismiss", hidden=True)(pr_reviews.review_dismiss)
+app.add_typer(pr_reviews.comment_app)
 
-_PULL_METAVAR = "[NUMBER | URL | BRANCH]"
-_PULL_HELP = "Pull request: its number, web address, or head branch. Default: the current branch's."
 _STATES = ("open", "closed", "merged", "all")
 _LOCK_REASONS = ("off_topic", "resolved", "spam", "too_heated")
 _MERGE_VERBS = {
@@ -77,12 +84,6 @@ _METHOD_LABELS = {
     "fast_forward": "Fast-forward",
 }
 EXIT_CHECKS_PENDING = 8
-
-
-def _pull_argument(required: bool = False) -> Any:
-    if required:
-        return typer.Argument(..., metavar=_PULL_METAVAR.strip("[]"), help=_PULL_HELP)
-    return typer.Argument(None, metavar=_PULL_METAVAR, help=_PULL_HELP)
 
 
 def _target(
@@ -785,7 +786,11 @@ def review(
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Approve, request changes on, or comment on a pull request."""
+    """Approve, request changes on, or comment on a pull request.
+
+    `pr review view [PR] REVIEW-ID` shows one review, and `pr review dismiss
+    [PR] REVIEW-ID -m MESSAGE` dismisses an approval or a change request.
+    """
     chosen = [
         event
         for event, on in (

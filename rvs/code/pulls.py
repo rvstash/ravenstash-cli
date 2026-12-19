@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import typer
+
 from ..client import ApiError
 from . import errors, fields, gitlocal
 from .client import repository_path
@@ -438,6 +440,17 @@ def branch_pull(
             if item.get("head_repository_ref") == context.ref and item.get("head_ref") == branch:
                 return parent, fetch_pull(parent, int(item["number"]))
     return None
+
+
+PULL_METAVAR = "[NUMBER | URL | BRANCH]"
+PULL_HELP = "Pull request: its number, web address, or head branch. Default: the current branch's."
+
+
+def pull_argument(required: bool = False) -> Any:
+    """gh's ``[<number> | <url> | <branch>]`` argument of a pull request command."""
+    if required:
+        return typer.Argument(..., metavar=PULL_METAVAR.strip("[]"), help=PULL_HELP)
+    return typer.Argument(None, metavar=PULL_METAVAR, help=PULL_HELP)
 
 
 def select_pull(
