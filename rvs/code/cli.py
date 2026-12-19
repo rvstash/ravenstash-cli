@@ -4,8 +4,9 @@ Create each group with :class:`CodeTyper`. Its groups are
 :class:`~rvs.groups.ProductGroup`: called without a command, a group prints its
 help and exits 0, and click's usage errors print the ``UsageInvalid`` JSON error
 under root ``--json``. Its commands accept a bare ``--json`` (which lists the
-fields). A command that passes arguments to git after ``--`` uses
-``cls=PassthroughCommand`` and reads them with :func:`passthrough`.
+fields) and get ``--jq`` (see :mod:`rvs.code.jqfilter`). A command that passes
+arguments to git after ``--`` uses ``cls=PassthroughCommand`` and reads them
+with :func:`passthrough`.
 """
 
 import sys
@@ -16,7 +17,8 @@ from typer.core import TyperCommand
 
 from .. import output
 from ..groups import CONFIRMATION_REQUIRED, ProductGroup
-from .errors import CodeError, UsageError
+from . import jqfilter
+from .errors import CodeError, UsageError, report
 
 
 if TYPE_CHECKING:
@@ -142,12 +144,41 @@ def only_one(*options: tuple[str, bool]) -> None:
         raise UsageError(f"Pass only one of {', '.join(given[:-1])}, and {given[-1]}.")
 
 
+def _json_fields_option(command: TyperCommand) -> Any:
+    """*command*'s ``--json FIELDS`` option, if it has one (not a plain ``--json`` flag)."""
+    for param in command.params:
+        if "--json" in getattr(param, "opts", ()) and not getattr(param, "is_flag", False):
+            return param
+    return None
+
+
 class CodeCommand(TyperCommand):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        json_fields = _json_fields_option(self)
+        has_jq = any("--jq" in getattr(param, "opts", ()) for param in self.params)
+        if json_fields is not None and not has_jq:
+            self.params.insert(self.params.index(json_fields) + 1, jqfilter.option())
+
     def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
         names = _implicit_values(self)
         if names:
             args = implicit_value_arguments(args, names)
         return super().parse_args(ctx, args)
+
+    def invoke(self, ctx: typer.Context) -> Any:
+        expression = ctx.meta.get(jqfilter.META_KEY)
+        json_fields = _json_fields_option(self)
+        if expression is None or json_fields is None:
+            return super().invoke(ctx)
+        try:
+            if ctx.params.get(json_fields.name or "") is None and not output.is_json():
+                raise UsageError("Pass --json FIELDS with --jq.")
+            program = jqfilter.compile_expression(expression)
+        except CodeError as exc:
+            report(exc)
+        with jqfilter.active(program):
+            return super().invoke(ctx)
 
 
 class PassthroughCommand(CodeCommand):

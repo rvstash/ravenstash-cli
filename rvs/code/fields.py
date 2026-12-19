@@ -12,6 +12,7 @@ first, before any request, then prints with the selection::
 
 ``--json name,url`` prints those fields; a bare ``--json`` lists the fields and
 exits 2, as does an unknown field; root ``rvs --json`` prints every field.
+``--jq EXPRESSION`` filters what :func:`print_json` prints.
 Views print one object and listings an array, as gh does. Fields are only
 added: every field set has a JSON Schema snapshot under ``tests/code_schemas``.
 """
@@ -25,6 +26,7 @@ from typing import Any
 import typer
 
 from .. import output
+from . import jqfilter
 from .cli import BARE_JSON
 from .errors import UsageError
 
@@ -69,7 +71,12 @@ def json_option() -> Any:
 
 
 def print_json(data: Any) -> None:
-    """Print JSON on stdout: indented in a terminal, one line otherwise, as gh does."""
+    """Print JSON on stdout: indented in a terminal, one line otherwise, as gh does.
+
+    With ``--jq``, print the expression's results instead.
+    """
+    if jqfilter.emit(data):
+        return
     indent = 2 if getattr(sys.stdout, "isatty", lambda: False)() else None
     output.console.print(
         json.dumps(data, indent=indent, default=str, ensure_ascii=False),

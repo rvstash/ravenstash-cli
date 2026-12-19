@@ -160,6 +160,22 @@ def test_portable_bundle_includes_runtime_dependency_license_metadata() -> None:
     assert sorted(listed - bundled) == []
 
 
+def test_portable_bundle_includes_the_licenses_inside_the_jq_module() -> None:
+    spec = (ROOT / "packaging/pyinstaller/rvs.spec").read_text(encoding="utf-8")
+    notice = (ROOT / "packaging/pyinstaller/licenses/jq-bundled-libraries.txt").read_text(
+        encoding="utf-8"
+    )
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    (jq,) = [package for package in lock["package"] if package["name"] == "jq"]
+
+    assert '"jq-bundled-libraries.txt"), "licenses"' in spec
+    # Review the bundled libraries' licenses again when jq changes.
+    assert f"jq.py {jq['version']}," in notice
+    assert "jq is copyright (C) 2012 Stephen Dolan" in notice
+    assert "ICU License" in notice
+    assert "Oniguruma LICENSE" in notice
+
+
 def test_bundle_metadata_check_follows_platform_markers() -> None:
     bundled = _bundled_runtime_distributions()
 

@@ -43,6 +43,7 @@ RUNTIME_DISTRIBUTIONS = (
     "jaraco.context",
     "jaraco.functools",
     "jeepney",
+    "jq",
     "keyring",
     "markdown-it-py",
     "mdurl",
@@ -65,6 +66,11 @@ RUNTIME_DISTRIBUTIONS = (
 datas = [(str(ROOT / "rvs" / "resources" / "ravenstash-cli.asc"), "rvs/resources")]
 for distribution in RUNTIME_DISTRIBUTIONS:
     datas += _metadata(distribution)
+# The jq extension module links libjq and Oniguruma, whose licenses jq's own
+# metadata does not carry.
+datas.append(
+    (str(ROOT / "packaging" / "pyinstaller" / "licenses" / "jq-bundled-libraries.txt"), "licenses")
+)
 
 hiddenimports = []
 hiddenimports.append("msvcrt" if os.name == "nt" else "fcntl")

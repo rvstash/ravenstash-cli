@@ -23,6 +23,7 @@ dependencies = [
     "idna==3.21",
     "pyyaml==6.0.4",
     "packaging==26.4",
+    "jq==1.13.0",
 ]
 classifiers = [
     "Environment :: Console",
