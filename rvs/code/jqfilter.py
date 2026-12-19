@@ -7,7 +7,8 @@ exits 2) and applied by :func:`rvs.code.fields.print_json` to what the command
 would have printed. Each result prints on its own line as gh prints it: a
 string as raw text, ``null`` as an empty line, a number or boolean as its JSON
 text, and an array or object as JSON (indented in a terminal, compact
-otherwise). jq comes from the ``jq`` package, which bundles libjq.
+otherwise). A terminal gets control characters other than tab and newline
+replaced. jq comes from the ``jq`` package, which bundles libjq.
 """
 
 import json
@@ -120,12 +121,17 @@ def format_result(value: Any, *, indent: int | None) -> str:
 
 
 def print_results(program: Any, data: Any) -> None:
-    """Print each result of *program* for *data* on its own line."""
-    indent = 2 if getattr(sys.stdout, "isatty", lambda: False)() else None
-    for value in results(program, data):
-        output.console.print(
-            format_result(value, indent=indent), markup=False, highlight=False, soft_wrap=True
-        )
+    """Print each result of *program* for *data* on its own line, tabs and all.
+
+    A terminal gets control characters other than tab and newline replaced.
+    """
+    terminal = bool(getattr(sys.stdout, "isatty", lambda: False)())
+    lines = [
+        format_result(value, indent=2 if terminal else None) for value in results(program, data)
+    ]
+    text = "".join(f"{line}\n" for line in lines)
+    sys.stdout.write(output.plain(text) if terminal else text)
+    sys.stdout.flush()
 
 
 def emit(data: Any) -> bool:

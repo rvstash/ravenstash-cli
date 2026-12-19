@@ -244,3 +244,17 @@ def test_emit_without_an_active_program_prints_nothing(capsys: pytest.CaptureFix
 
     assert jqfilter.emit({"a": 1}) is False
     assert capsys.readouterr().out == "1\n"
+
+
+def test_results_keep_tabs_and_a_terminal_gets_no_control_characters(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    program = jqfilter.compile_expression(".[]")
+    jqfilter.print_results(program, ["a\tb", "c\x1b[2Jd"])
+    assert capsys.readouterr().out == "a\tb\nc\x1b[2Jd\n"
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    jqfilter.print_results(program, ["a\tb", "c\x1b[2Jd"])
+    assert capsys.readouterr().out == "a\tb\nc�[2Jd\n"
