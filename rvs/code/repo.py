@@ -41,10 +41,12 @@ from .fields import (
 )
 from .fields import selection as json_selection
 from .meta import (
+    FEATURE_BROWSE,
     FEATURE_FORKS,
     FEATURE_IMPORTS,
     FEATURE_REPOSITORIES,
     git_hosts,
+    has_feature,
     require_feature,
 )
 from .paging import filtered_items, limit_option, list_items
@@ -63,7 +65,6 @@ app = CodeTyper(name="repo", help="Create, clone, fork, and manage Git repositor
 DEFAULT_TIMEOUT = "30m"
 _IMPORT_DONE = {"succeeded", "failed", "canceled"}
 _FORK_DONE = {"succeeded", "failed", "canceled"}
-_README_NAMES = ("readme.md", "readme", "readme.markdown", "readme.rst", "readme.txt")
 
 
 def _profile_name(profile: str | None) -> str:
@@ -461,29 +462,20 @@ def list_(
 
 
 def _readme(ctx: RepoContext, branch: str | None) -> str | None:
-    """The README text at *branch* (the default branch), or ``None`` when there is none."""
-    params: dict[str, Any] = {"path": ""}
-    if branch:
-        params["ref"] = branch
+    """The README GitHub would show at *branch* (the default branch); ``None`` without one.
+
+    The server picks it: the root's, else ``.github/``'s, else ``docs/``'s.
+    """
+    params = {"ref": branch} if branch else None
     try:
-        root = ctx.client.get(ctx.path("contents"), params=params).json()
-        entries = [
-            entry
-            for entry in root.get("entries") or []
-            if str(entry.get("name", "")).casefold() in _README_NAMES
-            and entry.get("type") == "file"
-        ]
-        if not entries:
-            return None
-        entries.sort(key=lambda entry: _README_NAMES.index(str(entry["name"]).casefold()))
-        file = ctx.client.get(
-            ctx.path("contents"), params={**params, "path": entries[0]["name"]}
-        ).json()
+        file = ctx.client.get(ctx.path("readme"), params=params).json()
     except ApiError as exc:
         if exc.status_code in {404, 409}:
             return None
         raise
     content = file.get("content")
+    if file.get("too_large"):
+        return f"The README ({file.get('path')}) is larger than 1 MiB; open it in the browser."
     if file.get("encoding") != "base64" or not isinstance(content, str):
         return None
     return base64.b64decode(content).decode("utf-8", errors="replace")
@@ -547,7 +539,9 @@ def view(
     output.console.print(ctx.full_name, style="bold", markup=False, highlight=False)
     output.kv(pairs)
     busy = repo.get("import_state") == "importing" or repo.get("fork_state") == "copying"
-    readme = None if busy else _readme(ctx, branch)
+    if busy or not has_feature(FEATURE_BROWSE, ctx.profile):
+        return
+    readme = _readme(ctx, branch)
     output.console.print()
     if readme is None:
         output.console.print("This Git repository has no README.", style="dim")

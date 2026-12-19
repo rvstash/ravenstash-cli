@@ -628,17 +628,15 @@ def test_list_usage_errors(code_env: CodeEnv, args: tuple[str, ...]) -> None:
 # ── view ─────────────────────────────────────────────────────────────────────
 
 
-def _contents(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"type": "dir", "name": "", "path": "", "entries": entries}
-
-
-def _file(name: str, text: str) -> dict[str, Any]:
+def _file(name: str, text: str, **overrides: Any) -> dict[str, Any]:
     return {
         "type": "file",
-        "name": name,
+        "name": name.rsplit("/", 1)[-1],
         "path": name,
         "encoding": "base64",
         "content": base64.b64encode(text.encode()).decode(),
+        "too_large": False,
+        **overrides,
     }
 
 
@@ -660,24 +658,7 @@ def test_view_shows_details_and_the_readme(code_env: CodeEnv) -> None:
     )
     code_env.resolve("acme/widget", repository=fork)
     code_env.detail(fork)
-    code_env.add(
-        "GET",
-        f"{DETAIL}/contents",
-        params={"path": ""},
-        json=_contents(
-            [
-                {"name": "docs", "type": "dir"},
-                {"name": "README", "type": "file"},
-                {"name": "README.md", "type": "file"},
-            ]
-        ),
-    )
-    code_env.add(
-        "GET",
-        f"{DETAIL}/contents",
-        params={"path": "README.md"},
-        json=_file("README.md", "# Widget\n\nHello.\n"),
-    )
+    code_env.add("GET", f"{DETAIL}/readme", json=_file("README.md", "# Widget\n\nHello.\n"))
 
     result = code_env.invoke("repo", "view", "acme/widget")
 
@@ -695,15 +676,9 @@ def test_view_readme_of_a_branch_and_ssh_clone_line(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
     code_env.add(
         "GET",
-        f"{DETAIL}/contents",
-        params={"path": "", "ref": "dev"},
-        json=_contents([{"name": "readme.rst", "type": "file"}]),
-    )
-    code_env.add(
-        "GET",
-        f"{DETAIL}/contents",
-        params={"path": "readme.rst", "ref": "dev"},
-        json=_file("readme.rst", "Dev branch\n"),
+        f"{DETAIL}/readme",
+        params={"ref": "dev"},
+        json=_file("docs/readme.rst", "Dev branch\n"),
     )
 
     result = code_env.invoke("repo", "view", "acme/widget", "-b", "dev", "--ssh")
@@ -712,24 +687,55 @@ def test_view_readme_of_a_branch_and_ssh_clone_line(code_env: CodeEnv) -> None:
     assert "Dev branch" in result.stdout
 
 
-@pytest.mark.parametrize("contents", [[], None])
-def test_view_without_a_readme(code_env: CodeEnv, contents: list[Any] | None) -> None:
+@pytest.mark.parametrize("status", [404, 409])
+def test_view_without_a_readme(code_env: CodeEnv, status: int) -> None:
     code_env.resolve("acme/widget")
-    if contents is None:
-        code_env.add(
-            "GET",
-            f"{DETAIL}/contents",
-            params={"path": ""},
-            status=404,
-            json=error("NotFound", "Empty Git repository"),
-        )
-    else:
-        code_env.add("GET", f"{DETAIL}/contents", params={"path": ""}, json=_contents(contents))
+    code_env.add("GET", f"{DETAIL}/readme", status=status, json=error("NotFound", "No README"))
 
     result = code_env.invoke("repo", "view", "acme/widget")
 
     assert result.exit_code == 0, result.output
     assert "This Git repository has no README." in result.stdout
+
+
+def test_view_readme_too_large_or_not_text(code_env: CodeEnv) -> None:
+    code_env.resolve("acme/widget")
+    code_env.add(
+        "GET",
+        f"{DETAIL}/readme",
+        json=_file("README.md", "", content=None, encoding=None, too_large=True),
+    )
+    code_env.resolve("acme/widget")
+    code_env.add(
+        "GET", f"{DETAIL}/readme", json=_file("README.md", "", content=None, encoding=None)
+    )
+
+    large = code_env.invoke("repo", "view", "acme/widget")
+    odd = code_env.invoke("repo", "view", "acme/widget")
+
+    assert "The README (README.md) is larger than 1 MiB; open it in the browser." in large.stdout
+    assert "This Git repository has no README." in odd.stdout
+
+
+def test_view_leaves_the_readme_out_without_the_browse_feature(code_env: CodeEnv) -> None:
+    features = [name for name in CODE_META["features"] if name != "browse"]
+    code_env.write_profile(code_meta={**CODE_META, "features": features})
+    code_env.resolve("acme/widget")
+
+    result = code_env.invoke("repo", "view", "acme/widget")
+
+    assert result.exit_code == 0, result.output
+    assert "README" not in result.stdout
+    assert code_env.requests("GET", f"{DETAIL}/readme") == []
+
+
+def test_view_reports_other_readme_failures(code_env: CodeEnv) -> None:
+    code_env.resolve("acme/widget")
+    code_env.add("GET", f"{DETAIL}/readme", status=403, json=error("PermissionDenied", "No"))
+
+    result = code_env.invoke("repo", "view", "acme/widget")
+
+    assert result.exit_code == 1
 
 
 def test_view_skips_the_readme_while_importing(code_env: CodeEnv) -> None:
@@ -738,7 +744,7 @@ def test_view_skips_the_readme_while_importing(code_env: CodeEnv) -> None:
     result = code_env.invoke("repo", "view", "acme/widget")
 
     assert "importing" in result.stdout
-    assert code_env.requests("GET", f"{DETAIL}/contents") == []
+    assert code_env.requests("GET", f"{DETAIL}/readme") == []
 
 
 def test_view_json_fields_and_whole_objects(code_env: CodeEnv) -> None:
