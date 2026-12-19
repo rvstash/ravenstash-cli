@@ -600,14 +600,14 @@ def resolve_namespace(
         raise errors.CodeError(
             f"No namespace {name or '(default)'} you can use{where}.",
             code=errors.NOT_FOUND,
-            hint="Check the name with `rvs code repo list`, or pass --account.",
+            hint=f"Check the name with `{COMMAND} code repo list`, or pass --account.",
         )
     if len(matches) > 1:
         accounts = ", ".join(sorted({str(item["account"]["handle"]) for item in matches}))
         raise errors.CodeError(
             f"Namespace {name} exists in several of your accounts: {accounts}.",
             code="NamespaceAmbiguous",
-            hint="Pass --account with one of them, or run `rvs account switch`.",
+            hint=f"Pass --account with one of them, or run `{COMMAND} account switch`.",
             details={
                 "matches": [
                     {"namespace_ref": item["ref"], "account_handle": item["account"]["handle"]}

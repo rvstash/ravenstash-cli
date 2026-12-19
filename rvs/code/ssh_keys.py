@@ -11,6 +11,7 @@ import typer
 
 from .. import output
 from ..api import platform_path, segment
+from ..identity import COMMAND
 from . import fields
 from .cli import (
     CodeTyper,
@@ -124,7 +125,7 @@ def ssh_key_list(json_fields: str | None = fields.json_option()) -> None:
         selection.emit_list(keys)
         return
     if not keys:
-        output.note("No SSH keys in your account. Add one with `rvs ssh-key add`.")
+        output.note(f"No SSH keys in your account. Add one with `{COMMAND} ssh-key add`.")
         return
     output.table(
         ["TITLE", "ID", "FINGERPRINT", "TYPE", "USAGE", "ADDED", "LAST USED"],
@@ -162,7 +163,7 @@ def ssh_key_delete(
         raise CodeError(
             f"No SSH key {key_ref} in your account.",
             code=SSH_KEY_NOT_FOUND,
-            hint="Run `rvs ssh-key list` to see them.",
+            hint=f"Run `{COMMAND} ssh-key list` to see them.",
         )
     label = f'"{key.get("title")}" ({key["ref"]})'
     confirm(f"Delete SSH key {label}?", yes=yes, what="Deleting an SSH key")

@@ -15,6 +15,7 @@ import typer
 
 from .. import output
 from ..client import ApiError
+from ..identity import COMMAND
 from . import cli, gitlocal
 from .cli import account_option, implicit_value, profile_option, repo_option
 from .errors import INVALID_RESPONSE, NOT_FOUND, CodeError, UsageError, code_command
@@ -42,7 +43,7 @@ def web_address(item: dict[str, Any], *views: str | int, what: str = "this Git r
         raise CodeError(
             f"The server did not send the web address of {what}.",
             code=INVALID_RESPONSE,
-            hint="Run `rvs update`, or open it from the web app.",
+            hint=f"Run `{COMMAND} update`, or open it from the web app.",
         )
     return "/".join([url.rstrip("/"), *(quote(str(view), safe="") for view in views)])
 

@@ -8,6 +8,7 @@ import typer
 
 from .. import output
 from ..client import ApiError
+from ..identity import COMMAND
 from . import discussion, errors, fields, meta, paging, release_files
 from .browse import show_web, web_address
 from .cli import (
@@ -34,7 +35,7 @@ FEATURE = meta.FEATURE_RELEASES
 ORDERS = ("asc", "desc")
 CHANGED_HINT = "Another change to the release came first; run the command again."
 VERIFYING_HINT = (
-    "Ravenstash is still checking the file; delete it once `rvs code release view` shows it."
+    f"Ravenstash is still checking the file; delete it once `{COMMAND} code release view` shows it."
 )
 
 
@@ -101,7 +102,7 @@ def find_release(context: RepoContext, tag: str | None) -> dict[str, Any]:
                 if tag
                 else f"{context.full_name} has no published release."
             )
-            translated.hint = "List the releases with `rvs code release list`."
+            translated.hint = f"List the releases with `{COMMAND} code release list`."
         raise translated from exc
 
 
@@ -283,11 +284,11 @@ def release_create(
         except CodeError:
             output.warn(
                 f"Release {tag} was saved as a draft. Upload the rest with "
-                f"`rvs code release upload {tag} FILE...`"
+                f"`{COMMAND} code release upload {tag} FILE...`"
                 + (
                     ""
                     if draft
-                    else f", then publish it with `rvs code release edit {tag} --draft=false`."
+                    else f", then publish it with `{COMMAND} code release edit {tag} --draft=false`."
                 )
             )
             raise
@@ -624,7 +625,7 @@ def release_delete_asset(
         raise CodeError(
             f"Release {tag} has no file named {asset_name}.",
             code=errors.NOT_FOUND,
-            hint=f"List its files with `rvs code release view {tag}`.",
+            hint=f"List its files with `{COMMAND} code release view {tag}`.",
         )
     confirm(
         f"Delete {asset_name} in release {tag} in {context.full_name}?",

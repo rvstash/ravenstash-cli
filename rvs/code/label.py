@@ -8,6 +8,7 @@ import typer
 
 from .. import output
 from ..client import ApiError
+from ..identity import COMMAND
 from . import discussion, errors, fields, meta, paging
 from .browse import show_web, web_address
 from .cli import (
@@ -90,7 +91,7 @@ def _require(context: RepoContext, name: str) -> dict[str, Any]:
         raise CodeError(
             f'Label "{name}" not found in {context.full_name}.',
             code=errors.NOT_FOUND,
-            hint="List the labels with `rvs code label list`.",
+            hint=f"List the labels with `{COMMAND} code label list`.",
         )
     return label
 

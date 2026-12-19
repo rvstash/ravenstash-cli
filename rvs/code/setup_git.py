@@ -168,18 +168,18 @@ def installed_launcher(*, windows: bool | None = None) -> str:
         where = temporary_location(candidate)
         if where is not None:
             raise CodeError(
-                f"rvs runs from {where} ({os.path.dirname(candidate)}), which can be removed "
+                f"{COMMAND} runs from {where} ({os.path.dirname(candidate)}), which can be removed "
                 f"at any time; git could then no longer start {HELPER_NAME}.",
                 code=TEMPORARY_INSTALLATION,
                 hint=INSTALL_HINT,
                 details={"path": candidate},
             )
         return candidate
-    location = os.path.dirname(candidates[0]) if candidates else "the rvs directory"
+    location = os.path.dirname(candidates[0]) if candidates else f"the {COMMAND} directory"
     raise CodeError(
-        f"{HELPER_NAME} is not installed next to rvs in {location}.",
+        f"{HELPER_NAME} is not installed next to {COMMAND} in {location}.",
         code=CREDENTIAL_HELPER_NOT_FOUND,
-        hint=f"Reinstall rvs, or update it with `rvs update --apply`; {INSTALL_HINT}",
+        hint=f"Reinstall {COMMAND}, or update it with `{COMMAND} update --apply`; {INSTALL_HINT}",
     )
 
 
@@ -300,7 +300,7 @@ def helper_warnings(base_urls: Sequence[str]) -> list[str]:
             ]
             where = f" in {clearing[-1].location}" if clearing else ""
             warnings.append(
-                f"An empty credential helper entry{where} comes after the one rvs wrote, "
+                f"An empty credential helper entry{where} comes after the one {COMMAND} wrote, "
                 f"so git does not run {HELPER_NAME} for {netloc(base_url)} in this directory."
             )
             continue
@@ -308,7 +308,7 @@ def helper_warnings(base_urls: Sequence[str]) -> list[str]:
             warnings.append(
                 f"git also runs the credential helper `{entry.value}` (from {entry.location}) "
                 f"for {netloc(base_url)} after {HELPER_NAME}, and it could store the Git "
-                "tokens rvs mints; remove that entry or limit it to other hosts."
+                f"tokens {COMMAND} mints; remove that entry or limit it to other hosts."
             )
     return warnings
 
@@ -364,6 +364,8 @@ def report(result: SetupResult) -> None:
     for warning in result.warnings:
         output.warn(warning)
     if result.unset:
-        output.success(f"Removed the rvs credential helper for {display_hosts(result.hosts)}.")
+        output.success(
+            f"Removed the {COMMAND} credential helper for {display_hosts(result.hosts)}."
+        )
     else:
         output.success(f"Configured git for {display_hosts(result.hosts)}.")

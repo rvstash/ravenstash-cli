@@ -17,6 +17,7 @@ from typer.core import TyperCommand
 
 from .. import output
 from ..groups import CONFIRMATION_REQUIRED, ProductGroup
+from ..identity import COMMAND
 from . import jqfilter
 from .errors import CodeError, UsageError, report
 
@@ -219,7 +220,7 @@ REPO_HELP = (
 )
 ACCOUNT_HELP = (
     "Account whose namespaces NAMESPACE/REPO is looked up in: user:HANDLE, org:HANDLE, "
-    "or a bare handle. Default: the account chosen with `rvs account switch`, else "
+    f"or a bare handle. Default: the account chosen with `{COMMAND} account switch`, else "
     "every account you belong to."
 )
 
@@ -234,7 +235,7 @@ def account_option() -> Any:
 
 def profile_option() -> Any:
     # No short form: gh uses -p for other options (such as `pr create --project`).
-    return typer.Option(None, "--profile", help="rvs profile to use.")
+    return typer.Option(None, "--profile", help=f"{COMMAND} profile to use.")
 
 
 def yes_option(help: str = "Skip the confirmation prompt.") -> Any:

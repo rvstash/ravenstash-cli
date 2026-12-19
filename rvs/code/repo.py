@@ -10,6 +10,7 @@ import typer
 from .. import output
 from ..api import code_path
 from ..client import ApiError
+from ..identity import COMMAND
 from . import deploy_key, errors, gitlocal, release_files, repositories
 from .browse import show_web
 from .cli import (
@@ -160,7 +161,7 @@ def _wait_for_import(ctx_client: Any, repository: dict[str, Any], timeout: float
             f"The import into {name} is still running after "
             f"{repositories.format_duration(timeout)}.",
             code="ImportStillRunning",
-            hint=f"Follow it with `rvs code repo view {name}`.",
+            hint=f"Follow it with `{COMMAND} code repo view {name}`.",
         )
     if state["state"] == "failed":
         raise CodeError(
@@ -260,7 +261,7 @@ def create(
     protocol = gitlocal.effective_git_protocol(https=https, ssh=ssh)
     if not name:
         raise UsageError(
-            "Pass the new Git repository's name: rvs code repo create [NAMESPACE/]NAME."
+            f"Pass the new Git repository's name: {COMMAND} code repo create [NAMESPACE/]NAME."
         )
     namespace_name, _, repo_name = name.rpartition("/")
     repositories.check_name(repo_name)
@@ -331,7 +332,7 @@ def create(
                 JsonSelection(REPOSITORY_FIELDS).emit(repository)
             else:
                 output.info(
-                    f"Importing {import_from}; follow it with `rvs code repo view {created}`."
+                    f"Importing {import_from}; follow it with `{COMMAND} code repo view {created}`."
                 )
             return
         _wait_for_import(client, repository, wait_seconds)
@@ -746,7 +747,7 @@ def edit(
     if not body and not added and not removed:
         raise UsageError(
             "Pass at least one setting to change.",
-            hint="Run `rvs code repo edit --help` for the settings.",
+            hint=f"Run `{COMMAND} code repo edit --help` for the settings.",
         )
     ctx = select_repository(repository, account=account, profile=profile)
     current = ctx.repository
@@ -794,7 +795,7 @@ def rename(
     if new_name is not None:
         repositories.check_name(new_name)
     elif not interactive():
-        raise UsageError("Pass the new name: rvs code repo rename NEW-NAME.")
+        raise UsageError(f"Pass the new name: {COMMAND} code repo rename NEW-NAME.")
     ctx = select_repository(repo, account=account, profile=profile)
     if new_name is None:
         new_name = repositories.check_name(
@@ -873,7 +874,7 @@ def delete(
     output.success(f"Deleted Git repository {ctx.full_name}")
     if not output.is_json():
         output.info(
-            f"Restore it with `rvs code repo restore {stable_path(ctx.repository)}` "
+            f"Restore it with `{COMMAND} code repo restore {stable_path(ctx.repository)}` "
             "while it is restorable."
         )
 
@@ -905,13 +906,13 @@ def _deleted_repository(
         raise CodeError(
             f"No deleted Git repository {selector.path} can be restored.",
             code=errors.NOT_FOUND,
-            hint="List them with `rvs code repo list --deleted`.",
+            hint=f"List them with `{COMMAND} code repo list --deleted`.",
         )
     if len(matches) > 1:
         raise UsageError(
             f"Several deleted Git repositories were named {selector.path}.",
             code=errors.AMBIGUOUS_REPOSITORY,
-            hint="Pass one stable path: rvs code repo restore in/cr_...",
+            hint=f"Pass one stable path: {COMMAND} code repo restore in/cr_...",
             lines=[
                 f"{stable_path(item)}  deleted {output.utc_time(item.get('deleted_at')) or ''}"
                 for item in matches
@@ -963,7 +964,7 @@ def _wait_for_fork(client: Any, fork: dict[str, Any], timeout: float) -> None:
         raise CodeError(
             f"The copy of {name} is still running.",
             code="ForkStillCopying",
-            hint=f"Clone it later with `rvs code repo clone {name}`.",
+            hint=f"Clone it later with `{COMMAND} code repo clone {name}`.",
         )
     if job["state"] != "succeeded":
         raise CodeError(

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 import typer
 
 from ..client import ApiError
+from ..identity import COMMAND
 from . import errors, fields, gitlocal
 from .client import repository_path
 from .errors import CodeError, UsageError
@@ -393,7 +394,7 @@ def fetch_pull(context: RepoContext, number: int) -> dict[str, Any]:
         raise errors.from_api_error(
             exc,
             not_found_hint=(
-                f"Check the number with `rvs code pr list -R {context.full_name} -s all`."
+                f"Check the number with `{COMMAND} code pr list -R {context.full_name} -s all`."
             ),
         ) from exc
 
@@ -484,7 +485,7 @@ def select_pull(
         raise CodeError(
             f'No pull requests found for branch "{branch}" in {context.full_name}.',
             code=errors.NOT_FOUND,
-            hint="Create one with `rvs code pr create`, or name the pull request by number.",
+            hint=f"Create one with `{COMMAND} code pr create`, or name the pull request by number.",
         )
     return PullTarget(*found)
 

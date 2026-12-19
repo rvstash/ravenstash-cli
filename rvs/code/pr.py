@@ -13,6 +13,7 @@ import typer
 
 from .. import output
 from ..client import ApiError
+from ..identity import COMMAND
 from . import diffs, errors, fields, gitlocal, meta, pr_git, pr_reviews, pulls, repositories
 from .browse import show_web, web_address
 from .cli import (
@@ -398,7 +399,7 @@ def create(
         failure = errors.from_api_error(exc)
         number = (failure.details or {}).get("number")
         if failure.code == "PullRequestExists" and number is not None:
-            failure.hint = f"See it with `rvs code pr view {number} -R {context.full_name}`."
+            failure.hint = f"See it with `{COMMAND} code pr view {number} -R {context.full_name}`."
         raise failure from exc
     mentions_note(created)
     thread: dict[str, Any] = {}
@@ -752,7 +753,7 @@ def diff(
         raise CodeError(
             "--patch needs the pull request's commits in this checkout.",
             code="CommitsNotLocal",
-            hint=f"Run `rvs code pr checkout {target.number}` or `git fetch` first.",
+            hint=f"Run `{COMMAND} code pr checkout {target.number}` or `git fetch` first.",
         )
     else:
         files = list_items(target.context.client, target.path("files"), limit=None)
@@ -868,7 +869,7 @@ def _merge_failure(exc: ApiError, target: PullTarget) -> CodeError:
     elif failure.code == "CodeUnavailable":
         failure.hint = (
             "The merge may still land. Check with "
-            f"`rvs code pr view {target.number} -R {target.context.full_name}` before "
+            f"`{COMMAND} code pr view {target.number} -R {target.context.full_name}` before "
             "merging again."
         )
     failure.lines = [output.plain(line) for line in lines]

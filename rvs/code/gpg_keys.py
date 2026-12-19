@@ -12,6 +12,7 @@ import typer
 
 from .. import output
 from ..api import platform_path, segment
+from ..identity import COMMAND
 from . import fields
 from .cli import CodeTyper, confirm, yes_option
 from .client import code_client
@@ -123,7 +124,7 @@ def gpg_key_list(json_fields: str | None = fields.json_option()) -> None:
         selection.emit_list(keys)
         return
     if not keys:
-        output.note("No GPG keys in your account. Add one with `rvs gpg-key add`.")
+        output.note(f"No GPG keys in your account. Add one with `{COMMAND} gpg-key add`.")
         return
     output.table(
         ["KEY ID", "ID", "EMAILS", "ALGORITHM", "ADDED", "EXPIRES"],
@@ -162,7 +163,7 @@ def gpg_key_delete(
         raise CodeError(
             f"No GPG key {key_ref} in your account.",
             code=GPG_KEY_NOT_FOUND,
-            hint="Run `rvs gpg-key list` to see them.",
+            hint=f"Run `{COMMAND} gpg-key list` to see them.",
         )
     label = f"{key.get('key_id')} ({key['ref']})"
     confirm(f"Delete GPG key {label}?", yes=yes, what="Deleting a GPG key")

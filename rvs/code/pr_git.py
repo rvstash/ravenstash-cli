@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .. import output
+from ..identity import COMMAND
 from . import gitlocal
 from .errors import CodeError, UsageError
 from .selectors import RepoSelector, remote_selectors, stable_path
@@ -97,7 +98,7 @@ def _push_first(remote: str, message: str) -> CodeError:
     return CodeError(
         f"{message}; push first: `{command}`",
         code=BRANCH_NOT_PUSHED,
-        hint="rvs never pushes. Push the branch, then run this command again.",
+        hint=f"{COMMAND} never pushes. Push the branch, then run this command again.",
         details={"push_command": command},
     )
 

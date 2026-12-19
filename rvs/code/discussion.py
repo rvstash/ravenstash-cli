@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlsplit
 from .. import config as cfg_mod
 from .. import output
 from ..api import platform_path
+from ..identity import COMMAND
 from . import errors, fields, gitlocal, meta
 from .cli import confirm, interactive, only_one
 from .client import code_client
@@ -225,7 +226,7 @@ class People:
                 raise CodeError(
                     f"{ME} names a person, and this sign-in is not one.",
                     code="PersonRequired",
-                    hint="Sign in with `rvs auth login`, or name people by their handle.",
+                    hint=f"Sign in with `{COMMAND} auth login`, or name people by their handle.",
                 )
             self._me = handle
         return self._me

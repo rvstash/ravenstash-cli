@@ -7,6 +7,7 @@ import typer
 
 from .. import output
 from ..client import ApiError
+from ..identity import COMMAND
 from . import discussion, errors, fields, meta, paging
 from .browse import show_web, web_address
 from .cli import (
@@ -153,7 +154,7 @@ def _not_found(exc: ApiError, context: RepoContext, number: int) -> CodeError:
     translated = errors.from_api_error(exc)
     if exc.status_code == 404:
         translated.message = f"Issue #{number} was not found in {context.full_name}."
-        translated.hint = "A pull request's number is not an issue's: use `rvs code pr`."
+        translated.hint = f"A pull request's number is not an issue's: use `{COMMAND} code pr`."
     return translated
 
 
@@ -285,7 +286,7 @@ def issue_create(
     if title is None or text is None:
         if not interactive():
             raise UsageError(
-                "Without a terminal, `rvs code issue create` needs --title and --body "
+                f"Without a terminal, `{COMMAND} code issue create` needs --title and --body "
                 "or --body-file."
             )
         output.note(f"Creating issue in {context.full_name}")
@@ -295,7 +296,7 @@ def issue_create(
             raise CodeError(
                 f"The {chosen.get('name')} template is an issue form, which is filled in on the web.",
                 code="IssueFormNotSupported",
-                hint="Run `rvs code issue create --web`, or pass --title and --body.",
+                hint=f"Run `{COMMAND} code issue create --web`, or pass --title and --body.",
             )
         if title is None:
             default = str(chosen.get("title") or "") if chosen else ""

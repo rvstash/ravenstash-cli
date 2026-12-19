@@ -22,6 +22,7 @@ from .. import output
 from ..client import ApiError, ApiRouteRetiredError
 from ..config import ConfigError
 from ..groups import EXIT_USAGE, USAGE_INVALID
+from ..identity import COMMAND
 from .error_details import (
     CODE_BETA_ACCESS_REQUIRED,
     REPOSITORY_TARGET_AMBIGUOUS,
@@ -105,7 +106,7 @@ def feature_not_enabled(feature: str) -> CodeError:
     return CodeError(
         f"This Ravenstash server does not offer Git hosting {feature.replace('_', ' ')}.",
         code=FEATURE_NOT_ENABLED,
-        hint="Run `rvs update` for a newer rvs, or check the server's Code features.",
+        hint=f"Run `{COMMAND} update` for a newer {COMMAND}, or check the server's Code features.",
         details={"feature": feature},
     )
 
@@ -143,7 +144,7 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
         return CodeError(
             "Not signed in, or the sign-in expired.",
             code=NOT_SIGNED_IN,
-            hint="Run `rvs auth login`.",
+            hint=f"Run `{COMMAND} auth login`.",
             **common,
         )
     if server_code == CODE_BETA_ACCESS_REQUIRED:
@@ -160,7 +161,7 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
             code=REPOSITORY_TARGET_AMBIGUOUS,
             hint=(
                 "Pass one of these stable addresses (or its in/cr_... or gn/cr_... form) "
-                "with -R, pass --account, or run `rvs account switch`."
+                f"with -R, pass --account, or run `{COMMAND} account switch`."
             ),
             lines=ambiguous_match_urls(details),
             **common,
