@@ -35,8 +35,10 @@ if TYPE_CHECKING:
 
 
 _REF_ID = r"[23456789abcdefghijkmnpqrstuvwxyz]{8}"
+# A device reference has 12 characters (platform contracts MESH_DEVICE_UNIQUE_ID_LENGTH).
+_DEVICE_REF_ID = r"[23456789abcdefghijkmnpqrstuvwxyz]{12}"
 NETWORK_REF_RE = re.compile(rf"^mn_{_REF_ID}$")
-DEVICE_REF_RE = re.compile(rf"^md_{_REF_ID}$")
+DEVICE_REF_RE = re.compile(rf"^md_{_DEVICE_REF_ID}$")
 KEY_REF_RE = re.compile(rf"^mk_{_REF_ID}$")
 NAMESPACE_REF_RE = re.compile(rf"^in_{_REF_ID}$")
 _ACCOUNT_REF_RE = re.compile(rf"^ac_{_REF_ID}$")

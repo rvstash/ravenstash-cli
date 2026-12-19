@@ -29,8 +29,8 @@ if TYPE_CHECKING:
 
 NETWORK_REF = "mn_23456789"
 OTHER_NETWORK_REF = "mn_3456789a"
-DEVICE_REF = "md_abcdefgh"
-OTHER_DEVICE_REF = "md_bcdefghi"
+DEVICE_REF = "md_abcdefgh2345"
+OTHER_DEVICE_REF = "md_bcdefghi2345"
 KEY_REF = "mk_k2m3n4p5"
 NAMESPACE_REF = "in_abcdefgh"
 # Made up: the registration key prefix and the 34 characters of its alphabet.

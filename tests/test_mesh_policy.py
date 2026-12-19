@@ -52,14 +52,14 @@ def _preview(**overrides) -> dict:
         base_version=3,
         changes=[
             {
-                "src": {"ref": "md_abcdefgh", "name": "laptop"},
-                "dst": {"ref": "md_bcdefghi", "name": "ci"},
+                "src": {"ref": "md_abcdefgh2345", "name": "laptop"},
+                "dst": {"ref": "md_bcdefghi2345", "name": "ci"},
                 "gained": ["tcp:22"],
                 "lost": [],
             },
             {
-                "src": {"ref": "md_bcdefghi", "name": "ci"},
-                "dst": {"ref": "md_abcdefgh", "name": "laptop"},
+                "src": {"ref": "md_bcdefghi2345", "name": "ci"},
+                "dst": {"ref": "md_abcdefgh2345", "name": "laptop"},
                 "gained": [],
                 "lost": ["*"],
             },
@@ -222,8 +222,8 @@ def test_apply_previews_asks_and_saves_from_the_previewed_version(mesh_env, tmp_
         "message": "Lock down CI",
     }
     assert "1 device pair(s) gain access, 1 lose access" in result.stderr
-    assert "+ laptop (md_abcdefgh) -> ci (md_bcdefghi): tcp:22" in result.stderr
-    assert "- ci (md_bcdefghi) -> laptop (md_abcdefgh): *" in result.stderr
+    assert "+ laptop (md_abcdefgh2345) -> ci (md_bcdefghi2345): tcp:22" in result.stderr
+    assert "- ci (md_bcdefghi2345) -> laptop (md_abcdefgh2345): *" in result.stderr
     assert f"Saved policy version 4 of {NETWORK_REF}" in result.stdout
 
 

@@ -491,10 +491,10 @@ def test_device_list_prints_owners_tags_and_status(mesh_env) -> None:
         params={"limit": 100, "cursor": "page-2"},
         json=page(
             [
-                device("new", ref="md_cdefghij", approved=False, ipv4="100.64.1.4"),
-                device("gateway", ref="md_defghijk", connected=True, online=True),
+                device("new", ref="md_cdefghij2345", approved=False, ipv4="100.64.1.4"),
+                device("gateway", ref="md_defghijk2345", connected=True, online=True),
                 # Connected, but its last report is too old to count as online.
-                device("stale", ref="md_efghijkm", connected=True),
+                device("stale", ref="md_efghijkm2345", connected=True),
             ]
         ),
     )
