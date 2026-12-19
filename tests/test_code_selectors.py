@@ -32,6 +32,8 @@ PRODUCTION = meta.GitHosts.from_endpoints(cfg_mod.DEFAULT_CODE_ENDPOINTS)
         (" acme/widget/ ", "acme/widget", "path", None),
         ("in/cr_7kq2m9xd", "in/cr_7kq2m9xd", "stable", "internal"),
         ("gn/cr_7kq2m9xd", "gn/cr_7kq2m9xd", "stable", "global"),
+        ("cr_7kq2m9xd", "cr_7kq2m9xd", "ref", None),
+        (" cr_7kq2m9xd ", "cr_7kq2m9xd", "ref", None),
         ("https://git.rvsta.sh/acme/widget", "acme/widget", "https", "internal"),
         ("https://git.rvsta.sh/acme/widget.git", "acme/widget", "https", "internal"),
         ("https://GIT.RAVENSTASH.COM/acme/widget.git/", "acme/widget", "https", "global"),
@@ -78,7 +80,8 @@ def test_credentials_in_a_url_are_never_displayed() -> None:
         ("https://git.rvsta.sh:99999/acme/widget", "not on a Ravenstash Git host"),
         ("app.ravenstash.com/acme/widget", "not on a Ravenstash Git host"),
         ("https://git.rvsta.sh/code/in/acme/widget", "does not name a Git repository"),
-        ("cr_7kq2m9xd", "needs its realm prefix"),
+        ("cr_NOTVALID", "not a valid Git repository reference"),
+        ("cr_7kq2m9x", "not a valid Git repository reference"),
         ("acme/cr_7kq2m9xd", "mixes a reference into a name"),
         ("cr_7kq2m9xd/widget", "mixes a reference into a name"),
         ("in/cr_NOTVALID", "not a valid Git repository reference"),
@@ -220,6 +223,49 @@ def test_stable_form_of_another_account_prints_the_notice(code_env: CodeEnv, cap
     assert captured.out == ""
     assert f"in/cr_7kq2m9xd belongs to another account: acme ({ORG_REF})" in err
     assert "The selected account is unchanged" in err
+
+
+def test_bare_reference_reads_the_git_repository_itself(code_env: CodeEnv, capsys) -> None:
+    code_env.write_profile(active_account_ref=ORG_REF)
+    repository = git_repository("site", "alice", realm="global", forks_count=2)
+    code_env.detail(repository)
+
+    context = selectors.select_repository(REPO_REF)
+
+    assert code_env.requests("GET", "/v0/code/repositories/resolve") == []
+    assert context.ref == REPO_REF
+    assert context.full_name == "alice/site"
+    assert context.resolved.realm == "global"
+    assert context.resolved.selector.stable
+    assert not context.resolved.redirected
+    captured = capsys.readouterr()
+    assert "another account" not in captured.out + captured.err
+
+
+def test_bare_reference_of_another_account_prints_the_notice(code_env: CodeEnv, capsys) -> None:
+    code_env.write_profile(active_account_ref=PERSONAL_REF)
+    code_env.detail(git_repository())
+
+    selectors.select_repository(REPO_REF)
+
+    err = " ".join(capsys.readouterr().err.split())
+    assert f"{REPO_REF} belongs to another account: acme ({ORG_REF})" in err
+
+
+def test_bare_reference_not_found_says_so(code_env: CodeEnv) -> None:
+    code_env.add(
+        "GET",
+        f"/v0/code/repositories/{REPO_REF}",
+        status=404,
+        json=error("GitRepositoryNotFound", "Git repository not found"),
+    )
+
+    with pytest.raises(CodeError) as raised:
+        selectors.select_repository(REPO_REF)
+
+    assert raised.value.code == "GitRepositoryNotFound"
+    assert raised.value.exit_code == 1
+    assert raised.value.hint == "Check the reference and that you can read the Git repository."
 
 
 def test_stable_form_of_the_selected_account_prints_nothing(code_env: CodeEnv, capsys) -> None:

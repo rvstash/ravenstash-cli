@@ -182,7 +182,7 @@ class CodeTyper(typer.Typer):
 
 REPO_METAVAR = "NAMESPACE/REPO"
 REPO_HELP = (
-    "Git repository: NAMESPACE/REPO, a stable in/cr_... or gn/cr_... reference, or a "
+    "Git repository: NAMESPACE/REPO, its cr_... reference (or in/cr_..., gn/cr_...), or a "
     "clone URL. Default: the Git repository of the current checkout's remote."
 )
 ACCOUNT_HELP = (

@@ -5,7 +5,9 @@ Accepted forms (anything else is a usage error, exit 2):
 - ``<namespace>/<repo>``, looked up in the explicitly selected account
   (``--account``, ``RVS_ACCOUNT_REF``, the shell session, `rvs account switch`),
   else in every account the person belongs to;
-- the stable ``in/cr_...`` (internal) and ``gn/cr_...`` (global) forms;
+- the stable ``in/cr_...`` (internal) and ``gn/cr_...`` (global) forms, and the
+  bare ``cr_...`` reference, which is unique across accounts, namespaces, and
+  realms and is read with ``GET /v0/code/repositories/{cr_...}``;
 - Git URLs on the profile's Git hosts only, with or without ``.git``:
   ``https://HOST/<path>``, ``HOST/<path>``, ``git@HOST:<path>`` and
   ``ssh://git@HOST/<path>``. An HTTPS URL resolves in its host's realm and an
@@ -52,11 +54,12 @@ _SCP_RE = re.compile(
 )
 
 FORMS_HINT = (
-    "Use NAMESPACE/REPO, a stable in/cr_... or gn/cr_... reference, or the Git "
-    "repository's clone URL."
+    "Use NAMESPACE/REPO, the Git repository's cr_... reference (or its in/cr_... or "
+    "gn/cr_... form), or its clone URL."
 )
 
-Via = Literal["path", "stable", "https", "ssh"]
+# ``ref`` is a bare ``cr_...`` reference; ``stable`` its ``in/`` or ``gn/`` form.
+Via = Literal["path", "stable", "ref", "https", "ssh"]
 
 
 @dataclass(frozen=True)
@@ -71,7 +74,8 @@ class RepoSelector:
 
     @property
     def stable(self) -> bool:
-        return is_stable_path(self.path)
+        """Whether it names the Git repository by reference (``cr_...``, ``in/cr_...``, ...)."""
+        return self.via == "ref" or is_stable_path(self.path)
 
 
 def is_stable_path(path: str) -> bool:
@@ -175,10 +179,9 @@ def parse_selector(value: str, hosts: GitHosts) -> RepoSelector:
                 )
         raise _not_a_git_host(text, hosts)
     if len(parts) == 1 and parts[0].startswith("cr_"):
-        raise UsageError(
-            f"{text} needs its realm prefix.",
-            hint=f"Use in/{parts[0]} (internal) or gn/{parts[0]} (global).",
-        )
+        if GIT_REPOSITORY_REF_RE.match(parts[0]) is None:
+            raise UsageError(f"{text} is not a valid Git repository reference.", hint=FORMS_HINT)
+        return RepoSelector(parts[0], "ref", None, text)
     path = _repository_path(text, source=text)
     if is_stable_path(path):
         return RepoSelector(path, "stable", _STABLE_PREFIXES[path.split("/")[0]], text)
@@ -259,6 +262,8 @@ def _not_found_hint(selector: RepoSelector, account_ref: str | None, profile_nam
             "Check the name and that you can read it; pass --account, or use the stable "
             "in/cr_... or gn/cr_... form or the clone URL."
         )
+    if selector.via == "ref":
+        return "Check the reference and that you can read the Git repository."
     return "Check the address and that you can read the Git repository."
 
 
@@ -272,8 +277,11 @@ def resolve_selector(
     """Resolve *selector* with ``GET /v0/code/repositories/resolve``.
 
     ``account_ref`` applies only to ``NAMESPACE/REPO``; an HTTPS URL sends its
-    host's realm; SSH URLs and stable forms send neither.
+    host's realm; SSH URLs and stable forms send neither. A bare ``cr_...``
+    reads the Git repository itself, whichever account and realm it is in.
     """
+    if selector.via == "ref":
+        return _read_by_reference(client, selector, profile_name)
     params: dict[str, str] = {"path": selector.path}
     if selector.via == "path" and account_ref:
         params["account_ref"] = account_ref
@@ -291,6 +299,21 @@ def resolve_selector(
         selector=selector,
         canonical_path=str(payload.get("canonical_path") or fields.full_name(repository)),
         redirected=bool(payload.get("redirected")),
+    )
+
+
+def _read_by_reference(
+    client: ApiClient, selector: RepoSelector, profile_name: str
+) -> ResolvedRepository:
+    """``GET /v0/code/repositories/{cr_...}``: a reference never redirects."""
+    try:
+        repository = client.get(repository_path(selector.path)).json()
+    except ApiError as exc:
+        raise errors.from_api_error(
+            exc, not_found_hint=_not_found_hint(selector, None, profile_name)
+        ) from exc
+    return ResolvedRepository(
+        repository=repository, selector=selector, canonical_path=fields.full_name(repository)
     )
 
 
@@ -443,7 +466,9 @@ def select_repository(
         remote, selector = infer_selector(hosts, cwd=cwd)
     client = code_client(profile_name)
     acting = (
-        selected_account_ref(profile_name, account) if selector.via in {"path", "stable"} else None
+        selected_account_ref(profile_name, account)
+        if selector.via in {"path", "stable", "ref"}
+        else None
     )
     resolved = resolve_selector(
         client,
@@ -461,7 +486,7 @@ def select_repository(
         )
     if resolved.redirected:
         output.note(f"{selector.path} was renamed; it is now {resolved.canonical_path}.")
-    if selector.via == "stable":
+    if selector.via in {"stable", "ref"}:
         _cross_account_notice(resolved, profile_name, acting)
     return RepoContext(profile_name, client, resolved)
 

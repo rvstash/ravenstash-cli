@@ -50,7 +50,6 @@ from .meta import (
 from .paging import filtered_items, limit_option, list_items
 from .selectors import (
     RepoContext,
-    is_stable_path,
     parse_selector,
     resolve_namespace,
     select_repository,
@@ -638,7 +637,7 @@ def _update_remote(ctx: RepoContext, renamed: dict[str, Any]) -> None:
     current = next((item for item in gitlocal.remotes() or [] if item.name == remote), None)
     if current is None:
         return
-    if is_stable_path(ctx.resolved.selector.path):
+    if ctx.resolved.selector.stable:
         return
     try:
         url = repositories.clone_url(renamed, repositories.protocol_of(current.fetch_url))
@@ -751,6 +750,8 @@ def _deleted_repository(
 ) -> str:
     """The reference of the deleted Git repository *repository* names."""
     selector = parse_selector(repository, git_hosts(profile_name))
+    if selector.via == "ref":
+        return selector.path
     if selector.via == "stable":
         return selector.path.split("/", 1)[1]
     namespace, _, name = selector.path.partition("/")

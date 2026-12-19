@@ -1151,10 +1151,11 @@ def test_delete_needs_a_device_session(code_env: CodeEnv) -> None:
     assert envelope["http_status"] == 403
 
 
-def test_restore_by_stable_path(code_env: CodeEnv) -> None:
+@pytest.mark.parametrize("selector", ["in/cr_7kq2m9xd", "cr_7kq2m9xd"])
+def test_restore_by_stable_path(code_env: CodeEnv, selector: str) -> None:
     code_env.add("POST", f"{DETAIL}/restore", json=git_repository())
 
-    result = code_env.invoke("repo", "restore", "in/cr_7kq2m9xd")
+    result = code_env.invoke("repo", "restore", selector)
 
     assert result.exit_code == 0, result.output
     assert "Restored Git repository acme/widget" in result.stdout
