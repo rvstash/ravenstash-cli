@@ -3,7 +3,7 @@
 import base64
 import sys
 from pathlib import Path  # noqa: TC003 - Typer resolves command annotations at runtime.
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
 
@@ -82,6 +82,33 @@ def _done(message: str, repository: dict[str, Any] | None = None) -> None:
         JsonSelection(REPOSITORY_FIELDS).emit(repository)
         return
     output.success(message)
+
+
+# ── visibility ───────────────────────────────────────────────────────────────
+
+# New Git repositories are private, and visibility changes only in the browser,
+# where an Admin sees what becomes readable and types the name to confirm.
+_VISIBILITY_HINT = "An Admin makes a Git repository public in its settings in the browser"
+
+
+def _refuse_visibility(option: str, message: str, settings_url: str | None = None) -> NoReturn:
+    """Refuse a gh visibility option as a usage error that points to the settings page."""
+    hint = f"{_VISIBILITY_HINT}: {settings_url}" if settings_url else f"{_VISIBILITY_HINT}."
+    details: dict[str, Any] = {"option": option}
+    if settings_url:
+        details["settings_url"] = settings_url
+    raise UsageError(f"{option} is not supported: {message}", hint=hint, details=details)
+
+
+def _settings_url(repository: str | None, account: str | None, profile: str | None) -> str | None:
+    """The settings page of the Git repository, when it can be found; never an error."""
+    try:
+        ctx = select_repository(repository, account=account, profile=profile)
+    except Exception:
+        # Only the address is missing then; the refusal stands either way.
+        return None
+    web = ctx.repository.get("html_url")
+    return f"{web.rstrip('/')}/settings" if isinstance(web, str) and web else None
 
 
 # ── create ───────────────────────────────────────────────────────────────────
@@ -182,6 +209,15 @@ def create(
         None, "--license", "-l", help="Start with this license (key or SPDX ID)."
     ),
     clone: bool = typer.Option(False, "--clone", "-c", help="Clone the new Git repository."),
+    private: bool = typer.Option(
+        False, "--private", help="Make the new Git repository private (always the case)."
+    ),
+    public: bool = typer.Option(
+        False,
+        "--public",
+        help="Not supported: new Git repositories are private; an Admin makes one public "
+        "in its settings.",
+    ),
     source: Path | None = typer.Option(
         None,
         "--source",
@@ -211,7 +247,14 @@ def create(
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Create a Git repository, empty, from templates, or by importing one."""
+    """Create a Git repository, empty, from templates, or by importing one.
+
+    New Git repositories are private, so --private changes nothing; an Admin
+    makes one public in its settings in the browser.
+    """
+    del private  # gh's flag; private is the only choice.
+    if public:
+        _refuse_visibility("--public", "new Git repositories are private.")
     protocol = gitlocal.effective_git_protocol(https=https, ssh=ssh)
     if not name:
         raise UsageError(
@@ -592,10 +635,32 @@ def edit(
     enable_fast_forward: str | None = flag_option(
         "--enable-fast-forward", "Allow fast-forward merges (=false to forbid)."
     ),
+    visibility: str | None = typer.Option(
+        None,
+        "--visibility",
+        metavar="VALUE",
+        help="Not supported: an Admin changes visibility in the Git repository's settings.",
+    ),
+    accept_visibility_change: bool = typer.Option(
+        False, "--accept-visibility-change-consequences", hidden=True
+    ),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Change a Git repository's settings."""
+    """Change a Git repository's settings.
+
+    Visibility changes only in the Git repository's settings in the browser,
+    where an Admin sees what becomes readable.
+    """
+    if visibility is not None or accept_visibility_change:
+        option = (
+            "--visibility" if visibility is not None else "--accept-visibility-change-consequences"
+        )
+        _refuse_visibility(
+            option,
+            "visibility changes only in the Git repository's settings in the browser.",
+            _settings_url(repository, account, profile),
+        )
     merges = {
         "allow_merge_commit": flag(enable_merge_commit, "--enable-merge-commit"),
         "allow_squash_merge": flag(enable_squash_merge, "--enable-squash-merge"),

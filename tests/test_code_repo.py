@@ -189,6 +189,34 @@ def test_create_usage_errors_exit_2_before_any_request(
     assert code_env.requests() == []
 
 
+def test_create_private_is_the_default(code_env: CodeEnv) -> None:
+    _personal_namespace(code_env)
+    code_env.add(
+        "POST",
+        REPOS,
+        match_json={"namespace_ref": "in_mmmmmmmm", "name": "widget"},
+        json=git_repository("widget", "me"),
+    )
+
+    result = code_env.invoke("repo", "create", "widget", "--private")
+
+    assert result.exit_code == 0, result.output
+    assert "Created Git repository me/widget" in result.stdout
+
+
+def test_create_public_is_refused_with_the_settings_advice(code_env: CodeEnv) -> None:
+    result = code_env.invoke("repo", "create", "widget", "--public", root_json=True)
+
+    assert result.exit_code == 2, result.output
+    envelope = json.loads(result.stderr)
+    assert envelope["code"] == "UsageInvalid"
+    assert envelope["message"] == "--public is not supported: new Git repositories are private."
+    assert envelope["hint"] == (
+        "An Admin makes a Git repository public in its settings in the browser."
+    )
+    assert code_env.requests() == []
+
+
 def test_create_source_must_be_a_checkout(code_env: CodeEnv) -> None:
     result = code_env.invoke("repo", "create", "w", "--source", str(code_env.work))
 
@@ -935,6 +963,45 @@ def test_edit_usage_errors(code_env: CodeEnv, args: tuple[str, ...], message: st
 
     assert result.exit_code == 2
     assert message in result.stderr
+    assert code_env.requests() == []
+
+
+@pytest.mark.parametrize(
+    ("args", "option"),
+    [
+        (("--visibility", "public"), "--visibility"),
+        (("--visibility=private", "--accept-visibility-change-consequences"), "--visibility"),
+        (("--accept-visibility-change-consequences",), "--accept-visibility-change-consequences"),
+    ],
+)
+def test_edit_visibility_is_refused_with_the_settings_address(
+    code_env: CodeEnv, args: tuple[str, ...], option: str
+) -> None:
+    code_env.resolve("acme/widget")
+
+    result = code_env.invoke("repo", "edit", "acme/widget", *args)
+
+    assert result.exit_code == 2, result.output
+    text = " ".join(result.stderr.split())
+    assert f"{option} is not supported: visibility changes only in the Git repository's" in text
+    assert (
+        "An Admin makes a Git repository public in its settings in the browser: "
+        "https://app.ravenstash.com/code/in/acme/widget/settings"
+    ) in text
+    assert code_env.requests("PATCH") == []
+
+
+def test_edit_visibility_outside_a_checkout_is_refused_without_an_address(
+    code_env: CodeEnv,
+) -> None:
+    result = code_env.invoke("repo", "edit", "--visibility", "public", root_json=True)
+
+    assert result.exit_code == 2, result.output
+    envelope = json.loads(result.stderr)
+    assert envelope["hint"] == (
+        "An Admin makes a Git repository public in its settings in the browser."
+    )
+    assert envelope["details"] == {"option": "--visibility"}
     assert code_env.requests() == []
 
 
