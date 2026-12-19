@@ -34,6 +34,11 @@ PRODUCTION = meta.GitHosts.from_endpoints(cfg_mod.DEFAULT_CODE_ENDPOINTS)
         ("gn/cr_7kq2m9xd", "gn/cr_7kq2m9xd", "stable", "global"),
         ("cr_7kq2m9xd", "cr_7kq2m9xd", "ref", None),
         (" cr_7kq2m9xd ", "cr_7kq2m9xd", "ref", None),
+        ("internal:acme/widget", "acme/widget", "path", "internal"),
+        ("global:alice/project", "alice/project", "path", "global"),
+        ("global:alice/project.git", "alice/project", "path", "global"),
+        ("internal:in/cr_7kq2m9xd", "in/cr_7kq2m9xd", "stable", "internal"),
+        ("global:gn/cr_7kq2m9xd", "gn/cr_7kq2m9xd", "stable", "global"),
         ("https://git.rvsta.sh/acme/widget", "acme/widget", "https", "internal"),
         ("https://git.rvsta.sh/acme/widget.git", "acme/widget", "https", "internal"),
         ("https://GIT.RAVENSTASH.COM/acme/widget.git/", "acme/widget", "https", "global"),
@@ -81,6 +86,12 @@ def test_credentials_in_a_url_are_never_displayed() -> None:
         ("app.ravenstash.com/acme/widget", "not on a Ravenstash Git host"),
         ("https://git.rvsta.sh/code/in/acme/widget", "does not name a Git repository"),
         ("cr_NOTVALID", "not a valid Git repository reference"),
+        ("global:in/cr_7kq2m9xd", "puts the global: prefix on a internal"),
+        ("internal:gn/cr_7kq2m9xd", "puts the internal: prefix on a global"),
+        ("global:alice", "does not name a Git repository"),
+        ("internal:", "does not name a Git repository"),
+        ("global:cr_7kq2m9xd", "does not name a Git repository"),
+        ("Global:alice/project", "not on a Ravenstash Git host"),
         ("cr_7kq2m9x", "not a valid Git repository reference"),
         ("acme/cr_7kq2m9xd", "mixes a reference into a name"),
         ("cr_7kq2m9xd/widget", "mixes a reference into a name"),
@@ -186,6 +197,85 @@ def test_an_access_token_resolves_in_its_own_account(code_env: CodeEnv, monkeypa
     selectors.select_repository("acme/widget")
 
     assert "account_ref" not in _resolve_params(code_env)
+
+
+def test_global_prefix_sends_its_realm_and_no_account(code_env: CodeEnv) -> None:
+    code_env.write_profile(active_account_ref=ORG_REF)
+    code_env.resolve(
+        "alice/project",
+        repository=git_repository("project", "alice", realm="global"),
+        params={"realm": "global"},
+    )
+
+    context = selectors.select_repository("global:alice/project", account="ac_456789ab")
+
+    assert _resolve_params(code_env) == {"path": "alice/project", "realm": "global"}
+    assert context.full_name == "alice/project"
+    assert context.resolved.selector.display == "global:alice/project"
+
+
+def test_internal_prefix_sends_its_realm_and_the_selected_account(code_env: CodeEnv) -> None:
+    code_env.write_profile(active_account_ref=ORG_REF)
+    code_env.resolve("acme/widget", params={"realm": "internal", "account_ref": ORG_REF})
+
+    selectors.select_repository("internal:acme/widget")
+
+    assert _resolve_params(code_env) == {
+        "path": "acme/widget",
+        "realm": "internal",
+        "account_ref": ORG_REF,
+    }
+
+
+def test_internal_prefix_without_a_selected_account_searches_every_account(
+    code_env: CodeEnv,
+) -> None:
+    code_env.resolve("acme/widget", params={"realm": "internal"})
+
+    selectors.select_repository("internal:acme/widget")
+
+    assert _resolve_params(code_env) == {"path": "acme/widget", "realm": "internal"}
+
+
+def test_a_git_host_named_like_a_realm_keeps_its_scp_form(code_env: CodeEnv) -> None:
+    hosts = meta.GitHosts.from_endpoints(
+        cfg_mod.parse_code_endpoints(
+            {**CODE_META, "git_hosts": {"internal": "https://global"}}, profile_name="default"
+        )
+    )
+
+    selector = selectors.parse_selector("global:acme/widget", hosts)
+
+    assert (selector.path, selector.via, selector.realm) == ("acme/widget", "ssh", None)
+
+
+@pytest.mark.parametrize(
+    ("selector", "params", "hint"),
+    [
+        (
+            "global:alice/project",
+            {"realm": "global"},
+            "Check the name and that you can read it, or use the stable gn/cr_... form",
+        ),
+        (
+            "internal:acme/widget",
+            {"realm": "internal", "account_ref": ORG_REF},
+            f"It was looked up in the internal namespaces of account acme ({ORG_REF}) only.",
+        ),
+    ],
+)
+def test_realm_prefix_not_found_hints(code_env: CodeEnv, selector, params, hint) -> None:
+    code_env.write_profile(
+        active_account_ref=ORG_REF,
+        accounts={ORG_REF: cfg_mod.AccountContext(ORG_REF, "organization", account_handle="acme")},
+    )
+    path = selector.split(":", 1)[1]
+    code_env.resolve(path, params=params, status=404, json=error("NotFound", "Not found"))
+
+    with pytest.raises(CodeError) as raised:
+        selectors.select_repository(selector)
+
+    assert raised.value.hint is not None and hint in raised.value.hint
 
 
 def test_https_url_sends_its_realm_and_no_account(code_env: CodeEnv) -> None:

@@ -1181,6 +1181,26 @@ def test_restore_by_name_under_a_new_name(code_env: CodeEnv) -> None:
     assert validate_output(result.stdout, "repository")["name"] == "widget2"
 
 
+def test_restore_by_name_with_a_realm_prefix(code_env: CodeEnv) -> None:
+    code_env.add(
+        "GET",
+        REPOS,
+        params={"state": "deleted", "limit": 100},
+        json=page(
+            [
+                git_repository(state="deleted", ref="cr_8kq2m9xd"),
+                git_repository(state="deleted", realm="global"),
+            ]
+        ),
+    )
+    code_env.add("POST", f"{DETAIL}/restore", json=git_repository(realm="global"))
+
+    result = code_env.invoke("repo", "restore", "global:acme/widget")
+
+    assert result.exit_code == 0, result.output
+    assert "Restored Git repository acme/widget" in result.stdout
+
+
 def test_restore_none_or_several(code_env: CodeEnv) -> None:
     code_env.add("GET", REPOS, params={"state": "deleted", "limit": 100}, json=page([]))
     code_env.add(

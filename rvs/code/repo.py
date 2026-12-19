@@ -766,6 +766,7 @@ def _deleted_repository(
         for item in items
         if str(item["namespace"]["name"]).casefold() == namespace.casefold()
         and str(item["name"]).casefold() == name.casefold()
+        and selector.realm in {None, item["namespace"]["realm"]}
     ]
     if not matches:
         raise CodeError(

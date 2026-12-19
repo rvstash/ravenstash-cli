@@ -5,6 +5,9 @@ Accepted forms (anything else is a usage error, exit 2):
 - ``<namespace>/<repo>``, looked up in the explicitly selected account
   (``--account``, ``RVS_ACCOUNT_REF``, the shell session, `rvs account switch`),
   else in every account the person belongs to;
+- ``internal:<namespace>/<repo>`` and ``global:<namespace>/<repo>`` (the realm
+  prefixes), looked up in that realm only: an internal name as above, a
+  global name in every account, since a global name is unique;
 - the stable ``in/cr_...`` (internal) and ``gn/cr_...`` (global) forms, and the
   bare ``cr_...`` reference, which is unique across accounts, namespaces, and
   realms and is read with ``GET /v0/code/repositories/{cr_...}``;
@@ -30,6 +33,7 @@ from .. import output
 from ..api import code_path, collection_all, platform_path
 from ..auth import control
 from ..client import ApiError
+from ..identity import COMMAND
 from . import errors, fields, gitlocal, hostconfig
 from .cli import interactive
 from .client import code_client, repository_path
@@ -47,6 +51,8 @@ _REF_ID = r"[23456789abcdefghijkmnpqrstuvwxyz]{8}"
 GIT_REPOSITORY_REF_RE = re.compile(rf"^cr_{_REF_ID}$")
 _ACCOUNT_REF_RE = re.compile(rf"^ac_{_REF_ID}$")
 _STABLE_PREFIXES: dict[str, Realm] = {"in": "internal", "gn": "global"}
+# The realm prefixes: ``internal:NAMESPACE/REPO`` and ``global:NAMESPACE/REPO``.
+_REALM_PREFIXES: dict[str, Realm] = {"internal": "internal", "global": "global"}
 _SEGMENT_RE = re.compile(r"^[^/\s]+$")
 # ``[user@]host:path``: git's SCP-like SSH syntax (no scheme, no slash before the colon).
 _SCP_RE = re.compile(
@@ -54,8 +60,9 @@ _SCP_RE = re.compile(
 )
 
 FORMS_HINT = (
-    "Use NAMESPACE/REPO, the Git repository's cr_... reference (or its in/cr_... or "
-    "gn/cr_... form), or its clone URL."
+    "Use NAMESPACE/REPO (internal:NAMESPACE/REPO or global:NAMESPACE/REPO for one realm), "
+    "the Git repository's cr_... reference (or its in/cr_... or gn/cr_... form), or its "
+    "clone URL."
 )
 
 # ``ref`` is a bare ``cr_...`` reference; ``stable`` its ``in/`` or ``gn/`` form.
@@ -64,7 +71,11 @@ Via = Literal["path", "stable", "ref", "https", "ssh"]
 
 @dataclass(frozen=True)
 class RepoSelector:
-    """A parsed Git repository selector: the path sent to ``resolve`` and how it was named."""
+    """A parsed Git repository selector: the path sent to ``resolve`` and how it was named.
+
+    ``realm`` is the realm a stable form or an HTTPS URL names, or that an
+    ``internal:``/``global:`` prefix chose for ``NAMESPACE/REPO``.
+    """
 
     path: str
     via: Via
@@ -161,11 +172,29 @@ def parse_url(value: str, hosts: GitHosts) -> RepoSelector | None:
     return None
 
 
+def _realm_selector(text: str, prefix: str, rest: str) -> RepoSelector:
+    """``internal:NAMESPACE/REPO`` or ``global:NAMESPACE/REPO``, or that realm's stable form."""
+    realm = _REALM_PREFIXES[prefix]
+    path = _repository_path(rest, source=text)
+    if is_stable_path(path):
+        named = _STABLE_PREFIXES[path.split("/")[0]]
+        if named != realm:
+            raise UsageError(
+                f"{text} puts the {prefix}: prefix on a {named} Git repository reference.",
+                hint=f"Use {path} without a prefix.",
+            )
+        return RepoSelector(path, "stable", realm, text)
+    return RepoSelector(path, "path", realm, text)
+
+
 def parse_selector(value: str, hosts: GitHosts) -> RepoSelector:
     """Parse a ``-R`` value or argument; anything but the accepted forms exits 2."""
     text = value.strip()
     if not text:
         raise UsageError("The Git repository cannot be empty.", hint=FORMS_HINT)
+    prefix, colon, rest = text.partition(":")
+    if colon and prefix in _REALM_PREFIXES and prefix not in hosts.hostnames():
+        return _realm_selector(text, prefix, rest)
     from_url = parse_url(text, hosts)
     if from_url is not None:
         return from_url
@@ -251,20 +280,28 @@ class ResolvedRepository:
 
 
 def _not_found_hint(selector: RepoSelector, account_ref: str | None, profile_name: str) -> str:
-    if selector.via == "path" and account_ref:
-        return (
-            f"It was looked up in account {_account_label(profile_name, account_ref)} only. "
-            "Pass --account, run `rvs account switch`, or use the stable in/cr_... or "
-            "gn/cr_... form or the clone URL."
-        )
-    if selector.via == "path":
-        return (
-            "Check the name and that you can read it; pass --account, or use the stable "
-            "in/cr_... or gn/cr_... form or the clone URL."
-        )
     if selector.via == "ref":
         return "Check the reference and that you can read the Git repository."
-    return "Check the address and that you can read the Git repository."
+    if selector.via != "path":
+        return "Check the address and that you can read the Git repository."
+    if selector.realm == "global":
+        return (
+            "Check the name and that you can read it, or use the stable gn/cr_... form or "
+            "the clone URL."
+        )
+    internal = selector.realm == "internal"
+    stable = "in/cr_..." if internal else "in/cr_... or gn/cr_..."
+    if account_ref:
+        where = "the internal namespaces of account" if internal else "account"
+        return (
+            f"It was looked up in {where} {_account_label(profile_name, account_ref)} only. "
+            f"Pass --account, run `{COMMAND} account switch`, or use the stable {stable} form "
+            "or the clone URL."
+        )
+    return (
+        "Check the name and that you can read it; pass --account, or use the stable "
+        f"{stable} form or the clone URL."
+    )
 
 
 def resolve_selector(
@@ -276,16 +313,18 @@ def resolve_selector(
 ) -> ResolvedRepository:
     """Resolve *selector* with ``GET /v0/code/repositories/resolve``.
 
-    ``account_ref`` applies only to ``NAMESPACE/REPO``; an HTTPS URL sends its
-    host's realm; SSH URLs and stable forms send neither. A bare ``cr_...``
-    reads the Git repository itself, whichever account and realm it is in.
+    ``account_ref`` applies only to ``NAMESPACE/REPO`` and ``internal:``; an
+    HTTPS URL and a realm prefix send their realm, and ``global:`` no account,
+    since a global name is unique; SSH URLs and stable forms send neither. A
+    bare ``cr_...`` reads the Git repository itself, whichever account and
+    realm it is in.
     """
     if selector.via == "ref":
         return _read_by_reference(client, selector, profile_name)
     params: dict[str, str] = {"path": selector.path}
-    if selector.via == "path" and account_ref:
+    if selector.via == "path" and account_ref and selector.realm != "global":
         params["account_ref"] = account_ref
-    if selector.via == "https" and selector.realm is not None:
+    if selector.via in {"path", "https"} and selector.realm is not None:
         params["realm"] = selector.realm
     try:
         payload = client.get(repository_resolve_path(), params=params).json()
@@ -467,7 +506,8 @@ def select_repository(
     client = code_client(profile_name)
     acting = (
         selected_account_ref(profile_name, account)
-        if selector.via in {"path", "stable", "ref"}
+        if selector.via in {"stable", "ref"}
+        or (selector.via == "path" and selector.realm != "global")
         else None
     )
     resolved = resolve_selector(

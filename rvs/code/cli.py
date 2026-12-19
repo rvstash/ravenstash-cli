@@ -182,8 +182,9 @@ class CodeTyper(typer.Typer):
 
 REPO_METAVAR = "NAMESPACE/REPO"
 REPO_HELP = (
-    "Git repository: NAMESPACE/REPO, its cr_... reference (or in/cr_..., gn/cr_...), or a "
-    "clone URL. Default: the Git repository of the current checkout's remote."
+    "Git repository: NAMESPACE/REPO (internal:NAMESPACE/REPO or global:NAMESPACE/REPO for "
+    "one realm), its cr_... reference (or in/cr_..., gn/cr_...), or a clone URL. Default: "
+    "the Git repository of the current checkout's remote."
 )
 ACCOUNT_HELP = (
     "Account whose namespaces NAMESPACE/REPO is looked up in: user:HANDLE, org:HANDLE, "
