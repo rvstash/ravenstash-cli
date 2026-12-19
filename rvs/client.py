@@ -90,7 +90,8 @@ SECRETS_MAX_RETRY_AFTER_SECONDS = 10.0
 SECRETS_REQUEST_TIMEOUT_SECONDS = 15.0
 _SECRETS_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
 _SECRETS_JITTER_SECONDS = 0.25
-# Answered before anything is written, so any request may be resent once.
+# Answered before anything is written, so any request may be resent once
+# (`projection_pending_wait`).
 PLATFORM_PROJECTION_PENDING = "PlatformProjectionPending"
 _PROJECTION_PENDING_MAX_WAIT_SECONDS = 2.0
 _PROJECTION_PENDING_DEFAULT_WAIT_SECONDS = 1.0
@@ -400,6 +401,26 @@ def retry_rate_limited(
     return resp
 
 
+def projection_pending_wait(resp: httpx.Response) -> float | None:
+    """How long to wait before resending a request refused as ``PlatformProjectionPending``.
+
+    The API gives that refusal (409) while the account is still being set up
+    for a product, before it writes anything, so any request, a write
+    included, may be resent once. The wait honors ``Retry-After`` up to two
+    seconds (one second without it). ``None`` for every other response.
+    """
+    if resp.status_code != 409:
+        return None
+    from .auth.control import response_error_code
+
+    if response_error_code(resp) != PLATFORM_PROJECTION_PENDING:
+        return None
+    wait = retry_after_seconds(resp.headers)
+    if wait is None:
+        wait = _PROJECTION_PENDING_DEFAULT_WAIT_SECONDS
+    return min(wait, _PROJECTION_PENDING_MAX_WAIT_SECONDS)
+
+
 class ApiClient:
     """Thin wrapper around the versioned Ravenstash API."""
 
@@ -600,8 +621,10 @@ class ApiClient:
         """Send one logical request and return the response, whatever its status.
 
         A read is retried on connection errors and rate limits; a 401 refreshes
-        the session once. *headers* are added to (or replace) rvs's own, except
-        the credential.
+        the session once. Any request is resent once after
+        ``PlatformProjectionPending`` (:func:`projection_pending_wait`), unless
+        *repeat* is false. *headers* are added to (or replace) rvs's own,
+        except the credential.
         """
         import httpx2 as httpx
 
@@ -639,6 +662,11 @@ class ApiClient:
             resp = retry_rate_limited(
                 resp, send, lambda response: retry and self._refresh(hx, response)
             )
+        if repeat and (wait := projection_pending_wait(resp)) is not None:
+            time.sleep(wait)
+            resp = send()
+            if resp.status_code == 401 and retry and self._refresh(hx, resp):
+                resp = send()
         return resp
 
     def _secrets_request(
@@ -725,16 +753,10 @@ class ApiClient:
                     time.sleep(delay)
                     retries += 1
                     continue
-            if resp.status_code == 409 and not projection_retried:
-                from .auth.control import response_error_code
-
-                if response_error_code(resp) == PLATFORM_PROJECTION_PENDING:
-                    projection_retried = True
-                    wait = retry_after_seconds(resp.headers)
-                    if wait is None:
-                        wait = _PROJECTION_PENDING_DEFAULT_WAIT_SECONDS
-                    time.sleep(min(wait, _PROJECTION_PENDING_MAX_WAIT_SECONDS))
-                    continue
+            if not projection_retried and (wait := projection_pending_wait(resp)) is not None:
+                projection_retried = True
+                time.sleep(wait)
+                continue
             break
         check_route_lifecycle(resp)
         self._raise(resp, sent_request_id=request_id)
@@ -766,7 +788,9 @@ class ApiClient:
         """Send a POST; ``idempotent=True`` marks a lookup or a write with an idempotency key.
 
         On Secrets routes such a POST follows the Secrets client retry contract;
-        other POSTs are never resent on a status or a connection error.
+        other POSTs are never resent on a status or a connection error, except
+        once after ``PlatformProjectionPending``, which the API answers before
+        it writes anything.
         """
         return self._request("POST", path, json=json, idempotent=idempotent, **kwargs)
 
@@ -813,10 +837,18 @@ class ApiClient:
     ) -> httpx.Response:
         return self._request("PATCH", path, json=json, params=params)
 
-    def delete(self, path: str, params: dict | None = None, json: Any = None) -> httpx.Response:
+    def delete(
+        self,
+        path: str,
+        params: dict | None = None,
+        json: Any = None,
+        *,
+        timeout: float | None = None,
+    ) -> httpx.Response:
+        extra: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
         if json is None:
-            return self._request("DELETE", path, params=params)
-        return self._request("DELETE", path, params=params, json=json)
+            return self._request("DELETE", path, params=params, **extra)
+        return self._request("DELETE", path, params=params, json=json, **extra)
 
     def raw(
         self,

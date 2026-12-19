@@ -44,3 +44,4 @@ leaves `CHANGELOG.md` exactly as `main` has it.
 - A command imports only its own command group, so `rvs --help`, shell completion, and every command start faster.
 - The API requests of one command share one connection: `rvs` no longer opens a new TCP and TLS connection, and loads the certificate store again, for each request.
 - `rvs art` refuses a Git repository reference (`in/cr_...`, `gn/cr_...`, or `cr_...`) as a target and points to `rvs code`.
+- Every API request, not only Secrets requests, is sent once more after `PlatformProjectionPending` (the account is still being set up for a product), which the API answers before it changes anything; the wait follows `Retry-After`, at most two seconds.

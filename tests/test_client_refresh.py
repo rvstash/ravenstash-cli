@@ -11,6 +11,7 @@ from rvs.api import (
     artifacts_path,
     collection_all,
     is_mint_token_path,
+    mesh_path,
     platform_path,
     read_collection,
     remote_cache_mint_token_path,
@@ -729,6 +730,75 @@ def test_api_client_does_not_retry_rate_limited_writes(monkeypatch) -> None:
 
     assert exc_info.value.retry_after == 1.0
     assert len(_FakeHttpClient.requests) == 1
+
+
+def _projection_pending(**headers: str) -> httpx.Response:
+    return httpx.Response(
+        409,
+        headers=headers,
+        json={
+            "error": {
+                "code": "PlatformProjectionPending",
+                "message": "Your account is still being set up. Try again in a moment.",
+            }
+        },
+    )
+
+
+def test_api_client_resends_any_request_once_after_projection_pending(monkeypatch) -> None:
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [
+        _projection_pending(**{"Retry-After": "5"}),
+        httpx.Response(201, json={"ok": True}),
+    ]
+    sleeps: list[float] = []
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
+
+    response = ApiClient("https://api.example", "token").post(
+        mesh_path("networks"), json={"name": "corp"}
+    )
+
+    # Answered before anything was written: a plain write is resent once, and the
+    # wait is capped at two seconds.
+    assert response.json() == {"ok": True}
+    assert sleeps == [2.0]
+    assert [request[0] for request in _FakeHttpClient.requests] == ["POST", "POST"]
+    sent = [request[2]["X-Request-Id"] for request in _FakeHttpClient.requests]
+    assert sent[0] == sent[1]
+
+
+def test_api_client_resends_projection_pending_only_once(monkeypatch) -> None:
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [_projection_pending(), _projection_pending()]
+    sleeps: list[float] = []
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
+
+    with pytest.raises(ApiError) as exc_info:
+        ApiClient("https://api.example", "token").delete(mesh_path("networks/mn_23456789"))
+
+    assert exc_info.value.code == "PlatformProjectionPending"
+    assert sleeps == [1.0]
+    assert len(_FakeHttpClient.requests) == 2
+
+
+def test_api_client_never_resends_another_conflict_or_a_one_shot_read(monkeypatch) -> None:
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [
+        httpx.Response(409, json={"error": {"code": "NameConflict", "message": "in use"}}),
+        _projection_pending(),
+    ]
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    monkeypatch.setattr("rvs.client.time.sleep", lambda _seconds: pytest.fail("waited"))
+    client = ApiClient("https://api.example", "token")
+
+    with pytest.raises(ApiError):
+        client.post(mesh_path("networks"), json={"name": "corp"})
+    with pytest.raises(ApiError):
+        client.get_once(platform_path("me"), timeout=1.0)
+
+    assert len(_FakeHttpClient.requests) == 2
 
 
 def test_retry_after_accepts_seconds_and_http_dates() -> None:
