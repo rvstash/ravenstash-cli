@@ -644,6 +644,9 @@ def test_key_create_prints_only_the_secret_on_stdout(mesh_env) -> None:
     assert result.stdout == f"{SECRET}\n"
     assert SECRET not in result.stderr
     assert "shown only now" in result.stderr
+    # Without a control server in the answer, the command names none.
+    assert "rvs-mesh up --auth-key=file:KEY_FILE" in result.stderr
+    assert "--login-server" not in result.stderr
     assert mesh_env.request_json("POST", KEYS) == {
         "reusable": True,
         "ephemeral": True,
@@ -652,6 +655,30 @@ def test_key_create_prints_only_the_secret_on_stdout(mesh_env) -> None:
         "expires_in_days": 7,
         "description": "ci runners",
     }
+
+
+@pytest.mark.parametrize(
+    ("control_url", "shown"),
+    [
+        ("https://control.mesh.example", " --login-server=https://control.mesh.example"),
+        ("https://x/path", ""),
+    ],
+)
+def test_key_create_shows_the_join_command_with_its_control_server(
+    mesh_env, control_url, shown
+) -> None:
+    created = {"key": registration_key(), "secret": SECRET, "control_url": control_url}
+    mesh_env.add("POST", KEYS, status=201, json=created)
+
+    result = mesh_env.invoke("key", "create", "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{SECRET}\n"
+    command = "sudo rvs-mesh up --auth-key=file:KEY_FILE" + shown
+    assert command in " ".join(result.stderr.split())
+    if not shown:
+        # A malformed control server is left out; the key exists already.
+        assert "--login-server" not in result.stderr
 
 
 def test_key_create_json_prints_the_key_and_its_secret(mesh_env) -> None:

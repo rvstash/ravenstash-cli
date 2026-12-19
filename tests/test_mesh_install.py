@@ -1529,7 +1529,8 @@ def test_the_group_help_lists_install(mesh_env) -> None:
     assert "Install the Mesh client on this Linux device" in result.stdout
 
 
-def test_a_missing_client_points_to_the_installer() -> None:
-    from rvs.mesh.client_program import INSTALL_HINT
+def test_a_missing_client_points_to_the_installer_only_with_pinned_keys(unpinned) -> None:
+    from rvs.mesh.client_program import install_hint
 
-    assert "`rvs mesh install`" in INSTALL_HINT
+    assert "mesh install" not in install_hint("linux")
+    assert "rvs-meshd" in install_hint("linux")

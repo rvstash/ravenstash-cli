@@ -13,7 +13,7 @@ import typer
 from .. import output
 from ..code.cli import CodeTyper, confirm, yes_option
 from ..identity import COMMAND
-from . import render
+from . import client_program, render
 from .context import (
     account_option,
     context,
@@ -100,7 +100,8 @@ def key_create(
 
     The secret goes to standard output and everything else to standard error,
     so capturing the output in a shell variable keeps only the secret. Give it to
-    `rvs-mesh up --auth-key` on the device.
+    `rvs-mesh up --auth-key` on the device, with the network's control server as
+    --login-server, as the printed command shows.
     """
     as_json = render.use_json(json_output)
     mesh = context(profile, account)
@@ -125,7 +126,19 @@ def key_create(
     output.note(f"Created registration key {key.get('ref')}. Its secret is shown only now.")
     for line in render.key_summary(key):
         output.err_console.print(f"  {output.plain(line)}", markup=False, highlight=False)
+    output.note(
+        "To join a Linux device, save the secret in a file only root can read (KEY_FILE), "
+        f"then run there: {client_program.auth_key_command(_login_server(created))}"
+    )
     output.console.print(secret, markup=False, highlight=False, soft_wrap=True)
+
+
+def _login_server(created: dict[str, Any]) -> str | None:
+    """The control server the answer names; the key exists already, so a bad one is left out."""
+    try:
+        return client_program.control_url(created)
+    except ValueError:
+        return None
 
 
 @app.command("revoke")

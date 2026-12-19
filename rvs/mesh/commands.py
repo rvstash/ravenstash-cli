@@ -1,14 +1,14 @@
 """The `rvs mesh` command group: this device's Mesh client, and Mesh administration.
 
 ``install`` installs the Mesh client on Linux (:mod:`.install`).
-``up`` mints a one-use registration key and runs ``rvs-mesh up`` with it.
+``up`` mints a one-use registration key and runs ``rvs-mesh up`` with it; when
+``rvs-mesh up`` fails or is interrupted, it revokes that key.
 ``down``, ``status``, ``ping``, ``netcheck``, ``ip``, and ``logout`` run the
 ``rvs-mesh`` command of the same name with every argument unchanged, ``--help``
 included. ``network``, ``device``, ``key``, ``policy``, ``dns``, and ``route``
 call the Ravenstash API (``dns status`` runs ``rvs-mesh dns status``).
 """
 
-import re
 from typing import TYPE_CHECKING, Any
 
 import typer
@@ -19,6 +19,8 @@ from ..code.cli import CodeTyper
 from ..identity import COMMAND
 from . import client_program, device, dns, install, key, network, policy, route
 from .context import (
+    KEY_REF_RE,
+    Context,
     account_option,
     context,
     label,
@@ -38,8 +40,8 @@ _FORWARDED_KEY = "rvs_mesh_forwarded"
 # `rvs mesh up`'s own options: whether each takes a value.
 _UP_OPTIONS = {"--network": True, "--account": True, "--profile": True, "--ephemeral": False}
 _HELP_OPTIONS = frozenset({"--help", "-h"})
-# An http(s) origin without a path, as the server names its control server.
-_CONTROL_URL_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?", re.ASCII)
+# Revoking the minted key after a failure must not hold up the command for long.
+_REVOKE_TIMEOUT_SECONDS = 10.0
 
 
 def forwarded(ctx: typer.Context) -> list[str]:
@@ -123,7 +125,7 @@ def mesh_up(
     --force-reauth to sign in again. The key never appears on a command line:
     `rvs-mesh up` reads it from a file only you can read, removed when it ends.
     The network's control server goes to `rvs-mesh up` as --login-server, unless
-    you pass one.
+    you pass one. When `rvs-mesh up` fails or is interrupted, the key is revoked.
     """
     arguments = forwarded(ctx)
     if client_program.passes_a_key(arguments):
@@ -137,24 +139,42 @@ def mesh_up(
     minted = mesh.client.post(
         network_path(target["ref"], "registration-keys", "mint"), json={"ephemeral": ephemeral}
     ).json()
-    secret = minted.get("secret") if isinstance(minted, dict) else None
-    if not isinstance(secret, str) or not secret:
-        raise ValueError("the minted registration key has no secret")
-    login_server = None
-    if not client_program.passes_a_login_server(arguments):
-        login_server = control_url(minted)
-    output.note(f"Joining Mesh network {label(target)} with a one-use registration key.")
-    client_program.run_up(program, secret, arguments, login_server=login_server)
+    if not isinstance(minted, dict):
+        raise ValueError("the minted registration key is not an object")
+    try:
+        secret = minted.get("secret")
+        if not isinstance(secret, str) or not secret:
+            raise ValueError("the minted registration key has no secret")
+        login_server = None
+        if not client_program.passes_a_login_server(arguments):
+            login_server = client_program.control_url(minted)
+        output.note(f"Joining Mesh network {label(target)} with a one-use registration key.")
+        client_program.run_up(program, secret, arguments, login_server=login_server)
+    except BaseException:
+        # rvs-mesh up failed, was interrupted, or never ran: the key must not stay usable.
+        revoke_minted_key(mesh, target["ref"], minted)
+        raise
 
 
-def control_url(minted: dict[str, Any]) -> str | None:
-    """The control server a minted key answer names, if any."""
-    value = minted.get("control_url")
-    if value is None:
-        return None
-    if not isinstance(value, str) or _CONTROL_URL_RE.fullmatch(value) is None:
-        raise ValueError("the minted registration key names an invalid control server")
-    return value
+def revoke_minted_key(mesh: Context, network_ref: str, minted: dict[str, Any]) -> None:
+    """Revoke a minted key that did not join this device; on failure, only say so.
+
+    Best effort: the error that made ``rvs mesh up`` fail is what the command
+    reports, and an unused minted key expires on its own within minutes.
+    """
+    key = minted.get("key")
+    ref = key.get("ref") if isinstance(key, dict) else None
+    if not isinstance(ref, str) or KEY_REF_RE.match(ref) is None:
+        output.warn("The one-use registration key could not be revoked; it expires on its own.")
+        return
+    try:
+        mesh.client.delete(
+            network_path(network_ref, "registration-keys", ref), timeout=_REVOKE_TIMEOUT_SECONDS
+        )
+    except Exception, KeyboardInterrupt:
+        output.warn(
+            f"The one-use registration key {ref} could not be revoked; it expires on its own."
+        )
 
 
 def _forwarder(command: str, summary: str) -> Callable[..., None]:

@@ -11,14 +11,21 @@ credentials ``rvs`` signs in with.
 ``--login-server`` unless the arguments name one: the key is never on a command line, where other
 local users could read it, nor in the environment. The file is readable by its
 owner only, and is removed when ``rvs-mesh`` ends, also when a signal stops it.
+
+When ``rvs-mesh`` is missing, the hint says how to install the client on this
+operating system: ``rvs mesh install`` on Linux once this build pins the Mesh
+keys, else the client package installed by hand; the portable client on
+Windows. macOS has no client yet.
 """
 
 import os
+import re
 import shutil
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..identity import COMMAND
 from ..subprocesses import (
@@ -36,13 +43,50 @@ if TYPE_CHECKING:
 
 
 CLIENT_PROGRAM = "rvs-mesh"
-INSTALL_HINT = (
-    "Install the Ravenstash Mesh client (rvs-mesh and its service, rvs-meshd), "
-    f"on Linux with `{COMMAND} mesh install`, then run this command again."
+CLIENT_SERVICE = "rvs-meshd"
+# Where the portable Windows client lives.
+WINDOWS_CLIENT_FOLDER = r"%LOCALAPPDATA%\Ravenstash\Mesh"
+_GET_THE_CLIENT = "Mesh is in private beta; Ravenstash support gives you the client."
+INSTALLER_HINT = (
+    f"Install the Ravenstash Mesh client ({CLIENT_PROGRAM} and its service, {CLIENT_SERVICE}) "
+    f"with `{COMMAND} mesh install`, then run this command again."
 )
+LINUX_HINT = (
+    f"{_GET_THE_CLIENT} Install its package ({CLIENT_PROGRAM}, with its service {CLIENT_SERVICE}) "
+    f"with your package manager, start the service with `sudo systemctl enable --now "
+    f"{CLIENT_SERVICE}`, then run this command again."
+)
+WINDOWS_HINT = (
+    f"{_GET_THE_CLIENT} Put its files in {WINDOWS_CLIENT_FOLDER} and add that folder to PATH. "
+    f"Start {CLIENT_SERVICE}.exe as an administrator (it needs that only to create its "
+    "network adapter), then run this command again."
+)
+MACOS_HINT = "The Ravenstash Mesh client is not available for macOS yet."
 # The options of `rvs-mesh up` that carry a registration key, and the control server.
 _KEY_OPTIONS = frozenset({"-auth-key", "--auth-key", "-authkey", "--authkey"})
 _LOGIN_SERVER_OPTIONS = frozenset({"-login-server", "--login-server"})
+# An http(s) origin without a path, as the server names its control server.
+_CONTROL_URL_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?", re.ASCII)
+
+
+def _installer_works() -> bool:
+    """Whether this build pins a key that `rvs mesh install` can install with."""
+    from . import install_trust
+
+    kinds = (install_trust.OPENPGP, install_trust.APK, install_trust.RELEASE_ROOTS)
+    return any(install_trust.pinned(kind) for kind in kinds)
+
+
+def install_hint(platform: str | None = None) -> str:
+    """How to install the Mesh client on *platform* (``sys.platform`` by default)."""
+    platform = sys.platform if platform is None else platform
+    if platform == "win32":
+        return WINDOWS_HINT
+    if platform == "darwin":
+        return MACOS_HINT
+    if platform.startswith("linux") and _installer_works():
+        return INSTALLER_HINT
+    return LINUX_HINT
 
 
 def client_program() -> str:
@@ -52,9 +96,29 @@ def client_program() -> str:
         raise CodeError(
             f"{CLIENT_PROGRAM} is not installed, or not on PATH.",
             code=MESH_CLIENT_NOT_FOUND,
-            hint=INSTALL_HINT,
+            hint=install_hint(),
         )
     return program
+
+
+def control_url(answer: dict[str, Any]) -> str | None:
+    """The control server a new registration key's answer names, if any.
+
+    It goes to ``rvs-mesh up`` as ``--login-server``; anything but an http(s)
+    origin without a path is refused.
+    """
+    value = answer.get("control_url")
+    if value is None:
+        return None
+    if not isinstance(value, str) or _CONTROL_URL_RE.fullmatch(value) is None:
+        raise ValueError("the registration key names an invalid control server")
+    return value
+
+
+def auth_key_command(login_server: str | None) -> str:
+    """The command that joins a Linux device with a registration key saved in ``KEY_FILE``."""
+    server = f" --login-server={login_server}" if login_server else ""
+    return f"sudo {CLIENT_PROGRAM} up --auth-key=file:KEY_FILE{server}"
 
 
 def _passes(arguments: Sequence[str], options: frozenset[str]) -> bool:
@@ -112,8 +176,11 @@ def run_up(
 
 __all__ = [
     "CLIENT_PROGRAM",
-    "INSTALL_HINT",
+    "CLIENT_SERVICE",
+    "auth_key_command",
     "client_program",
+    "control_url",
+    "install_hint",
     "key_file",
     "passes_a_key",
     "passes_a_login_server",

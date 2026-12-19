@@ -18,6 +18,7 @@ POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX programs and signals")
 ROOT = Path(__file__).resolve().parents[1]
 NETWORKS = "/v0/mesh/networks"
 MINT = f"{NETWORKS}/{NETWORK_REF}/registration-keys/mint"
+MINTED_KEY = f"{NETWORKS}/{NETWORK_REF}/registration-keys/mk_k2m3n4p5"
 FORWARDED = ["down", "status", "ping", "netcheck", "ip", "logout"]
 
 
@@ -111,6 +112,8 @@ def test_up_runs_rvs_mesh_up_with_a_minted_key_in_a_private_file(mesh_env) -> No
     assert SECRET not in " ".join(run["arguments"])
     assert SECRET not in result.output
     assert f"Joining Mesh network corp ({NETWORK_REF})" in result.stderr
+    # The key joined the device: nothing to revoke.
+    assert not mesh_env.requests("DELETE")
 
 
 @POSIX
@@ -142,23 +145,102 @@ def test_up_keeps_a_login_server_of_ones_own(mesh_env) -> None:
 def test_up_refuses_an_odd_control_server(mesh_env, value) -> None:
     mesh_env.fake_client()
     mesh_env.add("POST", MINT, status=201, json=_minted(control_url=value))
+    mesh_env.add("DELETE", MINTED_KEY, status=204)
 
     result = mesh_env.invoke("up", "--network", NETWORK_REF)
 
     assert result.exit_code == 1
     assert not mesh_env.runs()
+    # rvs-mesh up never ran, so the minted key is revoked.
+    assert len(mesh_env.requests("DELETE", MINTED_KEY)) == 1
 
 
 @POSIX
 def test_up_ends_with_rvs_mesh_status_and_still_removes_the_key(mesh_env) -> None:
     mesh_env.fake_client(exit_code=5)
     mesh_env.add("POST", MINT, status=201, json=_minted())
+    mesh_env.add("DELETE", MINTED_KEY, status=204)
 
     result = mesh_env.invoke("up", "--network", NETWORK_REF)
 
     assert result.exit_code == 5
     (run,) = mesh_env.runs()
     assert not Path(run["key_file"]).exists()
+    # A failed rvs-mesh up revokes the one-use key it was given.
+    assert len(mesh_env.requests("DELETE", MINTED_KEY)) == 1
+    assert "could not be revoked" not in result.stderr
+
+
+@POSIX
+def test_a_failed_revoke_is_only_noted(mesh_env) -> None:
+    mesh_env.fake_client(exit_code=5)
+    mesh_env.add("POST", MINT, status=201, json=_minted())
+    mesh_env.add(
+        "DELETE",
+        MINTED_KEY,
+        status=403,
+        json=error("AdminRequired", "Only a Mesh Admin of this network can make this change."),
+    )
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    # rvs-mesh's status stays the command's, with one short note about the key.
+    assert result.exit_code == 5
+    assert "The one-use registration key mk_k2m3n4p5 could not be revoked" in result.stderr
+    assert "Mesh Admin" not in result.stderr
+
+
+@POSIX
+def test_up_interrupted_by_a_signal_revokes_the_key(mesh_env, monkeypatch) -> None:
+    from rvs import subprocesses
+
+    mesh_env.fake_client()
+    mesh_env.add("POST", MINT, status=201, json=_minted())
+    mesh_env.add("DELETE", MINTED_KEY, status=204)
+    monkeypatch.setattr(
+        client_program,
+        "spawn_and_wait",
+        lambda *_args: subprocesses.ChildStatus(signal=signal.SIGINT),
+    )
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 128 + signal.SIGINT
+    assert len(mesh_env.requests("DELETE", MINTED_KEY)) == 1
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"),
+    [
+        ("linux", "sudo systemctl enable --now rvs-meshd"),
+        ("win32", r"%LOCALAPPDATA%\Ravenstash\Mesh"),
+        ("darwin", "not available for macOS yet"),
+    ],
+)
+def test_a_missing_client_hint_fits_the_operating_system(platform, expected, monkeypatch) -> None:
+    from rvs.mesh import install_trust
+
+    for name, empty in (
+        ("OPENPGP_FINGERPRINTS", frozenset()),
+        ("APK_KEY_SHA256", frozenset()),
+        ("RELEASE_ROOT_KEYS", ""),
+    ):
+        monkeypatch.setattr(install_trust, name, empty)
+
+    hint = client_program.install_hint(platform)
+
+    assert expected in hint
+    # Until this build pins the Mesh keys, `mesh install` cannot work anywhere.
+    assert "mesh install" not in hint
+
+
+def test_a_missing_client_points_to_the_installer_once_keys_are_pinned(monkeypatch) -> None:
+    from rvs.mesh import install_trust
+
+    monkeypatch.setattr(install_trust, "OPENPGP_FINGERPRINTS", frozenset({"A" * 40}))
+
+    assert f"`{identity.COMMAND} mesh install`" in client_program.install_hint("linux")
+    assert "mesh install" not in client_program.install_hint("win32")
 
 
 def test_up_without_rvs_mesh_mints_nothing(mesh_env) -> None:
