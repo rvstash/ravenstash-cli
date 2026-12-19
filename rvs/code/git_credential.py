@@ -45,7 +45,7 @@ class HelperError(Exception):
 
 def sign_in_line(profile: str, default_profile: str) -> str:
     suffix = "" if profile == default_profile else f" --profile {profile}"
-    return f"sign in with `rvs auth login{suffix}`"
+    return f"sign in with `{COMMAND} auth login{suffix}`"
 
 
 def signed_in_client(cfg: cfg_mod.RvsConfig, name: str) -> ApiClient:

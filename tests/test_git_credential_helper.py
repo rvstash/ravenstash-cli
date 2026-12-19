@@ -188,6 +188,74 @@ def test_get_for_anything_but_a_git_host_prints_nothing(helper, stdin: str) -> N
     assert helper("get", stdin=stdin) == Result(0, "", "")
 
 
+_STAGING_REQUEST = "protocol=https\nhost=git.staging.example.test\npath=acme/widget.git\n\n"
+
+
+def _helper_for(code_env: CodeEnv, key: str) -> None:
+    with code_env.git_config.open("a", encoding="utf-8") as config:
+        config.write(
+            f"[{key}]\n\thelper =\n\thelper = !'/home/ann/.local/bin/git-credential-rvs'\n"
+        )
+
+
+def test_a_profile_without_git_hosts_says_why_it_cannot_answer(helper, code_env) -> None:
+    code_env.write_profile(code_meta=None)
+    _helper_for(code_env, 'credential "https://git.staging.example.test"')
+
+    result = helper("get", stdin=_STAGING_REQUEST)
+
+    _failed(
+        result,
+        "profile default has no Code Git hosts yet, so it cannot sign in to "
+        "git.staging.example.test; run `rvs auth login` to discover them",
+    )
+
+
+def test_a_named_profile_without_git_hosts_is_named_in_the_command(helper, code_env) -> None:
+    code_env.write_profile(code_meta=None)
+    _helper_for(code_env, 'credential "https://git.staging.example.test"')
+
+    result = helper("--profile", "staging", "get", stdin=_STAGING_REQUEST)
+
+    assert result.exit_code == 1
+    assert "profile staging has no Code Git hosts yet" in result.stderr
+    assert "run `rvs auth login --profile staging` to discover them" in result.stderr
+
+
+def test_a_helper_for_every_host_stays_silent_for_other_hosts(helper, code_env) -> None:
+    code_env.write_profile(code_meta=None)
+    _helper_for(code_env, "credential")
+
+    assert helper("get", stdin=_STAGING_REQUEST) == Result(0, "", "")
+
+
+def test_a_profile_with_git_hosts_stays_silent_for_other_hosts(helper, code_env) -> None:
+    _helper_for(code_env, 'credential "https://git.staging.example.test"')
+
+    assert helper("get", stdin=_STAGING_REQUEST) == Result(0, "", "")
+
+
+def test_without_git_the_helper_assumes_it_was_configured_for_the_host(monkeypatch) -> None:
+    from rvs.code import credential_config
+
+    monkeypatch.setattr(credential_config, "helper_entries", lambda cwd=None: None)
+
+    assert credential_helper.configured_for("https://git.staging.example.test")
+
+
+def test_undiscovered_profiles(rvs_home: Path) -> None:
+    assert hostconfig.undiscovered_profile() == ("default", True)
+    _write_config(rvs_home, _TWO_PROFILES)
+
+    assert hostconfig.undiscovered_profile() == ("work", True)
+    assert hostconfig.undiscovered_profile("unsaved") == ("unsaved", False)
+    assert hostconfig.undiscovered_profile("dev") is None
+    _write_config(rvs_home, "not = [toml")
+    assert hostconfig.undiscovered_profile() is None
+    _write_config(rvs_home, "[profiles]\ndefault = 1\n")
+    assert hostconfig.undiscovered_profile() is None
+
+
 def _modules_loaded_by_the_helper(tmp_path: Path, *arguments: str, stdin: str) -> list[str]:
     script = textwrap.dedent(
         """

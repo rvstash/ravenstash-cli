@@ -253,7 +253,7 @@ It warns when `git --version` is older than the oldest version the Ravenstash AP
 git runs `git-credential-rvs [--profile NAME] get|store|erase` itself; there is no reason to run it by hand.
 
 - For `get` on a Git host of the profile, it asks the Ravenstash API for a Git token for the Git repository path git names, signed in as other `rvs` commands are: `RVS_TOKEN`, CI federation, or the profile's session, refreshed when needed. It answers `username`, `password`, and `password_expiry_utc`. The selected account plays no part: a Git URL names the same Git repository for everyone.
-- For other hosts and protocols, and for `store` and `erase`, it reads git's request and prints nothing.
+- For other hosts and protocols, and for `store` and `erase`, it reads git's request and prints nothing. One exception: when the profile has not discovered its Git hosts yet and git runs the helper for that host by name, as `rvs auth setup-git` configures it, it says so and answers `quit=1`: ``Ravenstash: profile staging has no Code Git hosts yet, so it cannot sign in to HOST; run `rvs auth login --profile staging` to discover them``.
 - The token goes only to git. It is never written to a file, a cache, a keyring, or the `rvs` credential store.
 - When it cannot answer, it prints one line starting with `Ravenstash:` on standard error, such as ``Ravenstash: sign in with `rvs auth login` ``, `Ravenstash: Git repository not found or no access`, or, for a path that matches several Git repositories you can read, the server's message with the stable URL of each one. It then answers `quit=1`, so git neither prompts for a password nor asks another helper.
 

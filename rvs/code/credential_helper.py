@@ -14,6 +14,13 @@ other than HTTP(S), and a host that is not a Git host of the profile. It
 reads stdin, prints nothing, and exits 0. Every failure of ``get`` prints one
 line on stderr, starting with "Ravenstash: ", and answers ``quit=1``, so git
 neither prompts nor asks another helper.
+
+One host that is not a Git host of the profile is such a failure: when the
+profile has not discovered its Git hosts (`rvs auth login` does) and git's
+configuration runs this helper for that host by name, as
+`rvs auth setup-git` writes it, the helper says so instead of leaving git to
+fail with "could not read Username". A helper configured for every host
+stays silent for other hosts.
 """
 
 import sys
@@ -90,6 +97,30 @@ def fail(line: str, stdout: IO[str], stderr: IO[str]) -> int:
     return 1
 
 
+def no_git_hosts_line(profile: str, is_default: bool, host: str) -> str:
+    """Why a profile that has not discovered its Git hosts cannot sign in to *host*."""
+    suffix = "" if is_default else f" --profile {profile}"
+    return (
+        f"profile {profile} has no Code Git hosts yet, so it cannot sign in to {host}; "
+        f"run `{COMMAND} auth login{suffix}` to discover them"
+    )
+
+
+def configured_for(origin: str) -> bool:
+    """Whether git runs this channel's helper for *origin* by name (``credential.<url>``).
+
+    When git's configuration cannot be read, assume it does: `rvs auth setup-git`
+    writes only such entries.
+    """
+    from . import credential_config
+
+    entries = credential_config.helper_entries()
+    if entries is None:
+        return True
+    helpers = credential_config.effective_helpers(entries, origin)
+    return any(entry.is_rvs and entry.url is not None for entry in helpers)
+
+
 def _stdin_is_terminal() -> bool:
     return bool(getattr(sys.stdin, "isatty", lambda: False)())
 
@@ -116,6 +147,14 @@ def main() -> None:
         return
     known = hostconfig.git_host_origins(profile)
     if known is not None and target not in known:
+        # A profile without discovered Git hosts uses the production ones.
+        undiscovered = (
+            hostconfig.undiscovered_profile(profile)
+            if known == hostconfig.DEFAULT_GIT_HOSTS
+            else None
+        )
+        if undiscovered is not None and configured_for(target):
+            raise SystemExit(fail(no_git_hosts_line(*undiscovered, host), sys.stdout, sys.stderr))
         return
     # Only now load the API client; a configuration the fast path could not read
     # is reported there.

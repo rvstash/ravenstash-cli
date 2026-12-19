@@ -173,6 +173,28 @@ def git_host_origins(profile: str | None = None) -> tuple[str, ...] | None:
     return tuple(found)
 
 
+def undiscovered_profile(profile: str | None = None) -> tuple[str, bool] | None:
+    """Return *profile* (the selected one by default) when it has not discovered its Git hosts.
+
+    That is a profile that is not saved, or saved without the ``code`` table
+    that `rvs auth login` writes; the answer is its name and whether it is
+    the default profile. ``None`` when it has discovered them, or when the
+    configuration cannot be read.
+    """
+    raw = read_config()
+    if raw is None:
+        return None
+    name = selected_profile(raw, profile)
+    profiles = raw.get("profiles", {})
+    stored = profiles.get(name) if isinstance(profiles, dict) else None
+    if isinstance(stored, dict) and stored.get("code") is not None:
+        return None
+    if stored is not None and not isinstance(stored, dict):
+        return None
+    default = raw.get("default_profile")
+    return name, name == (default if isinstance(default, str) and default else "default")
+
+
 def known_git_host_origins() -> tuple[str, ...]:
     """Every Git host rvs may know of: the production ones and each saved profile's.
 
