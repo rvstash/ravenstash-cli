@@ -7,7 +7,9 @@ reads a large file back before it is ``ready`` (``verifying``); rvs waits.
 
 Download: ask Ravenstash for a signed address of one file (each request counts
 one download), fetch it with a client that carries no Ravenstash credential,
-and check the bytes against the file's SHA-256.
+and check the bytes against the file's SHA-256. ``rvs code repo download``
+fetches a source archive the same way, from the signed address Code gives
+for one ref.
 
 Signed addresses are credentials: rvs never prints them, also not in errors.
 """
@@ -30,6 +32,8 @@ from .errors import CodeError, UsageError
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .selectors import RepoContext
 
 
@@ -245,6 +249,44 @@ def _check(asset: dict[str, Any], size: int, sha256: str) -> None:
         )
 
 
+def save(
+    url: str,
+    destination: Path | None,
+    *,
+    label: str,
+    check: Callable[[int, str], None] | None = None,
+) -> None:
+    """Fetch the signed address *url* into *destination*, or to stdout for ``None``.
+
+    A file appears only complete: the bytes go to a hidden partial file first,
+    which *check* (given the size and SHA-256) can refuse. Errors never name
+    *url*.
+    """
+    try:
+        if destination is None:
+            stdout = sys.stdout.buffer
+            size, sha256 = _fetch(url, stdout)
+            stdout.flush()
+            if check is not None:
+                check(size, sha256)
+            return
+        partial = destination.with_name(f".{destination.name}.rvs-download")
+        try:
+            with partial.open("wb") as target:
+                size, sha256 = _fetch(url, target)
+            if check is not None:
+                check(size, sha256)
+            os.replace(partial, destination)
+        finally:
+            partial.unlink(missing_ok=True)
+    except (OSError, httpx2.HTTPError) as exc:
+        raise CodeError(
+            f"Downloading {label} failed: {_storage_failure(exc)}.",
+            code="DownloadFailed",
+            hint="Run the command again.",
+        ) from None
+
+
 def download(
     context: RepoContext,
     release: dict[str, Any],
@@ -252,25 +294,9 @@ def download(
     destination: Path | None,
 ) -> None:
     """Save one ready release file at *destination*, or write it to stdout for ``None``."""
-    url = signed_address(context, release, asset)
-    try:
-        if destination is None:
-            stdout = sys.stdout.buffer
-            size, sha256 = _fetch(url, stdout)
-            stdout.flush()
-            _check(asset, size, sha256)
-            return
-        partial = destination.with_name(f".{destination.name}.rvs-download")
-        try:
-            with partial.open("wb") as target:
-                size, sha256 = _fetch(url, target)
-            _check(asset, size, sha256)
-            os.replace(partial, destination)
-        finally:
-            partial.unlink(missing_ok=True)
-    except (OSError, httpx2.HTTPError) as exc:
-        raise CodeError(
-            f"Downloading {asset.get('name')} failed: {_storage_failure(exc)}.",
-            code="DownloadFailed",
-            hint="Run the command again.",
-        ) from None
+    save(
+        signed_address(context, release, asset),
+        destination,
+        label=str(asset.get("name")),
+        check=lambda size, sha256: _check(asset, size, sha256),
+    )

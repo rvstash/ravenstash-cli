@@ -127,6 +127,18 @@ def comparison(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def archive_link(value: dict[str, Any]) -> dict[str, Any]:
+    """A signed source-archive link; its ``url`` is a credential until ``expiresAt``."""
+    return {
+        "commit": {"oid": value.get("commit_sha")},
+        "expiresAt": value.get("expires_at"),
+        "filename": value.get("filename"),
+        "format": value.get("format"),
+        "ref": value.get("ref"),
+        "url": value.get("url"),
+    }
+
+
 def _field_set(name: str, mapping: Any, sample: dict[str, Any]) -> fields.FieldSet:
     return fields.field_set(
         name, {key: (lambda k: lambda item: mapping(item)[k])(key) for key in mapping(sample)}
@@ -138,6 +150,7 @@ COMMIT_VIEW_FIELDS = _field_set("commit-view", commit_detail, {})
 BRANCH_FIELDS = _field_set("branch", branch, {})
 TAG_FIELDS = _field_set("tag", tag, {})
 COMPARISON_FIELDS = _field_set("comparison", comparison, {})
+ARCHIVE_FIELDS = _field_set("archive-link", archive_link, {})
 
 
 # ── Human output ─────────────────────────────────────────────────────────────

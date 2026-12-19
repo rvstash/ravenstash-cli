@@ -2,7 +2,7 @@
 
 import base64
 import sys
-from pathlib import Path  # noqa: TC003 - Typer resolves command annotations at runtime.
+from pathlib import Path
 from typing import Any, NoReturn
 
 import typer
@@ -10,7 +10,7 @@ import typer
 from .. import output
 from ..api import code_path
 from ..client import ApiError
-from . import deploy_key, errors, gitlocal, repositories
+from . import deploy_key, errors, gitlocal, release_files, repositories
 from .browse import show_web
 from .cli import (
     CodeTyper,
@@ -40,6 +40,7 @@ from .fields import (
     print_json,
 )
 from .fields import selection as json_selection
+from .gitobjects import ARCHIVE_FIELDS
 from .meta import (
     FEATURE_BROWSE,
     FEATURE_FORKS,
@@ -547,6 +548,79 @@ def view(
         output.console.print("This Git repository has no README.", style="dim")
     else:
         output.console.print(readme.rstrip("\n"), markup=False, highlight=False)
+
+
+# ── download ─────────────────────────────────────────────────────────────────
+
+_ARCHIVE_ROUTES = {"tar.gz": "tarball", "zip": "zipball"}
+
+
+@app.command("download")
+@code_command
+def download(
+    repository: str | None = _repository_argument(),
+    archive: str = typer.Option(
+        "tar.gz", "--archive", "-A", metavar="FORMAT", help="The archive format: tar.gz or zip."
+    ),
+    ref: str | None = typer.Option(
+        None, "--ref", "-r", help="A branch, tag, or commit. Default: the default branch."
+    ),
+    directory: str | None = typer.Option(
+        None, "--dir", "-D", help='The directory to save the archive in (default ".").'
+    ),
+    output_file: str | None = typer.Option(
+        None, "--output", "-O", help='The file to write the archive to ("-" for standard output).'
+    ),
+    clobber: bool = typer.Option(False, "--clobber", help="Overwrite an existing file."),
+    json_fields: str | None = json_option(),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+) -> None:
+    """Download the source of a branch, tag, or commit as a tar.gz or zip archive.
+
+    Code signs a download address that works for 60 seconds without a
+    credential; rvs prints it only when --json asks for the url field, and
+    then downloads nothing.
+    """
+    selection = json_selection(json_fields, ARCHIVE_FIELDS)
+    choice(archive, "--archive", tuple(_ARCHIVE_ROUTES))
+    only_one(("--dir", directory is not None), ("--output", output_file is not None))
+    ctx = select_repository(repository, account=account, profile=profile, feature=FEATURE_BROWSE)
+    wanted = ref or str(ctx.repository.get("default_branch") or "")
+    if not wanted:
+        raise UsageError(f"{ctx.full_name} has no default branch; pass --ref.")
+    link = ctx.client.get(ctx.ref_path(_ARCHIVE_ROUTES[archive], ref=wanted)).json()
+    if selection.fields is not None:
+        # Only an explicit field list prints the link; the root --json downloads.
+        selection.emit(link)
+        return
+    if output_file == "-":
+        release_files.save(str(link["url"]), None, label=f"the {archive} archive of {wanted}")
+        return
+    if output_file:
+        destination = Path(output_file)
+    else:
+        folder = Path(directory or ".")
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = folder / release_files.safe_name(str(link.get("filename")))
+    if destination.exists() and not clobber:
+        raise CodeError(
+            f"{destination} already exists.",
+            code="FileExists",
+            hint="Pass --clobber to overwrite it.",
+        )
+    release_files.save(str(link["url"]), destination, label=destination.name)
+    if output.is_json():
+        print_json(
+            {
+                "file": str(destination),
+                "format": link.get("format"),
+                "ref": link.get("ref"),
+                "commit": {"oid": link.get("commit_sha")},
+            }
+        )
+        return
+    output.success(f"Downloaded {destination} ({wanted} at {str(link.get('commit_sha'))[:12]})")
 
 
 # ── clone ────────────────────────────────────────────────────────────────────
