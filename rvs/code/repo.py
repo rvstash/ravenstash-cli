@@ -579,8 +579,8 @@ def download(
     """Download the source of a branch, tag, or commit as a tar.gz or zip archive.
 
     Code signs a download address that works for 60 seconds without a
-    credential; rvs prints it only when --json asks for the url field, and
-    then downloads nothing.
+    credential. It is printed only when --json asks for the url field, and
+    then nothing is downloaded.
     """
     selection = json_selection(json_fields, ARCHIVE_FIELDS)
     choice(archive, "--archive", tuple(_ARCHIVE_ROUTES))

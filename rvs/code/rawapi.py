@@ -65,7 +65,7 @@ def api_path(path: str) -> tuple[str, list[tuple[str, str]]]:
     stripped = route.lstrip("/")
     first = stripped.split("/", 1)[0]
     if _VERSION.match(first) and first != API_VERSION:
-        raise UsageError(f'Invalid API path "{path}": this rvs uses /{API_VERSION}/ routes.')
+        raise UsageError(f'Invalid API path "{path}": this {COMMAND} uses /{API_VERSION}/ routes.')
     if first == API_VERSION:
         absolute = f"/{stripped}"
     else:
@@ -196,7 +196,7 @@ def parse_headers(items: list[str]) -> list[tuple[str, str]]:
         if not separator or not _HEADER_NAME.match(name) or any(c in value for c in "\r\n"):
             raise UsageError(f'Invalid value "{item}" for -H: use "NAME: VALUE".')
         if name.casefold() == "authorization":
-            raise UsageError("-H cannot set Authorization: rvs signs every request itself.")
+            raise UsageError(f"-H cannot set Authorization: {COMMAND} signs every request itself.")
         headers.append((name, value))
     return headers
 
