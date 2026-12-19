@@ -7,10 +7,11 @@ exit status 1 for failures and 2 for usage errors. Mesh's own codes pass
 through unchanged. Three get more than the server's message:
 
 - ``MeshBetaAccessRequired``: Mesh is not turned on for the account, as
-  ``CodeBetaAccessRequired`` is for Git hosting;
+  ``CodeBetaAccessRequired`` is for Git hosting, or its access was turned off;
 - ``LimitExceeded``: names the limit and its maximum;
 - ``ValidationError``: names the fields the server refused, and what to pass
-  when the server needs an account or a Mesh DNS value or route is not valid.
+  when the server needs an account or a Mesh DNS value or route is not valid;
+- ``AddressInvalid``: what to pass when a new IPv4 pool leaves out a device.
 
 Policy refusals (``PolicyVersionConflict``, ``PolicyInvalid``),
 ``DnsVersionConflict``, and ``TagNotOwned`` get a hint that says what to do. ``NameConflict`` and
@@ -39,6 +40,9 @@ AMBIGUOUS_DEVICE = "AmbiguousDevice"
 NOT_FOUND = code_errors.NOT_FOUND
 LIMIT_EXCEEDED = "LimitExceeded"
 VALIDATION_ERROR = "ValidationError"
+ADDRESS_INVALID = "AddressInvalid"
+# Central's reason when the account's Mesh access was turned off, not never granted.
+BETA_ACCESS_REVOKED_REASON = "mesh_beta_access_revoked"
 ACCESS_DENIED = "AccessDenied"
 NAME_CONFLICT = "NameConflict"
 DNS_LABEL_ALREADY_CHANGED = "DnsLabelAlreadyChanged"
@@ -57,7 +61,7 @@ _CODE_HINTS = {
     "TagNotOwned": "The network's policy (tagOwners) names who may apply these tags.",
 }
 
-# Mesh's validation reasons that a command line can fix.
+# Mesh's validation (and address) reasons that a command line can fix.
 _REASON_HINTS = {
     "account_required": f"Pass --account, or choose one with `{COMMAND} account switch`.",
     "account_ref_conflict": "Pass --account only once.",
@@ -136,6 +140,13 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
     common: dict[str, Any] = {"http_status": exc.status_code, "details": details}
     reason = (details or {}).get("reason")
     if exc.code == MESH_BETA_ACCESS_REQUIRED:
+        if reason == BETA_ACCESS_REVOKED_REASON:
+            return CodeError(
+                _message(exc, "Mesh access is turned off for this account."),
+                code=MESH_BETA_ACCESS_REQUIRED,
+                hint="Ask Ravenstash support to turn Mesh on again for this account.",
+                **common,
+            )
         return CodeError(
             _message(exc, "Mesh is not turned on for this account."),
             code=MESH_BETA_ACCESS_REQUIRED,
@@ -158,6 +169,13 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
             message = f"{message.rstrip('.')} ({'; '.join(problems)})."
         hint = _REASON_HINTS.get(reason) if isinstance(reason, str) else None
         return CodeError(message, code=VALIDATION_ERROR, hint=hint or _rule_hint(details), **common)
+    if exc.code == ADDRESS_INVALID and isinstance(reason, str) and reason in _REASON_HINTS:
+        return CodeError(
+            _message(exc, "The address is not available in this network."),
+            code=ADDRESS_INVALID,
+            hint=_REASON_HINTS[reason],
+            **common,
+        )
     if exc.code == NAME_CONFLICT and isinstance(reason, str) and reason in _CONFLICT_HINTS:
         return CodeError(
             _message(exc, "The name is already in use."),
@@ -227,6 +245,7 @@ def mesh_command[**P, R](function: Callable[P, R]) -> Callable[P, R]:
 
 
 __all__ = [
+    "ADDRESS_INVALID",
     "AMBIGUOUS_DEVICE",
     "AMBIGUOUS_NETWORK",
     "DNS_LABEL_ALREADY_CHANGED",

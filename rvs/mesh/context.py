@@ -13,6 +13,7 @@ Mesh's listings are collections (``{items, next_cursor}``); the commands read
 every page.
 """
 
+import ipaddress
 import os
 import re
 from dataclasses import dataclass
@@ -227,7 +228,13 @@ def resolve_device(ctx: Context, network_ref: str, selector: str) -> dict[str, A
     devices = list_devices(ctx, network_ref)
     matches = [item for item in devices if item.get("given_name") == wanted.casefold()]
     if not matches:
-        matches = [item for item in devices if wanted in {item.get("ipv4"), item.get("ipv6")}]
+        address = _address(wanted)
+        matches = [
+            item
+            for item in devices
+            if address is not None
+            and address in {_address(item.get("ipv4")), _address(item.get("ipv6"))}
+        ]
     if not matches:
         raise CodeError(
             f"No device {selector} in this network that you can see.",
@@ -237,6 +244,16 @@ def resolve_device(ctx: Context, network_ref: str, selector: str) -> dict[str, A
     if len(matches) > 1:
         return choose(matches, what="device", code=AMBIGUOUS_DEVICE, hint="Pass its md_... ID.")
     return matches[0]
+
+
+def _address(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """*value* as an IP address, so that ``FDD2::2`` and ``fdd2:0:0::2`` are one address."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError:
+        return None
 
 
 # ── Registration keys ────────────────────────────────────────────────────────

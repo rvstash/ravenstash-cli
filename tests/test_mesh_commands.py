@@ -363,6 +363,30 @@ def test_beta_refusal_reads_plainly_in_a_terminal(mesh_env) -> None:
     assert "private beta" in result.stderr
 
 
+def test_revoked_beta_access_says_access_was_turned_off(mesh_env) -> None:
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+    mesh_env.add(
+        "POST",
+        f"{NETWORK}/registration-keys",
+        status=403,
+        json=error(
+            "MeshBetaAccessRequired",
+            "Mesh access is turned off for this account. Existing devices keep working, but "
+            "nothing can join or change. Contact support@ravenstash.com.",
+            {"capability": "mesh.beta_access", "reason": "mesh_beta_access_revoked"},
+        ),
+    )
+
+    result = mesh_env.invoke("key", "create", root_json=True)
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "MeshBetaAccessRequired"
+    assert envelope["message"].startswith("Mesh access is turned off")
+    assert "private beta" not in envelope["hint"]
+    assert "on again" in envelope["hint"]
+
+
 def test_limit_refusal_names_the_limit(mesh_env) -> None:
     mesh_env.add("GET", "/v0/platform/namespaces", any_params=True, json=page([_namespace()]))
     mesh_env.add(
@@ -438,6 +462,29 @@ def test_network_set_sends_only_the_changes(mesh_env) -> None:
     assert result.exit_code == 0, result.output
     assert mesh_env.request_json("PATCH", NETWORK) == {"name": "office", "device_approval": True}
     assert "Changed Mesh network office" in result.stdout
+
+
+def test_a_pool_that_leaves_out_a_device_says_what_to_pass(mesh_env) -> None:
+    mesh_env.add(
+        "PATCH",
+        NETWORK,
+        status=422,
+        json=error(
+            "AddressInvalid",
+            "The address is not available in this network.",
+            {"reason": "pool_excludes_devices"},
+        ),
+    )
+
+    result = mesh_env.invoke(
+        "network", "set", NETWORK_REF, "--ipv4-pool", "100.112.0.0/16", root_json=True
+    )
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "AddressInvalid"
+    assert envelope["message"] == "The address is not available in this network."
+    assert "--ipv4-pool" in envelope["hint"]
 
 
 def test_network_delete_needs_yes_without_a_terminal(mesh_env) -> None:
@@ -520,6 +567,18 @@ def test_device_get_by_name_or_address(mesh_env) -> None:
 
     assert json.loads(by_name.stdout)["ref"] == OTHER_DEVICE_REF
     assert json.loads(by_address.stdout)["ref"] == DEVICE_REF
+
+
+@pytest.mark.parametrize(
+    "address", ["fd7a:115c:a1e0:ab12::2", "FD7A:115C:A1E0:AB12::2", "fd7a:115c:a1e0:ab12:0:0:0:2"]
+)
+def test_device_get_by_ipv6_address_in_any_spelling(mesh_env, address) -> None:
+    mesh_env.add("GET", DEVICES, params={"limit": 100}, json=page([device()]))
+
+    result = mesh_env.invoke("device", "get", address, "--network", NETWORK_REF, "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["ref"] == DEVICE_REF
 
 
 def test_device_get_by_reference_reads_it(mesh_env) -> None:

@@ -63,7 +63,7 @@ def parse_record(value: str) -> dict[str, str]:
     if not separator or not name or not address:
         raise UsageError(
             f"--record takes NAME=ADDRESS, not {value!r}.",
-            hint="For example: --record db=100.64.0.9",
+            hint="For example: --record db=100.112.0.9",
         )
     return {"name": name, "type": "AAAA" if ":" in address else "A", "value": address}
 
