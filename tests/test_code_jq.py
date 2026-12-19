@@ -173,7 +173,8 @@ def test_every_command_with_json_fields_takes_jq() -> None:
             # Right after --json in the help.
             names = [param.name for param in command.params]
             assert names.index(options["--jq"].name) == names.index(json_option.name) + 1
-        else:
+        elif path != "rvs code api":
+            # `code api` filters the response itself, without --json.
             assert "--jq" not in options, path
     assert with_fields >= 20
 

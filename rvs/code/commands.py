@@ -4,7 +4,7 @@ Each group lives in its own module and exposes ``app`` (a
 :class:`~rvs.code.cli.CodeTyper`); register it here, in gh's order.
 """
 
-from . import browse, config, issue, label, pr, release, repo, status, webhook
+from . import browse, config, issue, label, pr, rawapi, release, repo, status, webhook
 from .cli import CodeTyper
 
 
@@ -25,3 +25,4 @@ app.add_typer(status.app, name="status")
 app.add_typer(webhook.app, name="webhook")
 app.command("browse")(browse.browse)
 app.add_typer(config.app, name="config")
+app.command("api")(rawapi.api)

@@ -214,6 +214,16 @@ Events are comma-separated or repeated: `push`, `create`, `delete`, `pull_reques
 
 The setting is described in [Clone URLs and `git_protocol`](#clone-urls-and-git_protocol).
 
+### Raw API requests (`rvs code api`)
+
+| Command | What it does |
+| --- | --- |
+| `rvs code api PATH` | Sends a request to the Ravenstash API, signed in as other commands are, and prints the response, as `gh api` does for GitHub. A relative `PATH` is below `/v0/code/`, such as `repositories/{repo}/pulls`; a `PATH` that starts with `/v0/` is used as it is, query string included. |
+
+`{repo}` in `PATH` and in `-F` values becomes the `cr_...` reference of the Git repository of `-R`, or of the current checkout. `-X/--method` sets the method (default `GET`, or `POST` with fields or `--input`). `-f/--raw-field KEY=VALUE` adds a string and `-F/--field KEY=VALUE` a typed value: `true`, `false`, `null`, and integers become JSON values, and `@FILE` (`@-` for standard input) the text of a file. `KEY[SUB]=VALUE` nests objects, `KEY[]=VALUE` appends to an array, and `KEY[]` alone is an empty array. Fields make the JSON body, or the query string of a `GET` and when `--input FILE` (`-` for standard input) gives the body. `-H 'NAME: VALUE'` adds a header; it cannot replace the credential, which `rvs` never prints. `--paginate` follows a listing's `next_cursor` with its `cursor` parameter and prints each page. `-q/--jq` filters the JSON response as `--jq` does elsewhere, and `-i/--include` prints the status line and the response headers first.
+
+The body prints exactly as received to a file or a pipe; in a terminal, JSON is indented and control characters are replaced. A status of 400 or more prints the body and then fails with the server's error code (exit status 1). Secrets routes are refused (use `rvs secrets`), and so are routes that answer with credentials: `mint-token` and the sign-in routes.
+
 ## Git over HTTPS, SSH keys, and GPG keys
 
 Ravenstash Code Git repositories are cloned, fetched, and pushed with plain `git`. Over HTTPS, git gets a short-lived Git token from `rvs` for each Git repository; over SSH, it uses an SSH key added with `rvs ssh-key add`. Signed commits and tags verify with an SSH key added for signing or a GPG key added with `rvs gpg-key add`.

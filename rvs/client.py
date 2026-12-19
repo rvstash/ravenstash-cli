@@ -42,6 +42,8 @@ from .safe_text import plain
 
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import httpx2 as httpx
 
     from .config import ProfileConfig
@@ -476,14 +478,21 @@ class ApiClient:
 
     # ── internal ──────────────────────────────────────────────────────────────
 
-    def _headers(self, request_id: str | None = None) -> dict[str, str]:
+    def _headers(
+        self, request_id: str | None = None, extra: Sequence[tuple[str, str]] = ()
+    ) -> dict[str, str]:
         headers = {
-            "Authorization": f"Bearer {self._token}",
             "Accept": "application/json",
             "User-Agent": rvs_user_agent(),
         }
         if request_id is not None:
             headers[REQUEST_ID_HEADER] = request_id
+        for name, value in extra:
+            for existing in [key for key in headers if key.casefold() == name.casefold()]:
+                del headers[existing]
+            headers[name] = value
+        # Last, so that no extra header replaces the credential.
+        headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
     def _url(self, path: str) -> str:
@@ -562,19 +571,42 @@ class ApiClient:
         idempotent: bool = False,
         **kwargs: Any,
     ) -> httpx.Response:
-        import httpx2 as httpx
-
-        # One ID for this logical request, reused by every retry and resend.
-        request_id = new_request_id()
         if is_secrets_path(path):
             return self._secrets_request(
                 method.upper(),
                 path,
-                request_id=request_id,
+                # One ID for this logical request, reused by every retry and resend.
+                request_id=new_request_id(),
                 retry=retry,
                 repeatable=repeat and (method.upper() == "GET" or idempotent),
                 **kwargs,
             )
+        resp = self._send(method, path, retry=retry, repeat=repeat, **kwargs)
+        check_route_lifecycle(resp)
+        self._raise(resp)
+        self._validate_contract(resp)
+        return resp
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        retry: bool = True,
+        repeat: bool = True,
+        headers: Sequence[tuple[str, str]] = (),
+        **kwargs: Any,
+    ) -> httpx.Response:
+        """Send one logical request and return the response, whatever its status.
+
+        A read is retried on connection errors and rate limits; a 401 refreshes
+        the session once. *headers* are added to (or replace) rvs's own, except
+        the credential.
+        """
+        import httpx2 as httpx
+
+        # One ID for this logical request, reused by every retry and resend.
+        request_id = new_request_id()
         # ``repeat=False`` sends a read once: no transport retry and no back-off wait.
         idempotent_read = method.upper() == "GET" and repeat
         transport_attempts = 3 if idempotent_read else 1
@@ -585,7 +617,10 @@ class ApiClient:
             for attempt in range(transport_attempts):
                 try:
                     return hx.request(
-                        method, self._url(path), headers=self._headers(request_id), **kwargs
+                        method,
+                        self._url(path),
+                        headers=self._headers(request_id, headers),
+                        **kwargs,
                     )
                 except httpx.TransportError:
                     if attempt + 1 == transport_attempts:
@@ -604,9 +639,6 @@ class ApiClient:
             resp = retry_rate_limited(
                 resp, send, lambda response: retry and self._refresh(hx, response)
             )
-        check_route_lifecycle(resp)
-        self._raise(resp)
-        self._validate_contract(resp)
         return resp
 
     def _secrets_request(
@@ -785,3 +817,31 @@ class ApiClient:
         if json is None:
             return self._request("DELETE", path, params=params)
         return self._request("DELETE", path, params=params, json=json)
+
+    def raw(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Sequence[tuple[str, str]] = (),
+        content: bytes | None = None,
+        headers: Sequence[tuple[str, str]] = (),
+    ) -> httpx.Response:
+        """Send a request as the caller wrote it and return the response, whatever its status.
+
+        For `rvs code api`. Reads are retried and the session is refreshed as for
+        every other call; the caller handles the status (see :meth:`raise_for_error`).
+        The credential header is always rvs's own. Secrets routes are refused:
+        they keep their own client contract.
+        """
+        if is_secrets_path(path):
+            raise ValueError("Secrets routes are not sent as raw requests")
+        if any(name.strip().casefold() == "authorization" for name, _ in headers):
+            raise ValueError("The Authorization header is rvs's own")
+        return self._send(
+            method.upper(), path, params=list(params), content=content, headers=headers
+        )
+
+    def raise_for_error(self, resp: httpx.Response) -> None:
+        """Raise :class:`ApiError` for an error response of :meth:`raw`, as other calls do."""
+        self._raise(resp)
