@@ -187,7 +187,7 @@ Uploads send each file's size and SHA-256 to Ravenstash first. The bytes then go
 | `rvs code branch list` | Lists branches by name, each with its tip commit, and marks the default branch and branches a branch rule matches. `--protected` lists only those (`--protected=false` only the others). |
 | `rvs code branch view [BRANCH]` | Shows a branch (default: the default branch) and its tip commit, with its signature. A branch's former name shows the branch it became. |
 | `rvs code commit list` | Lists commits, newest first, as `git log` orders them: `--ref REF` (default: the default branch) and `--path PATH` for the commits that changed a file or folder. |
-| `rvs code commit view COMMIT` | Shows a commit (a commit ID or its prefix, or a branch or tag), its signature, the commits Ravenstash wrote it from or in its place (a rebase or squash merge), and the files it changed with their line counts; `-p/--patch` prints the unified diff instead. |
+| `rvs code commit view COMMIT` | Shows a commit (a commit ID or its prefix, a branch, or a tag whose name holds no `/`), its signature, the commits Ravenstash wrote it from or in its place (a rebase or squash merge), and the files it changed with their line counts; `-p/--patch` prints the unified diff instead. |
 | `rvs code tag list` | Lists tags, newest first, with the commit each names. |
 | `rvs code compare BASE...HEAD` | Compares two branches, tags, or commits: how `HEAD` relates to `BASE` (ahead, behind, diverged, or identical), the commits `HEAD` has since it left `BASE` (oldest first, at most 250), and the files changed; `-p/--patch` prints the unified diff. A `/` in a branch name is fine. |
 

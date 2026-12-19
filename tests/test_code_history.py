@@ -159,7 +159,7 @@ def test_branch_view_defaults_to_the_default_branch(code_env: CodeEnv) -> None:
 
 def test_branch_view_encodes_a_slash(code_env: CodeEnv) -> None:
     _repository(code_env)
-    code_env.add("GET", f"{BASE}/branches/feature%2Fx", json=git_branch("feature/x"))
+    code_env.add("GET", f"{BASE}/branches/feature/x", json=git_branch("feature/x"))
 
     result = code_env.invoke("branch", "view", "feature/x", "-R", "acme/widget", "--json", "name")
 
@@ -293,6 +293,38 @@ def test_commit_view_prints_the_commit_and_its_files(code_env: CodeEnv) -> None:
     assert "3 files changed, 4 insertions(+), 2 deletions(-)" in text
 
 
+def test_commit_view_looks_a_name_with_a_slash_up_as_a_branch(code_env: CodeEnv) -> None:
+    _repository(code_env)
+    code_env.add("GET", f"{BASE}/branches/feature/x", json=git_branch("feature/x"))
+    code_env.add("GET", f"{BASE}/commits/{SHA}", json=_detail())
+    _repository(code_env)
+    code_env.add(
+        "GET", f"{BASE}/branches/release/v1", status=404, json=error("NotFound", "No branch")
+    )
+    _repository(code_env)
+    code_env.add("GET", f"{BASE}/branches/odd/x", json=git_branch("odd/x", commit=None))
+
+    found = code_env.invoke("commit", "view", "feature/x", "-R", "acme/widget")
+    missing = code_env.invoke("commit", "view", "release/v1", "-R", "acme/widget")
+    empty = code_env.invoke("commit", "view", "odd/x", "-R", "acme/widget")
+
+    assert found.exit_code == 0, found.output
+    assert f"commit {SHA}" in found.stdout
+    assert missing.exit_code == 1
+    assert "acme/widget has no branch named release/v1." in missing.stderr
+    assert "tag list --json name,commit" in missing.stderr
+    assert "Branch odd/x has no commit." in empty.stderr
+
+
+def test_a_ref_with_an_empty_component_is_a_usage_error(code_env: CodeEnv) -> None:
+    _repository(code_env)
+
+    result = code_env.invoke("branch", "view", "a//b", "-R", "acme/widget")
+
+    assert result.exit_code == 2
+    assert "'a//b' is not a valid Git ref name." in result.stderr
+
+
 def test_commit_view_patch_adds_git_headers_and_warns_when_truncated(code_env: CodeEnv) -> None:
     _repository(code_env)
     rewritten = {
@@ -421,7 +453,7 @@ def _comparison(**overrides: Any) -> dict:
 
 def test_compare_prints_the_relation_commits_and_files(code_env: CodeEnv) -> None:
     _repository(code_env)
-    code_env.add("GET", f"{BASE}/compare/main...feature%2Fx", json=_comparison())
+    code_env.add("GET", f"{BASE}/compare/main...feature/x", json=_comparison())
 
     result = code_env.invoke("compare", "main...feature/x", "-R", "acme/widget")
 

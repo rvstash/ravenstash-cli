@@ -38,7 +38,7 @@ from ..client import ApiError
 from ..identity import COMMAND
 from . import errors, fields, gitlocal, hostconfig
 from .cli import interactive
-from .client import code_client, repository_path
+from .client import code_client, ref_segments, repository_path
 from .errors import UsageError
 from .meta import FEATURE_REPOSITORIES, GitHosts, Realm, git_hosts, require_feature
 
@@ -497,6 +497,14 @@ class RepoContext:
     def path(self, *parts: str | int) -> str:
         """``/v0/code/repositories/<ref>/<parts...>`` of this Git repository."""
         return repository_path(self.ref, *parts)
+
+    def ref_path(self, *parts: str | int, ref: str) -> str:
+        """:meth:`path` followed by the Git ref *ref*, whose ``/`` stay (a ``{ref:path}`` route)."""
+        try:
+            tail = ref_segments(ref)
+        except ValueError:
+            raise UsageError(f"{ref!r} is not a valid Git ref name.") from None
+        return f"{self.path(*parts)}/{tail}"
 
 
 def select_repository(

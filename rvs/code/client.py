@@ -23,3 +23,12 @@ def repository_path(repository_ref: str, *parts: str | int) -> str:
     """
     segments = [segment(repository_ref), *(segment(str(part)) for part in parts)]
     return code_path("repositories/" + "/".join(segments))
+
+
+def ref_segments(ref: str) -> str:
+    """Encode a Git ref that ends a route (``{ref:path}``): its ``/`` stay separators.
+
+    Raises ``ValueError`` for an empty, ``.``, or ``..`` component, which no
+    Git ref name has.
+    """
+    return "/".join(segment(piece) for piece in ref.split("/"))

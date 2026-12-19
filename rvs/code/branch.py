@@ -81,8 +81,7 @@ def branch_view(
     selection = fields.selection(json_fields, BRANCH_FIELDS)
     context = select_repository(repo, account=account, profile=profile, feature=FEATURE_BROWSE)
     wanted = name or str(context.repository.get("default_branch") or "")
-    # A branch name may hold "/": it is one path segment, encoded.
-    item = context.client.get(context.path("branches", wanted)).json()
+    item = context.client.get(context.ref_path("branches", ref=wanted)).json()
     if selection.active:
         selection.emit(item)
         return

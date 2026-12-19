@@ -10,13 +10,15 @@ from typing import Any
 import typer
 
 from .. import output
-from . import fields, gitobjects, paging
+from ..client import ApiError
+from ..identity import COMMAND
+from . import errors, fields, gitobjects, paging
 from .cli import CodeTyper, account_option, profile_option, repo_option
 from .discussion import print_line
-from .errors import UsageError, code_command
+from .errors import CodeError, UsageError, code_command
 from .gitobjects import COMMIT_FIELDS, COMMIT_VIEW_FIELDS, COMPARISON_FIELDS
 from .meta import FEATURE_BROWSE
-from .selectors import select_repository
+from .selectors import RepoContext, select_repository
 
 
 app = CodeTyper(name="commit", help="List and view the commits of a Git repository.")
@@ -55,6 +57,29 @@ def commit_list(
     output.table(gitobjects.COMMIT_COLUMNS, gitobjects.commit_rows(items))
 
 
+def _commit_id(context: RepoContext, value: str) -> str:
+    """The commits route takes a ref without ``/``; look a name with ``/`` up as a branch."""
+    if "/" not in value:
+        return value
+    try:
+        branch = context.client.get(context.ref_path("branches", ref=value)).json()
+    except ApiError as exc:
+        if exc.status_code != 404:
+            raise
+        raise CodeError(
+            f"{context.full_name} has no branch named {value}.",
+            code=errors.NOT_FOUND,
+            hint=(
+                "For a tag whose name holds /, pass its commit ID "
+                f"(`{COMMAND} code tag list --json name,commit`)."
+            ),
+        ) from None
+    oid = (branch.get("commit") or {}).get("sha")
+    if not oid:
+        raise CodeError(f"Branch {value} has no commit.", code=errors.NOT_FOUND)
+    return str(oid)
+
+
 @app.command("view")
 @code_command
 def commit_view(
@@ -70,7 +95,7 @@ def commit_view(
     """Show a commit, its signature, and the files it changed."""
     selection = fields.selection(json_fields, COMMIT_VIEW_FIELDS)
     context = select_repository(repo, account=account, profile=profile, feature=FEATURE_BROWSE)
-    item = context.client.get(context.path("commits", sha)).json()
+    item = context.client.get(context.path("commits", _commit_id(context, sha))).json()
     if selection.active:
         selection.emit(item)
         return
@@ -129,8 +154,7 @@ def compare(
     selection = fields.selection(json_fields, COMPARISON_FIELDS)
     _basehead(basehead)
     context = select_repository(repo, account=account, profile=profile, feature=FEATURE_BROWSE)
-    # BASE...HEAD is one path segment; a "/" in a branch name is encoded.
-    item = context.client.get(context.path("compare", basehead)).json()
+    item = context.client.get(context.ref_path("compare", ref=basehead)).json()
     if selection.active:
         selection.emit(item)
         return
