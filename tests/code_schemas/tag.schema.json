@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code tag --json fields",
+  "type": "object",
+  "properties": {
+    "commit": {
+      "type": "object",
+      "properties": {
+        "oid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "oid"
+      ],
+      "additionalProperties": false
+    },
+    "date": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "isProtected": {
+      "type": "boolean"
+    },
+    "message": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "oid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "format": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "keyFingerprint": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "signedByRavenstash": {
+              "type": "boolean"
+            },
+            "signer": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "format",
+            "keyFingerprint",
+            "reason",
+            "signedByRavenstash",
+            "signer",
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "commit",
+    "date",
+    "isProtected",
+    "message",
+    "name",
+    "oid",
+    "signature"
+  ],
+  "additionalProperties": false
+}

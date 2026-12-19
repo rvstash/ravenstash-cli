@@ -45,6 +45,8 @@ ALL_FEATURES = [
     "releases",
     "forks",
     "deploy_keys",
+    "browse",
+    "review_comments",
 ]
 CODE_META: dict[str, Any] = {
     "git_hosts": {"internal": INTERNAL_HOST, "global": GLOBAL_HOST},

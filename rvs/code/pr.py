@@ -13,7 +13,7 @@ import typer
 
 from .. import output
 from ..client import ApiError
-from . import errors, fields, gitlocal, meta, pr_git, pulls, repositories
+from . import diffs, errors, fields, gitlocal, meta, pr_git, pulls, repositories
 from .browse import show_web, web_address
 from .cli import (
     CodeTyper,
@@ -704,57 +704,6 @@ def checkout(
 # ── diff ─────────────────────────────────────────────────────────────────────
 
 
-def _remote_diff(files: list[dict[str, Any]], *, name_only: bool, color: bool) -> str:
-    if name_only:
-        return "".join(f"{item.get('path')}\n" for item in files)
-    parts: list[str] = []
-    for item in files:
-        patch = item.get("patch")
-        if patch:
-            parts.append(patch if patch.endswith("\n") else patch + "\n")
-            continue
-        old = item.get("old_path") or item.get("path")
-        new = item.get("path")
-        header = f"diff --git a/{old} b/{new}\n"
-        if item.get("binary"):
-            left = "/dev/null" if item.get("status") == "added" else f"a/{old}"
-            right = "/dev/null" if item.get("status") == "deleted" else f"b/{new}"
-            header += f"Binary files {left} and {right} differ\n"
-        parts.append(header)
-    text = "".join(parts)
-    return _colorize(text) if color else text
-
-
-def _colorize(text: str) -> str:
-    colored: list[str] = []
-    for line in text.splitlines(keepends=True):
-        body = line.rstrip("\n")
-        end = line[len(body) :]
-        if body.startswith(("diff --git", "index ", "--- ", "+++ ", "new file", "deleted file")):
-            colored.append(f"\x1b[1m{body}\x1b[m{end}")
-        elif body.startswith("@@"):
-            colored.append(f"\x1b[36m{body}\x1b[m{end}")
-        elif body.startswith("+"):
-            colored.append(f"\x1b[32m{body}\x1b[m{end}")
-        elif body.startswith("-"):
-            colored.append(f"\x1b[31m{body}\x1b[m{end}")
-        else:
-            colored.append(line)
-    return "".join(colored)
-
-
-def _write(text: str) -> None:
-    stream = sys.stdout
-    if getattr(stream, "isatty", lambda: False)():
-        # Repository content can hold terminal controls; a terminal gets them made harmless.
-        text = "".join(
-            output.plain(line) if "\x1b[" not in line else line
-            for line in text.splitlines(keepends=True)
-        )
-    stream.write(text)
-    stream.flush()
-
-
 @app.command("diff")
 @code_command
 def diff(
@@ -806,8 +755,8 @@ def diff(
         )
     else:
         files = list_items(target.context.client, target.path("files"), limit=None)
-        text = _remote_diff(files, name_only=name_only, color=use_color)
-    _write(text)
+        text = diffs.remote_diff(files, name_only=name_only, color=use_color)
+    diffs.write_text(text)
 
 
 # ── review ───────────────────────────────────────────────────────────────────

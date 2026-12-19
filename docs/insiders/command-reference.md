@@ -178,6 +178,21 @@ Uploads send each file's size and SHA-256 to Ravenstash first. The bytes then go
 
 `--state/-s` is `pending`, `success`, `failure`, or `error`; `--target-url/-u` links to the details and `--description/-d` adds a short text. `SHA` is a full commit ID, or a ref such as `HEAD` that git resolves in the current checkout. `list` expands `HEAD` and abbreviated IDs the same way and passes branch and tag names through. Root `--json` and `--json FIELDS` print `context`, `createdAt`, `creator`, `description`, `isRequired`, `state`, and `targetUrl`. `isRequired` (`REQUIRED` in the table) marks a context that a branch rule requires; `list` shows a required context even before it has a status.
 
+### Branches, commits, and tags (`rvs code branch`, `commit`, `tag`, `compare`)
+
+`gh` has no such commands; these read what the web app shows. Branches and tags are created, moved, and deleted with plain git.
+
+| Command | What it does |
+| --- | --- |
+| `rvs code branch list` | Lists branches by name, each with its tip commit, and marks the default branch and branches a branch rule matches. `--protected` lists only those (`--protected=false` only the others). |
+| `rvs code branch view [BRANCH]` | Shows a branch (default: the default branch) and its tip commit, with its signature. A branch's former name shows the branch it became. |
+| `rvs code commit list` | Lists commits, newest first, as `git log` orders them: `--ref REF` (default: the default branch) and `--path PATH` for the commits that changed a file or folder. |
+| `rvs code commit view COMMIT` | Shows a commit (a commit ID or its prefix, or a branch or tag), its signature, the commits Ravenstash wrote it from or in its place (a rebase or squash merge), and the files it changed with their line counts; `-p/--patch` prints the unified diff instead. |
+| `rvs code tag list` | Lists tags, newest first, with the commit each names. |
+| `rvs code compare BASE...HEAD` | Compares two branches, tags, or commits: how `HEAD` relates to `BASE` (ahead, behind, diverged, or identical), the commits `HEAD` has since it left `BASE` (oldest first, at most 250), and the files changed; `-p/--patch` prints the unified diff. A `/` in a branch name is fine. |
+
+List commands take `-L/--limit` (default 30). Every command takes `--json FIELDS` and `--jq`. A commit's fields follow `gh`'s commits of `pr view --json commits`: `abbreviatedOid`, `author` and `committer` (`name`, `email`, `date`), `authoredDate`, `committedDate`, `messageBody`, `messageHeadline`, `oid`, `parents`, and `signature` (`state`, `signer`, `keyFingerprint`, `format`, `reason`, `signedByRavenstash`, or `null` until Code has checked it). `commit view` adds `files` (the fields of `pr diff --json`), `isTruncated`, `rewrittenAs`, and `rewrittenFrom`. A branch has `commit`, `isDefault`, `isProtected`, and `name`; a tag `commit`, `date`, `isProtected`, `message`, `name`, `oid`, and `signature`; a comparison `aheadBy`, `baseOid`, `baseRef`, `behindBy`, `commits`, `files`, `headOid`, `headRef`, `isTruncated`, `mergeBaseOid`, `status`, and `totalCommits`. When Code stops listing changes at its size limit, the commands say so on standard error.
+
 ### Webhooks (`rvs code webhook`)
 
 `gh` has no webhook commands; `rvs code webhook` follows its flag style. Webhooks need an `rvs auth login` session: API tokens and CI sessions cannot manage them.

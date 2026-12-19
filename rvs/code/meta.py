@@ -39,6 +39,10 @@ FEATURE_IMPORTS = "imports"
 FEATURE_RELEASES = "releases"
 FEATURE_FORKS = "forks"
 FEATURE_DEPLOY_KEYS = "deploy_keys"
+# Branches, commits, tags, comparisons, the README, and source archives.
+FEATURE_BROWSE = "browse"
+# Line comments of pull requests, and reading and dismissing one review.
+FEATURE_REVIEW_COMMENTS = "review_comments"
 
 Realm = Literal["internal", "global"]
 DiscoveryResult = Literal["changed", "unchanged", "failed"]

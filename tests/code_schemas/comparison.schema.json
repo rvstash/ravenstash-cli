@@ -1,0 +1,320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs code compare --json fields",
+  "type": "object",
+  "properties": {
+    "aheadBy": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "baseOid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "baseRef": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "behindBy": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "commits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "abbreviatedOid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "email": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "date",
+              "email",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "authoredDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "committedDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "committer": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "email": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "date",
+              "email",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "messageBody": {
+            "type": "string"
+          },
+          "messageHeadline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "oid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "oid"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "signature": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "format": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "keyFingerprint": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "signedByRavenstash": {
+                    "type": "boolean"
+                  },
+                  "signer": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "state": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "format",
+                  "keyFingerprint",
+                  "reason",
+                  "signedByRavenstash",
+                  "signer",
+                  "state"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "abbreviatedOid",
+          "author",
+          "authoredDate",
+          "committedDate",
+          "committer",
+          "messageBody",
+          "messageHeadline",
+          "oid",
+          "parents",
+          "signature"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "additions": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "changeType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deletions": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "isBinary": {
+            "type": "boolean"
+          },
+          "patch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previousPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "additions",
+          "changeType",
+          "deletions",
+          "isBinary",
+          "patch",
+          "path",
+          "previousPath"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "headOid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "headRef": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "isTruncated": {
+      "type": "boolean"
+    },
+    "mergeBaseOid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "totalCommits": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "aheadBy",
+    "baseOid",
+    "baseRef",
+    "behindBy",
+    "commits",
+    "files",
+    "headOid",
+    "headRef",
+    "isTruncated",
+    "mergeBaseOid",
+    "status",
+    "totalCommits"
+  ],
+  "additionalProperties": false
+}
