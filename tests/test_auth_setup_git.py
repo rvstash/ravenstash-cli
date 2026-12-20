@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
 
 runner = CliRunner()
+# A Windows installation has rvs.exe and git-credential-rvs.exe.
+EXE = ".exe" if os.name == "nt" else ""
 DEV_META = {
     **CODE_META,
     "git_hosts": {"internal": "http://localhost:6021", "global": "http://localhost:6022"},
@@ -34,14 +36,14 @@ def install(code_env: CodeEnv, monkeypatch) -> Path:
     """An installed rvs with its launchers, outside any temporary directory."""
     bin_dir = code_env.tmp_path / "install" / "bin"
     bin_dir.mkdir(parents=True)
-    for name in ("rvs", "git-credential-rvs"):
+    for name in (f"rvs{EXE}", f"git-credential-rvs{EXE}"):
         launcher = bin_dir / name
         launcher.write_text("#!/bin/sh\n", encoding="utf-8")
         launcher.chmod(0o755)
-    monkeypatch.setattr(setup_git, "running_program", lambda: str(bin_dir / "rvs"))
+    monkeypatch.setattr(setup_git, "running_program", lambda: str(bin_dir / f"rvs{EXE}"))
     monkeypatch.setattr(setup_git, "_temporary_directories", lambda: [])
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    return bin_dir / "git-credential-rvs"
+    return bin_dir / f"git-credential-rvs{EXE}"
 
 
 def invoke(*args: str, root_json: bool = False):
@@ -69,8 +71,13 @@ def credential_entries() -> list[str]:
     return listing.splitlines()
 
 
+def helper_value(launcher: Path) -> str:
+    """The helper entry that runs *launcher*: forward slashes on Windows too."""
+    return f"!'{launcher.as_posix()}'"
+
+
 def own_entries(base_url: str, launcher: Path, profile: str | None = None) -> list[str]:
-    helper = f"!'{launcher}'" + (f" --profile {profile}" if profile else "")
+    helper = helper_value(launcher) + (f" --profile {profile}" if profile else "")
     return [
         f"credential.{base_url}.helper ",
         f"credential.{base_url}.helper {helper}",
@@ -300,7 +307,7 @@ def test_profile_names_are_quoted_for_the_shell(code_env: CodeEnv, install: Path
     assert invoke("-p", "ann's work", "--host", "localhost:6021").exit_code == 0
 
     helper = git_config("--global", "--get-all", "credential.http://localhost:6021.helper")
-    assert helper.splitlines()[-1] == f"!'{install}' --profile 'ann'\\''s work'"
+    assert helper.splitlines()[-1] == f"{helper_value(install)} --profile 'ann'\\''s work'"
 
 
 def test_needs_no_sign_in_or_saved_profile(code_env: CodeEnv, install: Path) -> None:
@@ -401,13 +408,16 @@ def test_running_program_from_a_relative_path(tmp_path: Path, monkeypatch) -> No
 def test_running_program_found_on_path(tmp_path: Path, monkeypatch) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    program = bin_dir / "rvs"
+    program = bin_dir / f"rvs{EXE}"
     program.write_text("#!/bin/sh\n", encoding="utf-8")
     program.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setattr(sys, "argv", ["rvs"])
 
-    assert setup_git.running_program() == str(program)
+    found = setup_git.running_program()
+
+    # Windows finds rvs.exe by PATHEXT, whose extensions may be upper case.
+    assert found is not None and os.path.normcase(found) == os.path.normcase(program)
 
 
 def test_running_program_falls_back_to_the_frozen_executable(tmp_path: Path, monkeypatch) -> None:
@@ -429,8 +439,8 @@ def test_python_module_run_uses_the_environment_scripts(tmp_path: Path, monkeypa
     monkeypatch.setattr(sys, "executable", str(tmp_path / "venv" / "bin" / "python"))
 
     assert setup_git.launcher_candidates(str(tmp_path / "src" / "rvs" / "__main__.py")) == [
-        str(tmp_path / "src" / "rvs" / "git-credential-rvs"),
-        str(tmp_path / "venv" / "bin" / "git-credential-rvs"),
+        str(tmp_path / "src" / "rvs" / f"git-credential-rvs{EXE}"),
+        str(tmp_path / "venv" / "bin" / f"git-credential-rvs{EXE}"),
     ]
 
 
@@ -587,7 +597,7 @@ def test_setup_git_also_configures_the_web_addresses(code_env: CodeEnv, install:
     # git runs the helper for a web address of a Git repository, with its path.
     for address in (f"{APP_CODE}/in/acme/widget", "https://code.example.test/acme/widget"):
         listed = git_config("--global", "--get-urlmatch", "credential.helper", address)
-        assert listed.strip() == f"!'{install}'"
+        assert listed.strip() == helper_value(install)
         assert (
             git_config("--global", "--get-urlmatch", "credential.usehttppath", address).strip()
             == "true"
@@ -650,7 +660,7 @@ def test_json_output(code_env: CodeEnv, install: Path) -> None:
     assert json.loads(result.stdout) == {
         "hosts": [INTERNAL_HOST, GLOBAL_HOST],
         "web_addresses": [],
-        "helper": f"!'{install}'",
+        "helper": helper_value(install),
         "config_file": str(code_env.git_config),
         "profile": "default",
         "unset": False,
@@ -707,6 +717,16 @@ def test_global_config_file_fallbacks(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "xdg" / "git").mkdir(parents=True)
     (tmp_path / "xdg" / "git" / "config").write_text("", encoding="utf-8")
     assert setup_git.global_config_file() == str(tmp_path / "xdg" / "git" / "config")
+
+
+def test_global_config_file_is_named_as_it_is(code_env: CodeEnv, monkeypatch) -> None:
+    # `git config --show-origin` quotes such a path, as it quotes every Windows path.
+    config = code_env.tmp_path / "hö me" / ".gitconfig"
+    config.parent.mkdir()
+    config.write_text("[user]\n\tname = Ann\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+
+    assert setup_git.global_config_file() == str(config)
 
 
 def test_help_lists_setup_git_under_auth() -> None:

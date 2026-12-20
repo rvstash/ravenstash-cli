@@ -280,18 +280,26 @@ def write_entries(base_url: str, helper: str) -> None:
 
 
 def global_config_file() -> str:
-    """The file `git config --global` writes, as git names it."""
-    completed = gitlocal.run_git(["config", "--global", "--show-origin", "--list"], check=False)
+    """The file `git config --global` writes, as git names it.
+
+    ``--null`` keeps the origin as it is: otherwise git quotes a path that holds
+    a backslash or a non-ASCII character, as every Windows path does.
+    """
+    completed = gitlocal.run_git(
+        ["config", "--global", "--show-origin", "--list", "--null"], check=False
+    )
     if completed.returncode == 0:
-        for line in completed.stdout.splitlines():
-            origin, _, _ = line.partition("\t")
-            if origin.startswith("file:"):
-                return origin.removeprefix("file:")
+        origin = completed.stdout.split("\0", 1)[0]
+        if origin.startswith("file:"):
+            return origin.removeprefix("file:")
     configured = os.environ.get("GIT_CONFIG_GLOBAL")
     if configured:
         return configured
-    home_file = os.path.join(os.path.expanduser("~"), ".gitconfig")
-    xdg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    # git reads HOME on every system (Git for Windows sets it when it is unset);
+    # Python's ~ ignores HOME on Windows.
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    home_file = os.path.join(home, ".gitconfig")
+    xdg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
     xdg_file = os.path.join(xdg_home, "git", "config")
     if not os.path.exists(home_file) and os.path.exists(xdg_file):
         return xdg_file

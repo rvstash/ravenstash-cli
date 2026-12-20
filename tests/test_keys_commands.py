@@ -491,6 +491,26 @@ def test_gpg_key_add_from_a_file(code_env: CodeEnv, tmp_path: Path) -> None:
     assert "Signatures verify only for the verified emails of your account." in result.stderr
 
 
+@pytest.mark.parametrize("newline", ["\r\n", "\r"])
+def test_gpg_key_add_sends_unix_line_endings(
+    code_env: CodeEnv, tmp_path: Path, newline: str
+) -> None:
+    # A key saved on Windows is sent as one saved elsewhere.
+    key_file = tmp_path / "key.asc"
+    key_file.write_bytes(GPG_PUBLIC.replace("\n", newline).encode("utf-8"))
+    code_env.add(
+        "POST",
+        GPG_KEYS,
+        status=201,
+        json=gpg_key(),
+        match_json={"armored_public_key": GPG_PUBLIC},
+    )
+
+    result = invoke("gpg-key", "add", str(key_file))
+
+    assert result.exit_code == 0, result.output
+
+
 def test_gpg_key_add_from_stdin_json(code_env: CodeEnv) -> None:
     code_env.add("POST", GPG_KEYS, status=201, json=gpg_key(emails=[]))
 

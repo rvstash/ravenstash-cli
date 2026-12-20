@@ -1,5 +1,7 @@
 """git helpers of `rvs code`, run against real repositories in temporary directories."""
 
+import os
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -169,13 +171,22 @@ def test_editor_follows_git(code_env: CodeEnv, monkeypatch: pytest.MonkeyPatch) 
     assert gitlocal.editor_command() == "emacs"
     monkeypatch.delenv("VISUAL")
     monkeypatch.delenv("EDITOR")
-    assert gitlocal.editor_command() == "vi"
+    assert gitlocal.editor_command() == ("notepad" if os.name == "nt" else "vi")
 
 
 def test_edit_text_returns_what_the_editor_saved(
     code_env: CodeEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("GIT_EDITOR", "sh -c 'echo edited >> \"$1\"' sh")
+    if os.name == "nt":
+        # The editor line runs in cmd.exe there, which has no sh -c.
+        script = code_env.tmp_path / "editor.py"
+        script.write_text(
+            "import sys\nwith open(sys.argv[1], 'a') as f:\n    f.write('edited\\n')\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("GIT_EDITOR", f'"{sys.executable}" "{script}"')
+    else:
+        monkeypatch.setenv("GIT_EDITOR", "sh -c 'echo edited >> \"$1\"' sh")
 
     assert gitlocal.edit_text("Title\n") == "Title\nedited\n"
 

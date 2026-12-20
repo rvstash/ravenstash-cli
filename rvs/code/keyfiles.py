@@ -124,12 +124,15 @@ def default_title(comment: str | None, fallback: str | None = None) -> str:
 
 
 def armored_gpg_public_key(data: bytes) -> str:
-    """Check an armored GPG public key block, refusing secret keys without sending them."""
+    """Check an armored GPG public key block, refusing secret keys without sending them.
+
+    Line endings become ``\\n``: a key saved on Windows is sent as one saved elsewhere.
+    """
     hint = "Pass the armored public key, as `gpg --armor --export KEY-ID` prints it."
     invalid = UsageError(
         "This is not an armored GPG public key block.", code=INVALID_GPG_KEY, hint=hint
     )
-    text = _text(data, refusal=invalid)
+    text = _text(data, refusal=invalid).replace("\r\n", "\n").replace("\r", "\n")
     if _PGP_PRIVATE_KEY.search(text):
         raise _private_key_refusal(hint)
     if not _PGP_PUBLIC_KEY.search(text):
