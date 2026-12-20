@@ -19,8 +19,9 @@ conflicts of DNS settings, networks, and devices, ``IdempotencyConflict``, and
 (``ServiceBusy``) and an account still being set up for Mesh. ``NameConflict``
 and ``DnsLabelAlreadyChanged`` keep the server's message and get a hint for the
 Mesh DNS label and record names, and ``RouteNotAllowed`` one for a route that
-overlaps the network's own Mesh addresses. ``MeshUnavailable`` and
-``CentralUnavailable`` (after the client's own retries) say to try again later.
+overlaps the network's own Mesh addresses. ``MeshUnavailable``,
+``PlatformUnavailable``, and any other 502, 503, or 504 answer (after the
+client's own retries) say to try again later.
 
 The API gives Mesh's errors their public names: ``ValidationFailed`` with
 ``errors[].location``, ``Unauthorized`` for a rejected credential, and 503
@@ -34,6 +35,7 @@ message.
 import functools
 from typing import TYPE_CHECKING, Any
 
+from ..api import ApiVersionMismatchError
 from ..client import ApiError
 from ..code import errors as code_errors
 from ..code.errors import CodeError, UsageError, report
@@ -65,7 +67,11 @@ PLATFORM_PROJECTION_PENDING_REASON = "platform_projection_pending"
 DNS_LABEL_ALREADY_CHANGED = "DnsLabelAlreadyChanged"
 ROUTE_NOT_ALLOWED = "RouteNotAllowed"
 MESH_UNAVAILABLE = "MeshUnavailable"
+PLATFORM_UNAVAILABLE = "PlatformUnavailable"
 CENTRAL_UNAVAILABLE = "CentralUnavailable"
+# An outage: one of these codes, or any 502, 503, or 504 whatever its code.
+_UNAVAILABLE_CODES = frozenset({MESH_UNAVAILABLE, PLATFORM_UNAVAILABLE, CENTRAL_UNAVAILABLE})
+_UNAVAILABLE_STATUSES = frozenset({502, 503, 504})
 _UNAVAILABLE_HINT = "Try again in a few minutes."
 
 # Mesh's refusals whose fix the server's message does not name.
@@ -254,13 +260,18 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
             ),
             **common,
         )
-    if exc.code in {MESH_UNAVAILABLE, CENTRAL_UNAVAILABLE}:
+    if _outage(exc):
         fallback = (
             "Mesh is temporarily unavailable."
             if exc.code == MESH_UNAVAILABLE
             else "Ravenstash is temporarily unavailable."
         )
-        return CodeError(_message(exc, fallback), code=exc.code, hint=_UNAVAILABLE_HINT, **common)
+        return CodeError(
+            _message(exc, fallback),
+            code=exc.code or f"HTTP{exc.status_code}",
+            hint=_UNAVAILABLE_HINT,
+            **common,
+        )
     if exc.code in _CODE_HINTS:
         return CodeError(
             _message(exc, "Mesh refused the request."),
@@ -269,6 +280,18 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
             **common,
         )
     return code_errors.from_api_error(exc, not_found_hint=not_found_hint)
+
+
+def _outage(exc: ApiError) -> bool:
+    """Whether *exc* says that Mesh or Ravenstash is down for now.
+
+    A 502 that ``rvs`` makes itself for an answer of another API version is not.
+    """
+    if exc.code in _UNAVAILABLE_CODES:
+        return True
+    return exc.status_code in _UNAVAILABLE_STATUSES and not isinstance(
+        exc.__cause__, ApiVersionMismatchError
+    )
 
 
 def translate(exc: BaseException) -> CodeError | None:
@@ -310,6 +333,7 @@ __all__ = [
     "MESH_UNAVAILABLE",
     "NAME_CONFLICT",
     "NOT_FOUND",
+    "PLATFORM_UNAVAILABLE",
     "ROUTE_NOT_ALLOWED",
     "VALIDATION_FAILED",
     "CodeError",

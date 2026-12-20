@@ -440,7 +440,9 @@ def test_version_conflicts_say_what_to_check(mesh_env, code, hint) -> None:
     ("code", "message"),
     [
         ("MeshUnavailable", "Mesh is temporarily unavailable"),
-        ("CentralUnavailable", "Central is temporarily unavailable"),
+        ("PlatformUnavailable", "Ravenstash is temporarily unavailable"),
+        ("CentralUnavailable", "Ravenstash is temporarily unavailable"),
+        ("SomethingNew", "Down for maintenance"),
     ],
 )
 def test_an_outage_after_the_retries_says_to_try_later(mesh_env, waits, code, message) -> None:
@@ -454,6 +456,33 @@ def test_an_outage_after_the_retries_says_to_try_later(mesh_env, waits, code, me
     assert envelope["code"] == code
     assert envelope["message"] == message
     assert envelope["hint"] == "Try again in a few minutes."
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_a_gateway_answer_without_a_code_says_to_try_later(mesh_env, waits, status) -> None:
+    mesh_env.add("GET", NETWORK, status=status, json={"detail": "Bad Gateway"}, reusable=True)
+
+    result = mesh_env.invoke("network", "get", NETWORK_REF, root_json=True)
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == f"HTTP{status}"
+    assert envelope["message"] == "Ravenstash is temporarily unavailable."
+    assert envelope["hint"] == "Try again in a few minutes."
+
+
+def test_an_answer_of_another_api_version_is_no_outage() -> None:
+    from rvs.api import ApiVersionMismatchError
+    from rvs.client import ApiError
+    from rvs.mesh import errors
+
+    try:
+        raise ApiError(502, "This API speaks v1.") from ApiVersionMismatchError("v1")
+    except ApiError as exc:
+        translated = errors.from_api_error(exc)
+
+    assert translated.hint != "Try again in a few minutes."
+    assert "temporarily unavailable" not in translated.message
 
 
 @pytest.mark.parametrize(

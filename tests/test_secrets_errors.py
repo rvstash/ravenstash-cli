@@ -448,6 +448,7 @@ def test_step_up_rate_limits_and_outages() -> None:
         "SecretsUnavailable",
         "ServiceBusy",
         "KeyServiceUnavailable",
+        "PlatformUnavailable",
         "CentralUnavailable",
     ):
         assert describe(error(503, code)) == (

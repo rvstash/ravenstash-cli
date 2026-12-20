@@ -619,9 +619,19 @@ def test_a_github_request_url_that_is_not_https_is_refused(monkeypatch, github) 
         (httpx.Response(429), 75, "Too many CI exchanges"),
         (httpx.Response(500, text="oops"), 75, "The CI exchange failed: HTTP 500"),
         (
+            error(503, "PlatformUnavailable", "Ravenstash is unavailable"),
+            75,
+            "HTTP 503 PlatformUnavailable. Ravenstash said: Ravenstash is unavailable",
+        ),
+        (
             error(503, "CentralUnavailable", "Central is unavailable"),
             75,
             "HTTP 503 CentralUnavailable. Ravenstash said: Central is unavailable",
+        ),
+        (
+            error(502, "SomethingNew", "Down for maintenance"),
+            75,
+            "HTTP 502 SomethingNew. Ravenstash said: Down for maintenance",
         ),
         (error(409, "Conflict"), 1, "HTTP 409 Conflict"),
     ],

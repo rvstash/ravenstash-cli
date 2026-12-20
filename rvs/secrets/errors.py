@@ -67,6 +67,7 @@ KEY_CUSTODY_NOT_READY_REASON = "key_custody_not_ready"
 _UNAVAILABLE_CODES = frozenset(
     {
         "SecretsUnavailable",
+        "PlatformUnavailable",
         "CentralUnavailable",
         "ServiceBusy",
         "ServiceUnavailable",
