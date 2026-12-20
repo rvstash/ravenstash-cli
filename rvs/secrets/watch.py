@@ -1,14 +1,17 @@
 """`rvs secrets run --watch`: restart the program when its secrets change.
 
 Values are never polled. Every bundle read is an audited read of the values,
-so the watch polls metadata instead: the project's ``resolve`` answer, which
-writes no audit row, lists the revision of each environment. A bundle answer
-names the revision of every environment the read visited: the selected one,
-the sources of its includes, and the environments its templates reference, at
-any depth. Every change set in one of them raises its revision, so a newer
-revision is the signal; only then is the bundle read again, as one audited
-read, and the program restarts only when the variables it would receive
-differ.
+so the watch polls metadata instead: ``POST /revisions``, which writes no audit
+row, lists the revision of each environment it is asked about, and says how
+long to wait before the next poll (``poll_after_seconds``, a floor for the
+interval). A bundle answer names the revision of every environment the read
+visited: the selected one, the sources of its includes, and the environments
+its templates reference, at any depth. Every change set in one of them raises
+its revision, so a newer revision is the signal; only then is the bundle read
+again, as one audited read, and the program restarts only when the variables
+it would receive differ. That read sends the previous read's ETag
+(``if_none_match``): when nothing it covers changed after all, the service
+answers ``not_modified`` without reading or auditing a value.
 
 A change set anywhere in a visited environment raises its revision, also in a
 folder the selection does not read; that costs one bundle read and no restart.
@@ -50,7 +53,7 @@ from ..subprocesses import (
     _terminal_state,
     child_environment,
 )
-from .errors import ErrorContext, SecretsError, invalid_response
+from .errors import NOT_FOUND, ErrorContext, SecretsError, invalid_response
 
 
 if TYPE_CHECKING:
@@ -85,19 +88,63 @@ def read_revisions(bundle: Bundle) -> dict[str, int]:
     return revisions
 
 
-def listed_revisions(resolved: Mapping[str, Any]) -> dict[str, int]:
-    """The revision of every environment a ``resolve`` answer lists, by reference."""
-    entries = resolved.get("environments")
-    if not isinstance(entries, list):
-        raise invalid_response("project")
-    listed: dict[str, int] = {}
-    for entry in entries:
-        environment = entry.get("environment") if isinstance(entry, dict) else None
-        if not isinstance(environment, dict):
+@dataclass(frozen=True)
+class Listed:
+    """One ``POST /revisions`` answer for the watched project.
+
+    ``revisions`` and ``slugs`` hold the environments it lists by reference;
+    ``found`` is false when the project was left out (deleted, or no access).
+    """
+
+    revisions: dict[str, int]
+    slugs: dict[str, str]
+    poll_after: float
+    found: bool = True
+
+
+def listed_revisions(answer: Mapping[str, Any], project_ref: str) -> Listed:
+    """The revision of every environment a ``/revisions`` answer lists for *project_ref*."""
+    items = answer.get("items")
+    if not isinstance(items, list):
+        raise invalid_response("revisions answer")
+    poll_after = answer.get("poll_after_seconds")
+    wait = (
+        float(poll_after)
+        if isinstance(poll_after, (int, float)) and not isinstance(poll_after, bool)
+        else 0.0
+    )
+    wait = min(max(wait, 0.0), BACKOFF_MAX_SECONDS)
+    for item in items:
+        project = item.get("project") if isinstance(item, dict) else None
+        if not isinstance(project, dict) or project.get("ref") != project_ref:
             continue
-        ref, revision = environment.get("ref"), environment.get("revision")
-        if isinstance(ref, str) and isinstance(revision, int) and not isinstance(revision, bool):
-            listed[ref] = revision
+        revisions: dict[str, int] = {}
+        slugs: dict[str, str] = {}
+        environments = item.get("environments")
+        for environment in environments if isinstance(environments, list) else []:
+            if not isinstance(environment, dict):
+                continue
+            ref, revision = environment.get("ref"), environment.get("revision")
+            if not isinstance(ref, str) or not ref:
+                continue
+            if isinstance(revision, int) and not isinstance(revision, bool):
+                revisions[ref] = revision
+            slug = environment.get("slug")
+            if isinstance(slug, str) and slug:
+                slugs[ref] = slug
+        return Listed(revisions, slugs, wait)
+    return Listed({}, {}, wait, found=False)
+
+
+def watched(api: SecretsApi, project_ref: str, environments: Sequence[str]) -> Listed:
+    """The revisions of *environments*; refused when the project cannot be watched."""
+    listed = listed_revisions(api.revisions(project_ref, environments), project_ref)
+    if not listed.found:
+        raise SecretsError(
+            f"Cannot watch project {project_ref}: it is not visible to this credential any "
+            "more, or it was deleted.",
+            code=NOT_FOUND,
+        )
     return listed
 
 
@@ -167,11 +214,15 @@ class SecretsWatch:
     api: SecretsApi
     project_ref: str
     context: ErrorContext
-    read: Callable[[], Bundle]
+    # Reads the bundle again; the argument is the ETag of the last read, if any.
+    read: Callable[[str | None], Bundle]
     prepare: Callable[[Bundle], ChildEnvironment]
     current: ChildEnvironment
     revisions: Revisions
     interval: float
+    etag: str | None = None
+    # The service's ``poll_after_seconds``: no check comes sooner.
+    poll_after: float = 0.0
     delay: float = field(init=False)
     failing: bool = field(default=False, init=False)
     read_failing: bool = field(default=False, init=False)
@@ -179,25 +230,31 @@ class SecretsWatch:
     unlisted: frozenset[str] = field(default=frozenset(), init=False)
 
     def __post_init__(self) -> None:
-        self.delay = self.interval
+        self.delay = self._steady()
+
+    def _steady(self) -> float:
+        return max(self.interval, self.poll_after)
 
     def _failed(self, exc: Exception) -> None:
         self.failures += 1
-        self.delay = min(self.interval * 2 ** (self.failures - 1), BACKOFF_MAX_SECONDS)
+        self.delay = min(self._steady() * 2 ** (self.failures - 1), BACKOFF_MAX_SECONDS)
         retry_after = getattr(exc, "retry_after", None)
         if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):
             self.delay = max(self.delay, min(float(retry_after), BACKOFF_MAX_SECONDS))
 
     def _succeeded(self) -> None:
         self.failures = 0
-        self.delay = self.interval
+        self.delay = self._steady()
 
     def check(self) -> ChildEnvironment | None:
         """Poll once; return the program's new environment when it must restart."""
         from .. import output
 
         try:
-            listed = listed_revisions(self.api.resolve(self.project_ref))
+            answer = listed_revisions(
+                self.api.revisions(self.project_ref, sorted(self.revisions.baseline)),
+                self.project_ref,
+            )
         except Exception as exc:
             self._failed(exc)
             if not self.failing:
@@ -211,13 +268,15 @@ class SecretsWatch:
         if self.failing:
             output.note("Checking the secrets for changes again.")
             self.failing = False
+        self.poll_after = answer.poll_after
+        listed = answer.revisions
         self._warn_unlisted(listed)
         if not self.revisions.changed(listed):
             self._succeeded()
             return None
         try:
-            bundle = self.read()
-            read_at = read_revisions(bundle)
+            bundle = self.read(self.etag)
+            read_at = self._read_at(bundle)
         except Exception as exc:
             if _passes(exc):
                 # The change is still there at the next check, which reads again.
@@ -243,6 +302,9 @@ class SecretsWatch:
             output.note("Read the changed secrets.")
             self.read_failing = False
         self.revisions.read_at(read_at)
+        if bundle.not_modified:
+            return None
+        self.etag = bundle.etag
         try:
             child = self.prepare(bundle)
         except SecretsError as exc:
@@ -252,6 +314,17 @@ class SecretsWatch:
             return None
         self.current = child
         return child
+
+    def _read_at(self, bundle: Bundle) -> dict[str, int]:
+        """The revisions a read was at; ``not_modified`` keeps those of the last read."""
+        if not bundle.not_modified:
+            return read_revisions(bundle)
+        revisions = {
+            ref: value
+            for ref, value in bundle.revision.items()
+            if isinstance(ref, str) and isinstance(value, int) and not isinstance(value, bool)
+        }
+        return revisions or dict(self.revisions.baseline)
 
     def _warn_unlisted(self, listed: Mapping[str, int]) -> None:
         """Warn once when a visited environment drops out of the project's answer."""
@@ -446,10 +519,12 @@ def supervise[Environment](
 __all__ = [
     "BACKOFF_MAX_SECONDS",
     "STOP_TIMEOUT_SECONDS",
+    "Listed",
     "Revisions",
     "SecretsWatch",
     "listed_revisions",
     "read_revisions",
     "start_program",
     "supervise",
+    "watched",
 ]

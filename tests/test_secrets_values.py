@@ -199,8 +199,7 @@ def test_get_plain_sends_one_bundle_read_for_one_key(token: FakeSecretsApi) -> N
             "includes": True,
             "expand": True,
             "keys": ["db_host"],
-            "shape": "entries",
-            "client_action": "get",
+            "client": {"name": "rvs", "action": "get"},
         }
     ]
 
@@ -608,7 +607,7 @@ def test_export_reads_one_bundle_with_every_path(token: FakeSecretsApi) -> None:
     assert result.exit_code == 0, result.output
     (body,) = bodies(token, "/v0/secrets/bundle")
     assert body["paths"] == ["/a", "/b/c"]
-    assert (body["recursive"], body["client_action"], body["keys"]) == (True, "export", None)
+    assert (body["recursive"], body["client"]["action"], body.get("keys")) == (True, "export", None)
 
 
 def test_export_key_reads_only_the_named_secrets(token: FakeSecretsApi) -> None:
@@ -619,7 +618,7 @@ def test_export_key_reads_only_the_named_secrets(token: FakeSecretsApi) -> None:
     assert result.exit_code == 0, result.output
     assert result.stdout_bytes == b"A='alpha'\nB='bravo'\n"
     (body,) = bodies(token, "/v0/secrets/bundle")
-    assert (body["keys"], body["client_action"]) == (["b", "A"], "export")
+    assert (body["keys"], body["client"]["action"]) == (["b", "A"], "export")
 
 
 def test_export_key_that_is_missing_writes_nothing(
@@ -874,7 +873,7 @@ def test_export_kubernetes_writes_a_secret_manifest_to_stdout(token: FakeSecrets
     )
     assert result.stdout_bytes == formats.encode_kubernetes(CANARIES, target).data
     (body,) = bodies(token, "/v0/secrets/bundle")
-    assert body["client_action"] == "export"
+    assert body["client"] == {"name": "rvs", "action": "export"}
 
 
 @POSIX
@@ -913,8 +912,8 @@ def test_export_kubernetes_refuses_a_bundle_without_usable_revisions(
 
     original = secrets_fakes.bundle_answer
 
-    def unversioned(entries: list, body: dict) -> dict:
-        return {**original(entries, body), "revision": revision}
+    def unversioned(entries: list, body: dict, **kwargs) -> dict:
+        return {**original(entries, body, **kwargs), "revision": revision}
 
     monkeypatch.setattr(secrets_fakes, "bundle_answer", unversioned)
     token.entries = [("DB_HOST", PLANTED, "/")]
@@ -933,8 +932,8 @@ def test_export_kubernetes_annotates_every_visited_environment(
 
     original = secrets_fakes.bundle_answer
 
-    def composed(entries: list, body: dict) -> dict:
-        answer = original(entries, body)
+    def composed(entries: list, body: dict, **kwargs) -> dict:
+        answer = original(entries, body, **kwargs)
         answer["revision"] = {STAGING_REF: 12, DEV_REF: 7}
         return answer
 
@@ -959,7 +958,9 @@ def test_export_kubernetes_needs_the_references_of_the_bundle(
 
     original = secrets_fakes.bundle_answer
     monkeypatch.setattr(
-        secrets_fakes, "bundle_answer", lambda entries, body: original(entries, body) | change
+        secrets_fakes,
+        "bundle_answer",
+        lambda entries, body, **kwargs: original(entries, body, **kwargs) | change,
     )
     token.entries = [("DB_HOST", PLANTED, "/")]
 
@@ -1184,7 +1185,7 @@ def test_run_gives_the_program_every_value_byte_for_byte(
         if len(value) > 3:
             assert value not in result.output
     (body,) = bodies(token, "/v0/secrets/bundle")
-    assert (body["client_action"], body["paths"], body["recursive"], body["keys"]) == (
+    assert (body["client"]["action"], body["paths"], body["recursive"], body.get("keys")) == (
         "run",
         ["/"],
         False,

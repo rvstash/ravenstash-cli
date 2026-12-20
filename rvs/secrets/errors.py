@@ -49,20 +49,27 @@ REFERENCES_POLICY_REQUIRED = "ReferencesPolicyRequired"
 COMPOSITION_NOT_ENABLED = "CompositionNotEnabled"
 KEY_INCLUDED = "KeyIncluded"
 REQUEST_TOO_LARGE = "RequestTooLarge"
-VALIDATION_ERROR = "ValidationError"
+# The code of an item rvs refuses without a server code of its own.
+VALIDATION_FAILED = "ValidationFailed"
+# A refused dry-run item still names Secrets' own validation code.
+VALIDATION_CODES = frozenset({VALIDATION_FAILED, "ValidationError"})
 
-# Server codes with their own copy.
+# Server codes with their own copy. Codes, reasons and hints are open sets:
+# one rvs does not know is shown with the server's message.
 SECRETS_BETA_ACCESS_REQUIRED = "SecretsBetaAccessRequired"
 BETA_ACCESS_REQUIRED_REASON = "secrets_beta_access_required"
 BETA_ACCESS_REVOKED_REASON = "secrets_beta_access_revoked"
-KEY_CUSTODY_NOT_READY = "KeyCustodyNotReady"
+SNAPSHOT_CHANGED = "SnapshotChanged"
+INVALID_CURSOR = "InvalidCursor"
+# 503 ServiceUnavailable reasons: the account is not set up for Secrets yet.
+PLATFORM_PROJECTION_PENDING_REASON = "platform_projection_pending"
+KEY_CUSTODY_NOT_READY_REASON = "key_custody_not_ready"
 _UNAVAILABLE_CODES = frozenset(
     {
         "SecretsUnavailable",
-        "PlatformUnavailable",
+        "CentralUnavailable",
         "ServiceBusy",
         "ServiceUnavailable",
-        "RequestTimeout",
         "KeyServiceUnavailable",
     }
 )
@@ -111,6 +118,8 @@ class ErrorContext:
 
     credential_source: str = "session"
     account: str | None = None
+    # The account_ref the command sends, when it sends one.
+    account_ref: str | None = None
     project: str | None = None
     namespace: str | None = None
     environment: str | None = None
@@ -239,23 +248,6 @@ def _beta_access(context: ErrorContext, details: dict[str, Any]) -> str:
 
 
 def _access_denied(context: ErrorContext, details: dict[str, Any]) -> str:
-    if details.get("reason") == "account_mismatch":
-        if context.credential_source == "token":
-            return (
-                "RVS_TOKEN acts for one account only, and the account selected with "
-                "--account, --account-ref, or RVS_ACCOUNT_REF is another one. Remove that "
-                "selection, or use a token for that account."
-            )
-        if context.credential_source == "oidc":
-            return (
-                "The CI workload in RVS_WORKLOAD acts for one account only, and the account "
-                "selected with --account, --account-ref, or RVS_ACCOUNT_REF is another one. "
-                "Remove that selection, or use a workload of that account."
-            )
-        return (
-            f"You are not a member of {_account(context)}. "
-            f"Run {COMMAND} account list to see your accounts."
-        )
     if context.management and context.automation:
         return (
             "Managing projects needs a signed-in session: unset RVS_TOKEN or RVS_WORKLOAD "
@@ -266,26 +258,73 @@ def _access_denied(context: ErrorContext, details: dict[str, Any]) -> str:
     return f"Your access to {_target(context)} does not allow this{needs}. Ask a project admin."
 
 
+def _other_account(context: ErrorContext) -> str | None:
+    """Why a lookup may find nothing in the acting account: another account owns it.
+
+    The service answers 404, as for anything that does not exist, when the
+    credential cannot act for the selected account.
+    """
+    if context.credential_source == "session":
+        return (
+            "If the project belongs to another account, pass --account or run "
+            f"{COMMAND} account switch; you must be a member of that account."
+        )
+    if not context.account_ref:
+        return None
+    if context.credential_source == "oidc":
+        return (
+            "The CI workload in RVS_WORKLOAD acts for one account only; if the account "
+            "selected with --account, --account-ref, or RVS_ACCOUNT_REF is another one, remove "
+            "that selection, or use a workload of that account."
+        )
+    return (
+        "RVS_TOKEN acts for one account only; if the account selected with --account, "
+        "--account-ref, or RVS_ACCOUNT_REF is another one, remove that selection, or use a "
+        "token for that account."
+    )
+
+
+def _renamed(context: ErrorContext, details: dict[str, Any]) -> str | None:
+    """The copy for a name that a rename replaced; the hint carries the current reference."""
+    hint = details.get("hint")
+    if hint == "environment_renamed":
+        ref = details.get("environment_ref")
+        now = _slug(context, ref)
+        named = f" (now {now})" if now else ""
+        return (
+            f"The environment has been renamed{named}; run {COMMAND} secrets environment list, "
+            "and use the new slug."
+        )
+    if hint == "folder_renamed":
+        ref = details.get("folder_ref")
+        named = f" (folder {ref})" if isinstance(ref, str) and ref else ""
+        return (
+            f"The folder has been renamed{named}; run {COMMAND} secrets folder list --recursive, "
+            "and use its new path."
+        )
+    if hint == "project_renamed":
+        ref = details.get("project_ref")
+        use = f"pass --project {ref}, or " if isinstance(ref, str) and ref else ""
+        return f"The project has been renamed; {use}run {COMMAND} secrets project list."
+    return None
+
+
 def _not_found(exc: ApiError, context: ErrorContext, details: dict[str, Any]) -> str:
-    if context.not_found and not details.get("hint") and not details.get("keys"):
+    renamed = _renamed(context, details)
+    if context.not_found and renamed is None and not details.get("keys"):
         parts = [context.not_found]
-        if context.credential_source == "session":
-            parts.append(
-                "If the project belongs to another account, pass --account or run "
-                f"{COMMAND} account switch."
-            )
+        if (other := _other_account(context)) is not None:
+            parts.append(other)
         return " ".join(parts)
     parts = [exc.server_message or "Not found."]
-    if details.get("hint") == "environment_renamed":
-        parts.append(f"The environment has been renamed; run {COMMAND} secrets environment list.")
+    if renamed is not None:
+        parts.append(renamed)
     if keys := _names(details.get("keys")):
         parts.append(f"Keys: {keys}.")
-    parts.append(f"Check --project, --env and --path, or run {COMMAND} secrets status.")
-    if context.credential_source == "session":
-        parts.append(
-            "If the project belongs to another account, pass --account or run "
-            f"{COMMAND} account switch."
-        )
+    if renamed is None:
+        parts.append(f"Check --project, --env and --path, or run {COMMAND} secrets status.")
+        if (other := _other_account(context)) is not None:
+            parts.append(other)
     return " ".join(parts)
 
 
@@ -368,6 +407,12 @@ _EXPANSION_LIMITS = {
     "expanded_value_bytes": "1 MiB expanded-value",
 }
 _LISTED_LINKS = 20
+_LIMIT_LABELS = {
+    "bundle_entries": "secrets in one read",
+    "bundle_value_bytes": "bytes of values in one read",
+    "bundle_response_bytes": "bytes in one answer",
+    "listing_keys": "keys in one listing",
+}
 
 
 def _slug(context: ErrorContext, ref: object) -> str | None:
@@ -533,12 +578,43 @@ def composition_message(
     if code == "IncludeInvalid":
         return _include_invalid(context, details, reading=reading)
     if code == "LimitExceeded":
-        return _COMPOSITION_LIMITS.get(str(details.get("limit")))
-    if code == VALIDATION_ERROR and details.get("reason") == COMPOSITION_DISABLED_REASON:
+        return _composition_limit(details)
+    if code in VALIDATION_CODES and details.get("reason") == COMPOSITION_DISABLED_REASON:
         return COMPOSITION_NOT_ENABLED_MESSAGE
-    if code == VALIDATION_ERROR and details.get("reason") == "kind_requires_value":
+    if code in VALIDATION_CODES and details.get("reason") == "kind_requires_value":
         return "Changing whether a secret is a template needs its value; send the value again."
     return None
+
+
+def _maximum(details: dict[str, Any]) -> int | None:
+    maximum = details.get("maximum")
+    if isinstance(maximum, int) and not isinstance(maximum, bool) and maximum >= 0:
+        return maximum
+    return None
+
+
+def _composition_limit(details: dict[str, Any]) -> str | None:
+    """A template's or a folder's limit, with the number the service sent."""
+    limit, maximum = details.get("limit"), _maximum(details)
+    if limit == "references_per_value":
+        return f"A template holds at most {maximum if maximum is not None else 100} references."
+    if limit == "includes_per_folder":
+        return f"A folder includes at most {maximum if maximum is not None else 20} other folders."
+    return None
+
+
+def _limit_exceeded(details: dict[str, Any]) -> str:
+    """``LimitExceeded``: which limit, and its number when the service sends it."""
+    limit, maximum = details.get("limit"), _maximum(details)
+    named = limit if isinstance(limit, str) and limit else None
+    if named is None:
+        return "The request exceeds a server limit."
+    if maximum is None:
+        return f"The request exceeds a server limit ({named})."
+    label = _LIMIT_LABELS.get(named)
+    at_most = f"at most {maximum:,} {label}" if label else f"at most {maximum:,}"
+    narrow = " Narrow --path or --key, or drop --recursive." if named in _LIMIT_LABELS else ""
+    return f"The request exceeds a server limit ({named}: {at_most}).{narrow}"
 
 
 def composition_not_enabled() -> SecretsError:
@@ -547,21 +623,63 @@ def composition_not_enabled() -> SecretsError:
 
 
 def _validation(details: dict[str, Any]) -> str:
+    """``ValidationFailed``: where the request was refused, from ``errors[].location``.
+
+    Never the refused input itself: an error item names a location and a type.
+    """
     problems: list[str] = []
     errors = details.get("errors")
     for item in errors[:10] if isinstance(errors, list) else []:
         if not isinstance(item, dict):
             continue
-        location = item.get("loc") or item.get("location") or []
+        location = item.get("location") or item.get("loc") or []
         where = ".".join(str(part) for part in location) if isinstance(location, list) else ""
         kind = item.get("type")
         problems.append(f"{where or 'request'} ({kind})" if isinstance(kind, str) else where)
     listed = "; ".join(problem for problem in problems if problem)
-    return (
-        f"The server rejected the request: {listed}."
-        if listed
-        else ("The server rejected the request.")
-    )
+    if listed:
+        return f"The server rejected the request: {listed}."
+    reason = details.get("reason")
+    if isinstance(reason, str) and reason:
+        return f"The server rejected the request ({reason})."
+    return "The server rejected the request."
+
+
+def _revision_conflict(context: ErrorContext, details: dict[str, Any]) -> str:
+    """``RevisionConflict``: the environment, or one of the secrets, changed after it was read."""
+    if details.get("reason") == "version_mismatch":
+        keys: list[str] = []
+        ordinals = details.get("ordinals")
+        if context.keys_by_ordinal is not None and isinstance(ordinals, list):
+            keys = context.keys_by_ordinal([item for item in ordinals if isinstance(item, int)])
+        changed = f": {', '.join(keys)}" if keys else ""
+        return f"A secret changed after it was read{changed}; run the command again."
+    return "The environment changed after the preview; run the command again."
+
+
+def _name_conflict(exc: ApiError, details: dict[str, Any]) -> str:
+    if details.get("reason") == "former_slug":
+        return (
+            "That slug belonged to another environment of this project before it was renamed, "
+            "and stays reserved for it. Choose another slug."
+        )
+    return exc.server_message or "That name already exists."
+
+
+def _service_unavailable(exc: ApiError, context: ErrorContext, details: dict[str, Any]) -> str:
+    """503 ``ServiceUnavailable``: not set up for this account yet, else unavailable."""
+    reason = details.get("reason")
+    if reason == PLATFORM_PROJECTION_PENDING_REASON:
+        return (
+            "Your account's latest changes have not reached secrets management yet; "
+            "retry in a few seconds."
+        )
+    if reason == KEY_CUSTODY_NOT_READY_REASON:
+        return (
+            f"Secrets management is not ready for {_account(context)} yet, although its access "
+            f"is granted. Retry later; if it lasts, contact {SUPPORT_EMAIL}."
+        )
+    return _unavailable(exc)
 
 
 def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
@@ -607,7 +725,7 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
     if code == "NamespaceInactive":
         namespace = f"The namespace {context.namespace}" if context.namespace else "The namespace"
         return f"{namespace} is not active, so its projects cannot be used."
-    if code in {"AccessDenied", "Forbidden"}:
+    if code == "Forbidden":
         return _access_denied(context, details)
     if not isinstance(exc.detail, dict):
         return f"{exc} ({_request_id_clause(exc)})"
@@ -624,7 +742,9 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
     if code == "KeyCaseConflict":
         return _case_conflict(context, details)
     if code == "RevisionConflict":
-        return "The environment changed after the preview; run the command again."
+        return _revision_conflict(context, details)
+    if code == SNAPSHOT_CHANGED:
+        return "The secrets changed while they were read page by page; run the command again."
     if code == "RevertConflict":
         return _revert_conflict(context, details)
     if code == "FolderNotEmpty":
@@ -633,28 +753,23 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
             "Pass --recursive to delete it with its contents."
         )
     if code == "NameConflict":
-        return exc.server_message or "That name already exists."
+        return _name_conflict(exc, details)
     if code == "DuplicateKey":
         return _duplicate_key(details)
-    if code == "PlatformProjectionPending":
-        return (
-            "Your account's latest changes have not reached secrets management yet; "
-            "retry in a few seconds."
-        )
-    if code == KEY_CUSTODY_NOT_READY:
-        return (
-            f"Secrets management is not ready for {_account(context)} yet, although its access "
-            f"is granted. Contact {SUPPORT_EMAIL}."
-        )
+    if status == 503 and code == "ServiceUnavailable":
+        return _service_unavailable(exc, context, details)
     if status == 413 or code == "RequestTooLarge":
         return _TOO_LARGE
     if code == "LimitExceeded":
-        limit = details.get("limit")
-        named = f" ({limit})" if isinstance(limit, str) and limit else ""
-        return f"The request exceeds a server limit{named}."
-    if code in {"ValidationError", "ValidationFailed"}:
+        return _limit_exceeded(details)
+    if code in VALIDATION_CODES:
         return _validation(details)
-    if code == "IdempotencyKeyReused":
+    if code == INVALID_CURSOR:
+        return (
+            f"The service refused a page cursor {COMMAND} sent; run the command again "
+            f"({_request_id_clause(exc)})."
+        )
+    if code in {"IdempotencyConflict", "IdempotencyKeyReused"}:
         return (
             "Internal error: a retry changed its request. Report it with "
             f"{_request_id_clause(exc)}."

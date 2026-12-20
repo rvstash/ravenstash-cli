@@ -489,6 +489,8 @@ A link is used only once you trust that exact file on this computer. Trust is ke
 
 `rvs secrets status` shows the credential, the link and its trust, and what commands select there. It exits 0 when the credential works, else 1.
 
+The account goes to the server only as the `account_ref` query parameter. A project in an account the sign-in or token cannot act for answers `NotFound`, as a project that does not exist does; the message then says to pass `--account` or run `rvs account switch` (as a member of that account), or, for `RVS_TOKEN` and CI workloads, which act for one account only, to drop an `--account` or `RVS_ACCOUNT_REF` that names another one.
+
 ### Confirmations
 
 `delete`, `rollback`, `import`, `change revert`, and `folder delete` send the change set as a preview, stop on problems, show what they will change, and ask in a terminal; then they apply exactly the previewed change set, and they are refused if the environment changed in between. `set` asks only when the name matches a stored one in another case. `init` asks before it replaces an `rvs.toml`, and `export` and `example-env` before they replace a file. Without a terminal, or with root `--json`, they need `--yes`; otherwise they stop with `ConfirmationRequired`, or `KeyCaseConflict` for `set`.
@@ -496,6 +498,8 @@ A link is used only once you trust that exact file on this computer. Trust is ke
 ### Output and exit status
 
 Results go to standard output and messages to standard error. With root `rvs --json`, results are one JSON object, and errors are one object on standard error: `{"level": "error", "message", "code"}`, plus `details`, and for answers from the server `http_status` and `request_id`. Only `get --plain` and `export` write values, and `run` passes them to the program; root `--json` results, messages, and errors never hold one.
+
+The results of writes list their items with an `outcome` in the past tense, as the server names it: `created`, `updated`, `unchanged`, `renamed`, `deleted`, `restored`, `rolled_back`, `folder_created`, `folder_renamed`, `folder_deleted`, `include_added`, `include_removed`, `include_moved`, or `rejected` with its `problem`; an include change adds `include`, and a folder delete `counts`. `change list` and `change show` name the `client` that wrote a change set, such as `{"name": "rvs", "action": "import"}`. Server errors carry their public codes, such as `ValidationFailed` (which names the refused fields by location), `Forbidden`, `NotFound`, `LimitExceeded` (with the limit's maximum), `RevisionConflict`, `NameConflict`, and `ServiceUnavailable`; codes and outcomes `rvs` does not know keep the server's message.
 
 | Status | Meaning |
 | --- | --- |
@@ -510,13 +514,15 @@ Results go to standard output and messages to standard error. With root `rvs --j
 | Command | What it does |
 | --- | --- |
 | `rvs secrets list` | Lists the folders and secrets of a folder, without reading values. Keys that included folders deliver are marked with their source; `--recursive` adds the folders below, and `--no-includes` lists the folder's own keys only. |
-| `rvs secrets get KEY` | Shows a secret's details without reading its value. `--plain` prints the value exactly as stored to a file or a pipe; on a terminal it adds a newline and shows control characters as escapes, as described under `export`. `--version N` prints an earlier version, and `--no-expand` a template as written. `--plain` cannot be combined with root `--json`. |
+| `rvs secrets get KEY` | Shows a secret's details without reading its value. `--plain` prints the value exactly as stored to a file or a pipe; on a terminal it adds a newline and shows control characters as escapes, as described under `export`. `--version N` prints an earlier version as stored, its templates unexpanded, and `--no-expand` the current version of a template as written. `--plain` cannot be combined with root `--json`. |
 | `rvs secrets set KEY` | Stores a new version. The value comes from a hidden prompt, `--stdin`, or `--file`, never from an argument (`ValueOnCommandLine`, exit status 2). `--template` stores a value whose `${...}` references name other secrets, `--comment` sets the comment, `--keep-value` changes only the comment, and `--create-path` creates missing folders. |
 | `rvs secrets delete KEY...` | Deletes secrets from one folder in one change set. |
 | `rvs secrets rollback KEY --to N` | Writes version N again as the newest version; rolling back to a deletion deletes the secret. |
 | `rvs secrets history KEY` | Lists the versions of a secret, newest first, without values. |
 
 Names are compared ignoring case. Commands that write a change set take `--message`.
+
+Reads of values (`get --plain`, `export`, `run`) and listings (`list`, `folder list`, `include list`, `example-env`) read every page of the server's answer, all at the revision of the first page. When the secrets change between two pages, the read starts again, up to three times, then stops with `SnapshotChanged`. Listings ask only for the first line of each comment. Every change set carries an idempotency key, new for each run and the same in every retry of its request, so a retry after a lost answer, a rate limit, or a server error replays the first answer instead of writing twice; an account still being set up for Secrets management (503 `ServiceUnavailable` with the reason `platform_projection_pending`) is asked once more.
 
 ### Files (`import`, `export`, `example-env`)
 
@@ -534,7 +540,7 @@ A file or a pipe receives every value exactly as stored. A terminal acts on cont
 
 Names that load code or redirect tools, such as `LD_PRELOAD`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, and `GIT_SSH_COMMAND`, stop the command with `ProtectedVariable` unless `--allow-env NAME` admits each one. An environment too large for the system stops with `EnvironmentTooLarge` before the program starts. Signals are handled as for package tools.
 
-`--watch` restarts the program when its secrets change. Every 10 seconds (`--watch-interval`, at least 5) it reads the revisions of the environments the read visited, without reading values; after a change it reads the secrets again, an audited read, and restarts the program only when its variables differ. A restart sends the program SIGTERM and SIGKILL after 10 seconds; on Windows the program and the processes it started are ended at once. When a read fails, the program keeps its values, and checks that keep failing come less often, up to every 5 minutes. Ctrl-C or SIGTERM ends the watch.
+`--watch` restarts the program when its secrets change. Every 10 seconds (`--watch-interval`, at least 5, or longer when the server asks) it reads the revisions of the environments the read visited, without reading values; after a change it reads the secrets again, an audited read unless the server finds nothing changed in what the last read covered, and restarts the program only when its variables differ. When the project is gone or no longer visible, the program keeps its values and `rvs` warns once. A restart sends the program SIGTERM and SIGKILL after 10 seconds; on Windows the program and the processes it started are ended at once. When a read fails, the program keeps its values, and checks that keep failing come less often, up to every 5 minutes. Ctrl-C or SIGTERM ends the watch.
 
 ### Folders, includes, and change sets
 

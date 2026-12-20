@@ -13,6 +13,8 @@ from typer.core import TyperCommand
 from ..groups import ProductGroup
 from ..identity import COMMAND
 from .context import (
+    account_handle,
+    account_type,
     ask,
     confirm,
     connect,
@@ -447,7 +449,10 @@ def get(
         False, "--plain", help="Print the value itself, exactly as stored unless on a terminal."
     ),
     version: int | None = typer.Option(
-        None, "--version", min=1, help="With --plain: print this earlier version."
+        None,
+        "--version",
+        min=1,
+        help="With --plain: print this earlier version, as stored (templates unexpanded).",
     ),
     no_expand: bool = typer.Option(False, "--no-expand", help=f"With --plain: {NO_EXPAND_HELP}"),
     no_includes: bool = typer.Option(False, "--no-includes", help=NO_INCLUDES_HELP),
@@ -541,7 +546,7 @@ def _print_value(
     if version is None:
         bundle = api.read_bundle(
             selection,
-            client_action="get",
+            action="get",
             recursive=False,
             keys=[key],
             includes=includes,
@@ -562,10 +567,8 @@ def _print_value(
         context.not_found = (
             f"No version {version} of {key} at {where}. See {COMMAND} secrets history {key}."
         )
+        # A version is returned as stored: templates keep their references.
         body = {**secret_body(selection, key), "version": version}
-        if not expand:
-            # An earlier version is always returned as stored; say so explicitly.
-            body["expand"] = False
         answer = api.version_value(body)
         value = answer.get("value")
         if not isinstance(value, str) or "\x00" in value:
@@ -914,7 +917,7 @@ def export(
         context.environment = selection.environment_label
         bundle = api.read_bundle(
             selection,
-            client_action="export",
+            action="export",
             recursive=recursive,
             keys=wanted,
             includes=not no_includes,
@@ -1188,8 +1191,8 @@ def run(
         metavar="SECONDS",
         min=WATCH_INTERVAL_MIN,
         help=(
-            f"With --watch: seconds between checks, at least {WATCH_INTERVAL_MIN}. "
-            f"Default: {WATCH_INTERVAL_DEFAULT}."
+            f"With --watch: seconds between checks, at least {WATCH_INTERVAL_MIN}, or longer "
+            f"when the server asks. Default: {WATCH_INTERVAL_DEFAULT}."
         ),
     ),
     profile: str | None = typer.Option(None, "--profile", "-p"),
@@ -1237,13 +1240,14 @@ def run(
         )
         context.environment = selection.environment_label
 
-        def read(target: Selection = selection) -> Bundle:
+        def read(target: Selection = selection, etag: str | None = None) -> Bundle:
             return api.read_bundle(
                 target,
-                client_action="run",
+                action="run",
                 recursive=recursive,
                 includes=not no_includes,
                 expand=not no_expand,
+                if_none_match=etag,
             )
 
         bundle = read()
@@ -1258,7 +1262,7 @@ def run(
                 context,
                 bundle,
                 argv,
-                read=lambda: read(pinned),
+                read=lambda etag: read(pinned, etag),
                 allowed=allowed,
                 preserve=preserve_env,
                 interval=interval,
@@ -1339,7 +1343,7 @@ def _watch(
     bundle: Bundle,
     argv: list[str],
     *,
-    read: Callable[[], Bundle],
+    read: Callable[[str | None], Bundle],
     allowed: Sequence[str],
     preserve: bool,
     interval: int,
@@ -1351,10 +1355,10 @@ def _watch(
     from .watch import (
         Revisions,
         SecretsWatch,
-        listed_revisions,
         read_revisions,
         start_program,
         supervise,
+        watched,
     )
 
     read_at = read_revisions(bundle)
@@ -1362,8 +1366,7 @@ def _watch(
     assert project_ref is not None
     # One metadata read before the program starts: a watch that cannot see
     # changes stops here instead of running unwatched.
-    resolved = api.resolve(project_ref)
-    listed_revisions(resolved)
+    listed = watched(api, project_ref, sorted(read_at))
     child = _prepare(bundle, argv, allowed=allowed, preserve=preserve)
 
     def prepare(changed: Bundle) -> ChildEnvironment:
@@ -1387,20 +1390,16 @@ def _watch(
         current=child,
         revisions=Revisions(read_at),
         interval=float(interval),
+        etag=bundle.etag,
+        poll_after=listed.poll_after,
     )
-    slugs = [_watched_slug(resolved, ref) for ref in read_at]
+    slugs = [listed.slugs.get(ref, ref) for ref in read_at]
     noun = "environment" if len(slugs) == 1 else "environments"
     output.note(
-        f"Watching the {noun} {shown(slugs)} every {interval} seconds; the program restarts "
-        "when its secrets change."
+        f"Watching the {noun} {shown(slugs)} every {watch.delay:g} seconds; the program "
+        "restarts when its secrets change."
     )
     return supervise(start, child, watch, restarting=restarting)
-
-
-def _watched_slug(resolved: dict, ref: str) -> str:
-    entry = find_environment(resolved, ref)
-    slug = environment_of(entry).get("slug") if entry is not None else None
-    return slug if isinstance(slug, str) and slug else ref
 
 
 # ── writes: set, delete, rollback ─────────────────────────────────────────────
@@ -1587,7 +1586,7 @@ def _set_with_case_rule(
     if yes:
         item["allow_case_mismatch"] = True
     try:
-        return changes.send(api, selection, [item], dry_run=False, message=message)
+        return changes.send(api, selection, [item], dry_run=False, action="set", message=message)
     except ApiError as exc:
         if exc.code != "KeyCaseConflict" or yes or not interactive():
             raise
@@ -1599,7 +1598,7 @@ def _set_with_case_rule(
     ):
         raise SecretsError("Cancelled.", code=CANCELLED)
     item["allow_case_mismatch"] = True
-    return changes.send(api, selection, [item], dry_run=False, message=message)
+    return changes.send(api, selection, [item], dry_run=False, action="set", message=message)
 
 
 def _report_set(
@@ -1615,7 +1614,9 @@ def _report_set(
         write_json(changes.result_json(result, selection))
         _literal_notice(item, str(stored))
         return
-    verb = {"create": "Created", "unchanged": "Unchanged"}.get(str(item.get("result")), "Updated")
+    verb = {changes.CREATED: "Created", changes.UNCHANGED: "Unchanged"}.get(
+        str(changes.status(item)), "Updated"
+    )
     version = changes.version_of(item)
     details = [f"version {version}"] if version is not None else []
     if item.get("after_kind") == "template":
@@ -1724,8 +1725,10 @@ def delete(
             context.subject = "These secrets"
         folder = selection.paths[0]
         items = [{"op": "secret.delete", "path": folder, "key": key} for key in names]
-        preview = changes.send(api, selection, items, dry_run=True, message=message)
-        missing = [str(item.get("key")) for item in preview.with_result("missing")]
+        preview = changes.send(
+            api, selection, items, dry_run=True, action="delete", message=message
+        )
+        missing = [str(item.get("key")) for item in preview.with_result(changes.MISSING)]
         _refuse_included(api, selection, context, missing)
         changes.stop_on_problems(preview, context=context)
         deleted = [
@@ -1744,6 +1747,7 @@ def delete(
             selection,
             items,
             dry_run=False,
+            action="delete",
             message=message,
             expected_revision=preview.revision,
         )
@@ -1800,8 +1804,10 @@ def rollback(
         items = [
             {"op": "secret.rollback", "path": selection.paths[0], "key": key, "to_version": to}
         ]
-        preview = changes.send(api, selection, items, dry_run=True, message=message)
-        if preview.with_result("missing"):
+        preview = changes.send(
+            api, selection, items, dry_run=True, action="rollback", message=message
+        )
+        if preview.with_result(changes.MISSING):
             _refuse_included(api, selection, context, [key])
             raise SecretsError(
                 f"{key} has no version {to}. See {COMMAND} secrets history {key}.",
@@ -1817,7 +1823,7 @@ def rollback(
             if isinstance(after, int)
             else "this writes a new version"
         )
-        deletes = item.get("result") == "delete"
+        deletes = changes.status(item) == changes.DELETED
         target = f"{stored} to version {to}" + (", which deletes it" if deletes else "")
         confirm(f"Roll back {target} ({writes})?", yes=yes)
         result = changes.send(
@@ -1825,6 +1831,7 @@ def rollback(
             selection,
             items,
             dry_run=False,
+            action="rollback",
             message=message,
             expected_revision=preview.revision,
         )
@@ -1895,7 +1902,7 @@ def history(
             if exc.status_code == 404:
                 _refuse_included(api, selection, context, [key])
             raise
-        versions = answer.get("versions")
+        versions = answer.get("items")
         if not isinstance(versions, list) or not all(isinstance(v, dict) for v in versions):
             raise invalid_response()
         if output.is_json():
@@ -1980,12 +1987,15 @@ def _change_set_ref(value: str) -> str:
 
 def _change_set_json(found: dict, *, detail: bool) -> dict:
     """A change set as the API describes it; the detail adds its message and items."""
+    from . import changes
+
     environment = obj(found.get("environment"))
+    client = obj(found.get("client"))
     shown = {
         "ref": found.get("ref"),
         "environment": {"ref": environment.get("ref"), "slug": environment.get("slug")},
         "source": found.get("source"),
-        "client_label": found.get("client_label"),
+        "client": {"name": client.get("name"), "action": client.get("action")} if client else None,
         "actor": found.get("actor"),
         "credential_kind": found.get("credential_kind"),
         "item_count": found.get("item_count"),
@@ -1997,15 +2007,7 @@ def _change_set_json(found: dict, *, detail: bool) -> dict:
         shown["message"] = found.get("message")
         listed = found.get("items")
         shown["items"] = [
-            {
-                "ordinal": item.get("ordinal"),
-                "op": item.get("op"),
-                "path": item.get("path"),
-                "key": item.get("key"),
-                "result": item.get("result"),
-                "before_version": item.get("before_version"),
-                "after_version": item.get("after_version"),
-            }
+            changes.item_json(item)
             for item in (listed if isinstance(listed, list) else [])
             if isinstance(item, dict)
         ]
@@ -2013,9 +2015,13 @@ def _change_set_json(found: dict, *, detail: bool) -> dict:
 
 
 def _source_label(found: dict) -> str:
+    """``api (rvs import)``: where a change set came from, and the client it declared."""
     source = str(found.get("source") or "-")
-    label = found.get("client_label")
-    return f"{source} ({label})" if isinstance(label, str) and label else source
+    client = obj(found.get("client"))
+    declared = " ".join(
+        str(client[name]) for name in ("name", "action") if isinstance(client.get(name), str)
+    )
+    return f"{source} ({declared})" if declared else source
 
 
 def _versions(item: dict) -> str:
@@ -2063,7 +2069,7 @@ def change_list(
         page = api.change_sets_page(
             project_ref=project_ref, environment_ref=environment_ref, limit=limit
         )
-        found = page.get("change_sets")
+        found = page.get("items")
         if not isinstance(found, list):
             raise invalid_response()
         items = [item for item in found if isinstance(item, dict)]
@@ -2156,13 +2162,13 @@ def change_show(
                 str(item.get("key") or "-"),
                 str(item.get("path") or "/"),
                 str(item.get("op") or "-"),
-                str(item.get("result") or "-"),
+                str(item.get("outcome") or "-"),
                 _versions(item),
             ]
             for item in shown["items"]
         ]
         if rows:
-            output.table(["KEY", "PATH", "OPERATION", "RESULT", "VERSIONS"], rows)
+            output.table(["KEY", "PATH", "OPERATION", "OUTCOME", "VERSIONS"], rows)
 
 
 def _keys_by_ordinal(api: SecretsApi, ref: str, ordinals: list[int]) -> list[str]:
@@ -2209,7 +2215,7 @@ def change_revert(
     """
     from .. import output
     from . import changes
-    from .api import new_idempotency_key
+    from .api import client_body, new_idempotency_key
     from .envpolicy import shown
     from .writers import write_json
 
@@ -2224,7 +2230,11 @@ def change_revert(
         )
         context.keys_by_ordinal = lambda ordinals: _keys_by_ordinal(api, ref, ordinals)
         # The revert body carries an idempotency key; a dry run ignores it and stores nothing.
-        body: dict[str, object] = {"idempotency_key": new_idempotency_key(), "dry_run": True}
+        body: dict[str, object] = {
+            "idempotency_key": new_idempotency_key(),
+            "dry_run": True,
+            "client": client_body("revert"),
+        }
         if message is not None:
             body["message"] = message
         preview = changes.parse_result(api.revert(ref, body))
@@ -2301,7 +2311,9 @@ def _import_item(
 
 
 def _existing_name(item: dict) -> str:
-    stored = item.get("stored_key")
+    from . import changes
+
+    stored = changes.problem(item).get("stored_key")
     key = str(item.get("key"))
     if isinstance(stored, str) and stored and stored != key:
         return f"{key} (stored as {stored})"
@@ -2324,17 +2336,17 @@ def _import_preview(
         return [_existing_name(item) for item in preview.with_result(*results)]
 
     skipped = names(*changes.EXISTING_RESULTS) if on_conflict == "skip" else []
-    rows = [("Create", names("create"))]
+    rows = [("Create", names(changes.CREATED))]
     if on_conflict != "skip":
         rows += [
-            ("Update", names("update")),
+            ("Update", names(changes.UPDATED)),
             (
                 "Case conflict, the stored name is kept"
                 if on_conflict == "overwrite"
                 else "Case conflict",
-                names("case_conflict"),
+                names(changes.CASE_CONFLICT),
             ),
-            ("Unchanged", names("unchanged")),
+            ("Unchanged", names(changes.UNCHANGED)),
         ]
     rows += [
         ("Skip", skipped),
@@ -2476,9 +2488,7 @@ def import_secrets(
         ]
         text = message if message is not None else IMPORT_MESSAGE
         _check_import_size(selection, items, text)
-        preview = changes.send(
-            api, selection, items, dry_run=True, label=changes.IMPORT_LABEL, message=text
-        )
+        preview = changes.send(api, selection, items, dry_run=True, action="import", message=text)
         problems = preview.with_result(*changes.PROBLEM_RESULTS)
         existing = preview.with_result(*changes.EXISTING_RESULTS)
         title = (
@@ -2521,7 +2531,7 @@ def import_secrets(
             selection,
             apply_items,
             dry_run=False,
-            label=changes.IMPORT_LABEL,
+            action="import",
             message=text,
             expected_revision=preview.revision,
         )
@@ -2537,7 +2547,7 @@ def _check_import_size(selection: Selection, items: list[dict], message: str) ->
         selection,
         items,
         dry_run=False,
-        label=changes.IMPORT_LABEL,
+        action="import",
         message=message,
         expected_revision=0,
     )
@@ -2563,10 +2573,10 @@ def _import_apply_items(
         results[ordinal if isinstance(ordinal, int) else position] = item
     kept: list[dict] = []
     for ordinal, item in enumerate(items):
-        result = results.get(ordinal, {}).get("result")
+        result = changes.status(results.get(ordinal, {}))
         if result in changes.EXISTING_RESULTS and on_conflict == "skip":
             continue
-        if result == "case_conflict":
+        if result == changes.CASE_CONFLICT:
             item = {**item, "allow_case_mismatch": True}
         kept.append(item)
     return kept
@@ -2581,12 +2591,8 @@ def _report_import(result: changes_mod.ChangeResult, selection: Selection) -> No
         write_json(changes.result_json(result, selection))
         return
     counts = {
-        word: len(result.with_result(outcome))
-        for outcome, word in (
-            ("create", "created"),
-            ("update", "updated"),
-            ("unchanged", "unchanged"),
-        )
+        outcome: len(result.with_result(outcome))
+        for outcome in (changes.CREATED, changes.UPDATED, changes.UNCHANGED)
     }
     summary = ", ".join(f"{count} {word}" for word, count in counts.items() if count)
     if result.ref is None:
@@ -2762,7 +2768,7 @@ def status(
                 "ref": found.get("ref"),
                 "name": found.get("name"),
                 "namespace": {"ref": namespace.get("ref"), "name": namespace.get("name")},
-                "account": {"name": owner.get("name"), "kind": owner.get("kind")},
+                "account": {"name": account_handle(owner), "kind": account_type(owner)},
                 "from": project_from,
             }
             result["environment"] = {
@@ -2833,10 +2839,13 @@ def _listing(
     recursive: bool,
     includes: bool = True,
     folder: str | None = None,
+    comments: bool = False,
 ) -> dict:
     """One listing of *folder*, by default the selected one: metadata only, never a value.
 
-    With *includes* false, the folder's own keys only.
+    With *includes* false, the folder's own keys only. With *comments*, each
+    key carries the first line of its comment (``comment_first_line``). The
+    keys of every page are in ``items``.
     """
     from .api import selection_body
 
@@ -2848,8 +2857,10 @@ def _listing(
     body = {**selection_body(selection), "path": folder, "recursive": recursive}
     if not includes:
         body["includes"] = False
+    if comments:
+        body["comments"] = "first_line"
     answer = api.listing(body)
-    folders, secrets = answer.get("folders"), answer.get("secrets")
+    folders, secrets = answer.get("folders"), answer.get("items")
     listed_includes = answer.get("includes", [])
     if not isinstance(folders, list) or not isinstance(secrets, list):
         raise invalid_response()
@@ -2932,7 +2943,7 @@ def _listing_json(
                 "run_refused": _run_refused(str(secret.get("key") or "")),
                 "updated_at": secret.get("updated_at"),
             }
-            for secret in _sorted_by_path(answer["secrets"], "key")
+            for secret in _sorted_by_path(answer["items"], "key")
         ],
         "includes": _includes_json(answer, context, names),
     }
@@ -3142,7 +3153,7 @@ def _example_keys(answers: Sequence[dict], *, comments: bool) -> dict[str, str |
 
     keys: dict[str, tuple[str, str | None]] = {}
     for answer in answers:
-        for secret in answer["secrets"]:
+        for secret in answer["items"]:
             key = secret.get("key")
             if not isinstance(key, str) or SECRET_KEY_RE.fullmatch(key) is None:
                 raise invalid_response()
@@ -3243,6 +3254,7 @@ def example_env(
                 recursive=recursive,
                 includes=not no_includes,
                 folder=folder,
+                comments=not no_comments,
             )
             for folder in dict.fromkeys(selection.paths)
         ]
@@ -3406,7 +3418,9 @@ def folder_create(
         item: dict[str, object] = {"op": "folder.create", "path": selection.paths[0]}
         if create_path:
             item["create_path"] = True
-        result = changes.send(api, selection, [item], dry_run=False, message=message)
+        result = changes.send(
+            api, selection, [item], dry_run=False, action="folder.create", message=message
+        )
         if output.is_json():
             write_json(changes.result_json(result, selection))
             return
@@ -3463,7 +3477,9 @@ def folder_rename(
         context.subject = f"Folder {target}"
         renamed = f"{target.rsplit('/', 1)[0]}/{name}"
         item: dict[str, object] = {"op": "folder.rename", "path": target, "new_name": name}
-        result = changes.send(api, selection, [item], dry_run=False, message=message)
+        result = changes.send(
+            api, selection, [item], dry_run=False, action="folder.rename", message=message
+        )
         if output.is_json():
             write_json({**changes.result_json(result, selection), "new_path": renamed})
             return
@@ -3521,12 +3537,14 @@ def folder_delete(
         item: dict[str, object] = {"op": "folder.delete", "path": target}
         if recursive:
             item["recursive"] = True
-        preview = changes.send(api, selection, [item], dry_run=True, message=message)
+        preview = changes.send(
+            api, selection, [item], dry_run=True, action="folder.delete", message=message
+        )
         changes.stop_on_problems(preview, context=context)
-        previewed = preview.items[0] if preview.items else {}
+        counts = obj((preview.items[0] if preview.items else {}).get("counts"))
         contents = (
-            f" with {_count(previewed.get('folders'), 'folder')} and "
-            f"{_count(previewed.get('secrets'), 'secret')}"
+            f" with {_count(counts.get('folders'), 'folder')} and "
+            f"{_count(counts.get('secrets'), 'secret')}"
         )
         if recursive:
             confirm(f"Delete {target}{contents}?", yes=yes)
@@ -3535,6 +3553,7 @@ def folder_delete(
             selection,
             [item],
             dry_run=False,
+            action="folder.delete",
             message=message,
             expected_revision=preview.revision,
         )
@@ -3626,21 +3645,23 @@ def _include_change(
     if needs_composition:
         require_composition(names)
     item = {**item, "path": selection.paths[0]}
-    result = changes.send(api, selection, [item], dry_run=False, message=message)
+    result = changes.send(
+        api, selection, [item], dry_run=False, action=str(item["op"]), message=message
+    )
     if output.is_json():
         write_json(changes.result_json(result, selection))
         return
     applied = result.items[0] if result.items else {}
     target = f"{changes.environment_label(selection, result)}:{selection.paths[0]}"
     reference = f" (change set {result.ref})" if result.ref else ""
-    position = applied.get("position")
+    position = obj(applied.get("include")).get("position")
     at = f" at position {position}" if isinstance(position, int) else ""
-    outcome = str(applied.get("result"))
-    if outcome == "add_include":
+    outcome = changes.status(applied)
+    if outcome == changes.INCLUDE_ADDED:
         output.success(f"{target} now includes {context.include_source}{at}{reference}.")
-    elif outcome == "remove_include":
+    elif outcome == changes.INCLUDE_REMOVED:
         output.success(f"{target} no longer includes {context.include_source}{reference}.")
-    elif outcome == "move_include":
+    elif outcome == changes.INCLUDE_MOVED:
         output.success(f"Moved {context.include_source}{at} in {target}{reference}.")
     else:
         output.info(f"Nothing changed in {target}.")
@@ -4030,7 +4051,7 @@ def project_show(
     output.kv(
         {
             "Project": f"{project_label(resolved)} ({found.get('ref')})",
-            "Account": f"{owner.get('name') or '?'} ({owner.get('kind') or '?'})",
+            "Account": f"{account_handle(owner) or '?'} ({account_type(owner) or '?'})",
             "Description": description if isinstance(description, str) and description else None,
             "Web": web_url if isinstance(web_url, str) and web_url else None,
         }

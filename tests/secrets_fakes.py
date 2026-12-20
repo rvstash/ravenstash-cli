@@ -1,7 +1,9 @@
 """An in-process fake of the secrets management API for `rvs secrets` tests.
 
 Requests go through a real ``httpx2.Client`` with a mock transport, so headers,
-query strings, and body bytes are exactly what rvs sends.
+query strings, and body bytes are exactly what rvs sends. Like the service, the
+fake refuses a body field or a query parameter its route does not define, so a
+test fails when rvs drifts from the contract.
 """
 
 import base64
@@ -72,6 +74,196 @@ def environment(ref: str, slug: str, tier: str, *, restricted: bool = False) -> 
     }
 
 
+# Body fields and query parameters of each route, as the service defines them.
+_SELECTION = {"project", "environment", "environment_source"}
+_ADDRESS = {"path", "key", "secret_id", "folder_ref"}
+BODY_FIELDS: dict[str, set[str]] = {
+    "/v0/secrets/projects/resolve": {"project"},
+    "/v0/secrets/projects": {"namespace", "name", "description", "idempotency_key"},
+    "environments": {"slug", "name", "tier", "position", "idempotency_key"},
+    "/v0/secrets/listing": _SELECTION
+    | {
+        "path",
+        "folder_ref",
+        "recursive",
+        "include_deleted",
+        "includes",
+        "comments",
+        "limit",
+        "cursor",
+    },
+    "/v0/secrets/describe": _SELECTION | _ADDRESS | {"includes"},
+    "/v0/secrets/bundle": _SELECTION
+    | {
+        "paths",
+        "folder_refs",
+        "recursive",
+        "includes",
+        "expand",
+        "keys",
+        "client",
+        "cursor",
+        "if_none_match",
+    },
+    "/v0/secrets/versions": _SELECTION | _ADDRESS | {"limit", "cursor"},
+    "/v0/secrets/versions/value": _SELECTION | _ADDRESS | {"version", "expand"},
+    "/v0/secrets/change-sets": _SELECTION
+    | {"items", "dry_run", "idempotency_key", "expected_revision", "message", "client"},
+    "revert": {"dry_run", "idempotency_key", "message", "client"},
+    "/v0/secrets/revisions": {"targets"},
+}
+QUERY_PARAMETERS: dict[str, set[str]] = {
+    "GET /v0/secrets/projects": {"namespace_ref", "cursor", "limit", "account_ref"},
+    "GET /v0/secrets/change-sets": {
+        "project_ref",
+        "environment_ref",
+        "after_revision",
+        "cursor",
+        "limit",
+        "account_ref",
+    },
+}
+CLIENT_NAME_RE = r"^[a-z][a-z0-9_.-]{0,31}$"
+IDEMPOTENCY_KEY_RE = r"^[A-Za-z0-9._:-]{16,128}$"
+# Internal item results to the outcomes the service answers (past tense).
+OUTCOMES = {
+    "create": "created",
+    "update": "updated",
+    "unchanged": "unchanged",
+    "rename": "renamed",
+    "delete": "deleted",
+    "restore": "restored",
+    "rollback": "rolled_back",
+    "create_folder": "folder_created",
+    "rename_folder": "folder_renamed",
+    "delete_folder": "folder_deleted",
+    "add_include": "include_added",
+    "remove_include": "include_removed",
+    "move_include": "include_moved",
+}
+
+
+def contract_refusal(request: httpx.Request) -> httpx.Response | None:
+    """422 for a body field or query parameter the route does not define, as the service."""
+    import re
+
+    path = request.url.path
+    route = "environments" if path.endswith("/environments") else path
+    route = "revert" if path.endswith("/revert") else route
+    allowed_query = QUERY_PARAMETERS.get(f"{request.method} {path}", {"account_ref"})
+    for name in request.url.params:
+        if name not in allowed_query:
+            return api_error(422, "ValidationFailed", reason="unknown_query_parameter")
+    if request.method not in {"POST", "PATCH"} or route not in BODY_FIELDS:
+        return None
+    body = json.loads(request.content)
+    extra = sorted(set(body) - BODY_FIELDS[route])
+    if extra:
+        errors = [
+            {"location": ["body", name], "message": "Extra inputs are not permitted", "type": "x"}
+            for name in extra
+        ]
+        return api_error(422, "ValidationFailed", errors=errors)
+    client = body.get("client")
+    if client is not None:
+        assert set(client) <= {"name", "action"}, client
+        assert re.fullmatch(CLIENT_NAME_RE, client["name"]), client
+        assert client.get("action") is None or re.fullmatch(CLIENT_NAME_RE, client["action"])
+    key = body.get("idempotency_key")
+    assert key is None or re.fullmatch(IDEMPOTENCY_KEY_RE, key), key
+    return None
+
+
+def public_item(item: dict[str, Any]) -> dict[str, Any]:
+    """A change-set item as the service answers it, from the fake's internal result."""
+    result = item["result"]
+    shown = {
+        name: item[name]
+        for name in (
+            "ordinal",
+            "op",
+            "path",
+            "key",
+            "new_key",
+            "new_name",
+            "before_version",
+            "after_version",
+            "before_kind",
+            "after_kind",
+        )
+        if item.get(name) is not None
+    }
+    shown["outcome"] = OUTCOMES.get(result, "rejected")
+    if "source" in item:
+        shown["include"] = {
+            name: item[name]
+            for name in (
+                "source",
+                "position",
+                "before_position",
+                "keys_visible",
+                "keys_visible_count",
+                "keys_winner_changed",
+                "keys_winner_changed_count",
+                "keys_removed",
+                "keys_removed_count",
+            )
+            if item.get(name) is not None
+        }
+    if "folders" in item or "secrets" in item:
+        shown["counts"] = {"folders": item.get("folders", 0), "secrets": item.get("secrets", 0)}
+    if shown["outcome"] == "rejected":
+        problem: dict[str, Any] = {
+            "code": item.get("code")
+            or {"case_conflict": "KeyCaseConflict", "missing": "NotFound"}.get(
+                result, "ValidationError"
+            )
+        }
+        if result == "missing":
+            problem["reason"] = "item_target_missing"
+        for name in ("reason", "type", "stored_key", "limit", "maximum", "targets", "cycle"):
+            if item.get(name) is not None:
+                problem[name] = item[name]
+        for name in ("links", "environment_refs", "dependents", "dependents_count"):
+            if item.get(name) is not None:
+                problem[name] = item[name]
+        shown["problem"] = problem
+    return shown
+
+
+def public_change_set(request: httpx.Request, reply: httpx.Response) -> httpx.Response:
+    """A queued change-set answer in the service's shape.
+
+    Tests may write its items with the fake's internal ``result`` names and its
+    ``revision``; they are sent as ``outcome`` items and ``base_revision``.
+    """
+    path = request.url.path
+    if request.method != "POST" or not (
+        path == "/v0/secrets/change-sets" or path.endswith("/revert")
+    ):
+        return reply
+    try:
+        payload = reply.json()
+    except ValueError:
+        return reply
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not any(
+        isinstance(item, dict) and "result" in item for item in items
+    ):
+        return reply
+    payload["items"] = [
+        public_item(item) if isinstance(item, dict) and "result" in item else item for item in items
+    ]
+    if "base_revision" not in payload:
+        payload["base_revision"] = payload.pop("revision", 0)
+    kept = {
+        name: value
+        for name, value in reply.headers.items()
+        if name.lower() not in {"content-length", "content-type"}
+    }
+    return httpx.Response(reply.status_code, headers=kept, json=payload)
+
+
 ENVIRONMENTS = [
     environment(DEV_REF, "dev", "development"),
     environment(STAGING_REF, "staging", "staging"),
@@ -91,15 +283,15 @@ def project() -> dict[str, Any]:
     }
 
 
-def resolved(
-    credential_kind: str = "personal_pat", composition_enabled: bool | None = None
-) -> dict[str, Any]:
+def resolved(credential_kind: str = "personal_pat") -> dict[str, Any]:
     answer: dict[str, Any] = {
         "project": project(),
         "environments": [
             {
-                "environment": dict(item),
-                "web_url": f"https://app.example.test/secrets/{PROJECT_REF}/{item['ref']}",
+                "environment": {
+                    **item,
+                    "web_url": f"https://app.example.test/secrets/{PROJECT_REF}/{item['ref']}",
+                },
                 "access": {
                     "metadata_read": True,
                     "value_read": not item["restricted"],
@@ -117,8 +309,6 @@ def resolved(
             "audit_read": False,
         },
     }
-    if composition_enabled is not None:
-        answer["composition_enabled"] = composition_enabled
     return answer
 
 
@@ -160,26 +350,43 @@ def assertion(audience: str = API) -> str:
     return f"{encode({'alg': 'RS256'})}.{encode({'aud': audience})}.signature"
 
 
-def bundle_answer(entries: list[tuple[str, str, str]], body: dict[str, Any]) -> dict[str, Any]:
-    """A bundle as the service answers it, filtered by ``keys`` ignoring case."""
+def bundle_answer(
+    entries: list[tuple[str, str, str]],
+    body: dict[str, Any],
+    *,
+    page_size: int | None = None,
+    revision: int = 7,
+) -> dict[str, Any]:
+    """A bundle page as the service answers it, filtered by ``keys`` ignoring case.
+
+    With *page_size*, entries come in pages; a cursor names the next page's start.
+    """
+    assert body.get("client", {}).get("name") == "rvs", body.get("client")
+    assert (body.get("paths") is None) != (body.get("folder_refs") is None)
     wanted = body.get("keys")
     if wanted is not None:
         folded = {key.lower() for key in wanted}
         entries = [entry for entry in entries if entry[0].lower() in folded]
+    start = int(str(body["cursor"]).removeprefix("bc-")) if body.get("cursor") else 0
+    end = len(entries) if page_size is None else min(len(entries), start + page_size)
     dev = ENVIRONMENTS[0]
+    etag = f"b2-{revision:04d}{start:04d}abcdefghijklmnopqrstuvwx"
     return {
+        "not_modified": False,
         "project": {"ref": PROJECT_REF, "name": "payments-api", "namespace": dict(NAMESPACE)},
         "environment": {
-            "environment_ref": dev["ref"],
+            "ref": dev["ref"],
             "slug": dev["slug"],
+            "name": dev["name"],
             "tier": dev["tier"],
             "restricted": dev["restricted"],
         },
         "environments": [],
-        "revision": {dev["ref"]: 7},
-        "etag": '"b1-abcdefghijklmnopqrstuvwxyz234567"',
-        "count": len(entries),
-        "entries": [
+        "revision": {dev["ref"]: revision},
+        "etag": etag,
+        "count": end - start,
+        "next_cursor": f"bc-{end}" if end < len(entries) else None,
+        "items": [
             {
                 "key": key,
                 "value": value,
@@ -188,7 +395,7 @@ def bundle_answer(entries: list[tuple[str, str, str]], body: dict[str, Any]) -> 
                 "version": 1,
                 "origin": "own",
             }
-            for key, value, path in entries
+            for key, value, path in entries[start:end]
         ],
     }
 
@@ -199,6 +406,8 @@ class FakeSecretsApi:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
         self.replies: list[httpx.Response | Exception] = []
+        # Answers for GET /meta, which otherwise follows composition_enabled.
+        self.meta_replies: list[httpx.Response | Exception] = []
         self.projects = [{"project": project(), "environments": list(ENVIRONMENTS)}]
         self.credential_kind = "personal_pat"
         self.accounts = [
@@ -228,16 +437,23 @@ class FakeSecretsApi:
         self.folder_contents: dict[str, tuple[int, int]] = {}
         self.folders_changed: list[dict[str, Any]] = []
         self.created: list[dict[str, Any]] = []
-        # Templates and includes: whether `resolve` reports them enabled (None
-        # omits the flag), the kind of each stored secret by (path, folded key),
-        # the includes of each folder as (environment, path) sources in order,
-        # and the includes a listing reports.
+        # Templates and includes: whether `/meta` lists the composition feature,
+        # the kind of each stored secret by (path, folded key), the includes of
+        # each folder as (environment, path) sources in order, and the includes
+        # a listing reports.
         self.composition_enabled: bool | None = True
         self.kinds: dict[tuple[str, str], str] = {}
         self.includes: dict[str, list[tuple[str, str]]] = {}
         self.listed_includes: list[dict[str, Any]] = []
-        # When set, the revision of dev that `resolve` lists and a bundle read reports.
+        # When set, the revision of dev that `resolve` and `/revisions` list and a
+        # bundle read reports.
         self.dev_revision: int | None = None
+        # Page sizes of bundle reads and listings (``None``: one page), and the
+        # number of later pages that answer SnapshotChanged.
+        self.bundle_page_size: int | None = None
+        self.listing_page_size: int | None = None
+        self.snapshot_changes = 0
+        self.poll_after_seconds = 0
 
     def secrets_requests(self) -> list[httpx.Request]:
         return [r for r in self.requests if r.url.path.startswith("/v0/secrets/")]
@@ -247,21 +463,32 @@ class FakeSecretsApi:
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        if request.url.path == "/v0/platform/auth/workload/exchange":
+        path = request.url.path
+        if path == "/v0/platform/auth/workload/exchange":
             return self._exchange()
-        if self.replies:
-            reply = self.replies.pop(0)
+        if request.method == "GET" and path == "/v0/secrets/meta" and not self.meta_replies:
+            # Served from composition_enabled; queued replies are for the requests after it.
+            features = ["composition"] if self.composition_enabled else []
+            return httpx.Response(
+                200, json={"features": features, "limits": {"bundle_entries": 5000}}
+            )
+        queue = self.meta_replies if path == "/v0/secrets/meta" else self.replies
+        if queue:
+            reply = queue.pop(0)
             if isinstance(reply, Exception):
                 raise reply
-            return reply
-        path = request.url.path
+            return public_change_set(request, reply)
+        if path.startswith("/v0/secrets/") and (refusal := contract_refusal(request)):
+            return refusal
         if request.method == "GET" and path == "/v0/secrets/projects":
-            return httpx.Response(200, json={"projects": self.projects, "next_cursor": None})
+            return httpx.Response(200, json={"items": self.projects, "next_cursor": None})
         if request.method == "POST" and path == "/v0/secrets/projects/resolve":
-            answer = resolved(self.credential_kind, self.composition_enabled)
+            answer = resolved(self.credential_kind)
             if self.dev_revision is not None:
                 answer["environments"][0]["environment"]["revision"] = self.dev_revision
             return httpx.Response(200, json=answer)
+        if request.method == "POST" and path == "/v0/secrets/revisions":
+            return self._revisions(json.loads(request.content))
         if request.method == "POST" and path == "/v0/secrets/projects":
             return self._create_project(json.loads(request.content))
         if request.method == "POST" and path.endswith("/environments"):
@@ -271,10 +498,7 @@ class FakeSecretsApi:
         if request.method == "GET" and path == "/v0/platform/accounts":
             return httpx.Response(200, json={"items": self.accounts, "next_cursor": None})
         if request.method == "POST" and path == "/v0/secrets/bundle":
-            answer = bundle_answer(self.entries, json.loads(request.content))
-            if self.dev_revision is not None:
-                answer["revision"] = {DEV_REF: self.dev_revision}
-            return httpx.Response(200, json=answer)
+            return self._bundle(json.loads(request.content))
         if request.method == "POST" and path == "/v0/secrets/describe":
             if self.secret is None:
                 return api_error(404, "NotFound", "Not found.")
@@ -293,6 +517,7 @@ class FakeSecretsApi:
                     "version": body["version"],
                     "kind": "literal",
                     "value": value,
+                    "expanded": False,
                 },
             )
         if request.method == "POST" and path == "/v0/secrets/change-sets":
@@ -300,7 +525,7 @@ class FakeSecretsApi:
         if request.method == "POST" and path == "/v0/secrets/versions":
             return self._versions(json.loads(request.content))
         if request.method == "GET" and path == "/v0/secrets/change-sets":
-            return httpx.Response(200, json={"change_sets": self.change_sets, "next_cursor": None})
+            return httpx.Response(200, json={"items": self.change_sets, "next_cursor": None})
         if request.method == "GET" and path.startswith("/v0/secrets/change-sets/"):
             found = self.details.get(path.rsplit("/", 1)[-1])
             if found is None:
@@ -333,12 +558,19 @@ class FakeSecretsApi:
         if not dry_run:
             assert isinstance(key, str) and len(key) == 36, "an apply needs an idempotency key"
             if key in self.applied:
-                return httpx.Response(200, json={**self.applied[key], "replayed": True})
+                # A replay: the first status and body, with replayed true.
+                return httpx.Response(201, json={**self.applied[key], "replayed": True})
         else:
             assert "idempotency_key" not in body
+        assert body.get("client", {}).get("name") == "rvs", body.get("client")
         expected = body.get("expected_revision")
         if expected is not None and expected != self.revision:
-            return api_error(409, "RevisionConflict", current_revision=self.revision)
+            return api_error(
+                409,
+                "RevisionConflict",
+                reason="revision_mismatch",
+                current_revision=self.revision,
+            )
         results = [self._item(ordinal, item, dry_run) for ordinal, item in enumerate(body["items"])]
         for found in results:
             if isinstance(found, httpx.Response):
@@ -348,8 +580,8 @@ class FakeSecretsApi:
             "change_set": None,
             "dry_run": dry_run,
             "replayed": False,
-            "revision": self.revision,
-            "items": items,
+            "base_revision": self.revision,
+            "items": [public_item(item) for item in items],
         }
         if dry_run:
             if self.on_dry_run is not None:
@@ -371,6 +603,49 @@ class FakeSecretsApi:
             self.fail_after_apply -= 1
             raise httpx.ReadError("connection reset after the write")
         return httpx.Response(201, json=answer)
+
+    # ── values ────────────────────────────────────────────────────────────────
+
+    def _bundle(self, body: dict[str, Any]) -> httpx.Response:
+        revision = self.dev_revision if self.dev_revision is not None else 7
+        if body.get("cursor") and self.snapshot_changes:
+            self.snapshot_changes -= 1
+            return api_error(409, "SnapshotChanged", revision={DEV_REF: revision})
+        answer = bundle_answer(
+            self.entries, body, page_size=self.bundle_page_size, revision=revision
+        )
+        if body.get("if_none_match") == answer["etag"]:
+            return httpx.Response(
+                200,
+                json={"not_modified": True, "etag": answer["etag"], "revision": answer["revision"]},
+            )
+        return httpx.Response(200, json=answer)
+
+    def _revisions(self, body: dict[str, Any]) -> httpx.Response:
+        items = []
+        for target in body["targets"]:
+            if target["project"] not in {PROJECT_REF, "payments-api", "platform/payments-api"}:
+                continue
+            wanted = target.get("environments")
+            environments = []
+            for item in ENVIRONMENTS:
+                if wanted is not None and not {item["ref"], item["slug"]} & set(wanted):
+                    continue
+                revision = item["revision"]
+                if item["ref"] == DEV_REF and self.dev_revision is not None:
+                    revision = self.dev_revision
+                environments.append(
+                    {"ref": item["ref"], "slug": item["slug"], "revision": revision}
+                )
+            items.append(
+                {
+                    "project": {"ref": PROJECT_REF, "name": "payments-api"},
+                    "environments": environments,
+                }
+            )
+        return httpx.Response(
+            200, json={"items": items, "poll_after_seconds": self.poll_after_seconds}
+        )
 
     def _folder_item(self, base: dict[str, Any], item: dict[str, Any], dry_run: bool) -> Any:
         path = item["path"]
@@ -532,7 +807,7 @@ class FakeSecretsApi:
 
     def _versions(self, body: dict[str, Any]) -> httpx.Response:
         if self.history is not None:
-            return httpx.Response(200, json={"versions": self.history, "next_cursor": None})
+            return httpx.Response(200, json={"items": self.history, "next_cursor": None})
         found = self.stored.get((body["path"], body["key"].lower()))
         if found is None:
             return api_error(404, "NotFound", "Not found.")
@@ -551,7 +826,7 @@ class FakeSecretsApi:
         ]
         versions.reverse()
         return httpx.Response(
-            200, json={"versions": versions[: body.get("limit", 50)], "next_cursor": None}
+            200, json={"items": versions[: body.get("limit", 50)], "next_cursor": None}
         )
 
     def _revert(self, ref: str, body: dict[str, Any]) -> httpx.Response:
@@ -562,13 +837,14 @@ class FakeSecretsApi:
             return api_error(409, "RevertConflict", ordinals=self.revert_conflict)
         dry_run = body.get("dry_run") is True
         assert dry_run or len(body.get("idempotency_key", "")) == 36
+        assert body.get("client") == {"name": "rvs", "action": "revert"}, body.get("client")
         items = [
             {
                 "ordinal": item["ordinal"],
                 "op": item["op"],
                 "path": item["path"],
                 "key": item["key"],
-                "result": "rollback",
+                "outcome": "rolled_back",
                 "before_version": item["after_version"],
                 "after_version": (item["after_version"] or 0) + 1,
             }
@@ -578,7 +854,7 @@ class FakeSecretsApi:
             "change_set": None,
             "dry_run": dry_run,
             "replayed": False,
-            "revision": self.revision,
+            "base_revision": self.revision,
             "items": items,
         }
         if not dry_run:
@@ -601,6 +877,7 @@ class FakeSecretsApi:
         for entry in answer["environments"]:
             restricted = entry["environment"]["restricted"]
             entry["access"]["value_read"] = entry["access"]["value_write"] = not restricted
+        answer["replayed"] = False
         return httpx.Response(201, json=answer)
 
     def _create_environment(self, project_ref: str, body: dict[str, Any]) -> httpx.Response:
@@ -611,23 +888,39 @@ class FakeSecretsApi:
             "se_q2345678", body["slug"], body["tier"], restricted=body["tier"] == "production"
         )
         created["name"] = body["name"]
-        return httpx.Response(201, json={"environment": created})
+        return httpx.Response(201, json={"environment": created, "replayed": False})
 
     def _listing(self, body: dict[str, Any]) -> httpx.Response:
         if body["path"] != "/" and not any(
             folder["path"] == body["path"] for folder in self.listed_folders
         ):
             return api_error(404, "NotFound", "Not found.")
+        if body.get("cursor") and self.snapshot_changes:
+            self.snapshot_changes -= 1
+            return api_error(409, "SnapshotChanged", revision={DEV_REF: self.revision})
         dev = ENVIRONMENTS[0]
+        # Comments' first lines come only when asked for, as the service sends them.
+        secrets = [
+            {
+                name: value
+                for name, value in secret.items()
+                if name != "comment_first_line" or body.get("comments") == "first_line"
+            }
+            for secret in self.listed_secrets
+        ]
+        start = int(str(body["cursor"]).removeprefix("lc-")) if body.get("cursor") else 0
+        size = self.listing_page_size
+        end = len(secrets) if size is None else min(len(secrets), start + size)
         return httpx.Response(
             200,
             json={
                 "environment": dict(dev),
                 "path": body["path"],
                 "folder": {"ref": "sf_root2345", "path": body["path"]},
-                "revision": self.revision,
+                "revision": {DEV_REF: self.revision},
                 "folders": self.listed_folders,
-                "secrets": self.listed_secrets,
+                "items": secrets[start:end],
+                "next_cursor": f"lc-{end}" if end < len(secrets) else None,
                 "includes": [] if body.get("includes") is False else self.listed_includes,
             },
         )

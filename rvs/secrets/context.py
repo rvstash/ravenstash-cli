@@ -77,6 +77,24 @@ def obj(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _first_text(item: dict[str, Any], *fields: str) -> str | None:
+    for field in fields:
+        value = item.get(field)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def account_handle(account: dict[str, Any]) -> str | None:
+    """A project's account as the server names it: ``handle``, else the older ``name``."""
+    return _first_text(account, "handle", "name")
+
+
+def account_type(account: dict[str, Any]) -> str | None:
+    """A project's account type: ``type``, else the older ``kind``."""
+    return _first_text(account, "type", "kind")
+
+
 def project_label(resolved: dict) -> str:
     """``NAMESPACE/NAME`` of a resolved project, as the server names it now."""
     project = obj(resolved.get("project"))
@@ -99,8 +117,9 @@ def learn(context: ErrorContext, resolved: dict) -> None:
     project = obj(resolved.get("project"))
     account = obj(project.get("account"))
     namespace = obj(project.get("namespace"))
-    if isinstance(account.get("name"), str):
-        context.account = account["name"]
+    handle = account_handle(account)
+    if handle is not None:
+        context.account = handle
     if isinstance(project.get("name"), str):
         context.project = project["name"]
     if isinstance(namespace.get("name"), str):
@@ -136,7 +155,7 @@ def link_summary(link_directory: Path, resolved: dict, entry: dict, path: str) -
     project = obj(resolved.get("project"))
     account = obj(project.get("account"))
     environment = environment_of(entry)
-    account_line = f"{account.get('name') or 'unknown'} ({account.get('ref') or '?'})"
+    account_line = f"{account_handle(account) or 'unknown'} ({account.get('ref') or '?'})"
     environment_line = (
         f"{environment.get('slug')} ({environment.get('tier')}, {environment.get('ref')})"
     )
@@ -224,8 +243,10 @@ class ProjectNames:
         return self.slug(ref) or ref
 
     def composition_enabled(self) -> bool:
-        """Whether the server accepts templates and includes; an absent flag means no."""
-        return self.answer().get("composition_enabled") is True
+        """Whether the server accepts templates and includes: ``composition`` in ``/meta``."""
+        from .api import COMPOSITION_FEATURE
+
+        return COMPOSITION_FEATURE in self.api.features()
 
 
 def project_names(context: ErrorContext, api: SecretsApi, selection: Selection) -> ProjectNames:
@@ -263,6 +284,7 @@ def connect(
     )
     if acting.name:
         context.account = acting.name
+    context.account_ref = acting.ref
     return SecretsApi.for_profile(credential.profile, account_ref=acting.ref)
 
 

@@ -41,6 +41,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 VECTORS = json.loads((FIXTURES / "reference-grammar.json").read_text(encoding="utf-8"))
 CHANGE_SETS = "/v0/secrets/change-sets"
 RESOLVE = "/v0/secrets/projects/resolve"
+META = "/v0/secrets/meta"
 NOT_ENABLED = "Templates and includes are not enabled on this server yet."
 
 
@@ -70,10 +71,6 @@ BOX_CHARACTERS = frozenset("┃│┏┓┗┛┡┩└┘━─┳╇┻┴╋�
 def one_line(text: str) -> str:
     """The words of *text* on one line, without the box characters of tables."""
     return " ".join(word for word in text.split() if not set(word) <= BOX_CHARACTERS)
-
-
-def enabled() -> httpx.Response:
-    return httpx.Response(200, json=resolved(composition_enabled=True))
 
 
 def preview(*items: dict) -> httpx.Response:
@@ -213,7 +210,7 @@ def test_set_template_checks_the_grammar_and_sends_the_kind(token: FakeSecretsAp
     result = invoke("set", "DB_URL", "--template", "--stdin", *SELECT, input=text)
 
     assert result.exit_code == 0, result.output
-    assert paths(token) == [RESOLVE, CHANGE_SETS]
+    assert paths(token) == [META, CHANGE_SETS]
     [body] = bodies(token, CHANGE_SETS)
     assert body["items"] == [
         {"op": "secret.set", "path": "/", "key": "DB_URL", "value": text, "kind": "template"}
@@ -255,7 +252,8 @@ def test_templates_need_composition_on_the_server(token: FakeSecretsApi, flag: b
     assert result.exit_code == 1
     error = stderr_json(result)
     assert (error["code"], error["message"]) == ("CompositionNotEnabled", NOT_ENABLED)
-    assert paths(token) == [RESOLVE]
+    # The server's features are read before anything else.
+    assert paths(token) == [META]
 
 
 def test_a_new_literal_value_says_the_template_became_a_literal(token: FakeSecretsApi) -> None:
@@ -298,7 +296,6 @@ def test_a_template_kept_as_a_template_needs_no_notice(token: FakeSecretsApi) ->
 
 def test_a_refused_template_names_its_missing_target_by_slug(token: FakeSecretsApi) -> None:
     token.replies += [
-        enabled(),
         api_error(
             422,
             "ReferenceTargetMissing",
@@ -383,14 +380,16 @@ def test_no_expand_needs_plain(token: FakeSecretsApi) -> None:
     assert token.requests == []
 
 
-def test_an_earlier_version_with_no_expand_says_so(token: FakeSecretsApi) -> None:
+@pytest.mark.parametrize("no_expand", [[], ["--no-expand"]])
+def test_an_earlier_version_is_printed_as_stored(token: FakeSecretsApi, no_expand) -> None:
     token.versions = {2: "${A}"}
 
-    result = invoke("get", "A", "--plain", "--version", "2", "--no-expand", *SELECT)
+    result = invoke("get", "A", "--plain", "--version", "2", *no_expand, *SELECT)
 
     assert result.exit_code == 0, result.output
     assert result.stdout == "${A}"
-    assert bodies(token, "/v0/secrets/versions/value")[0]["expand"] is False
+    # The service expands only the current version; an earlier one is sent as stored.
+    assert "expand" not in bodies(token, "/v0/secrets/versions/value")[0]
 
 
 def test_list_and_masked_get_send_no_includes(token: FakeSecretsApi) -> None:
@@ -569,11 +568,9 @@ def test_list_json_carries_the_reference_crossing(token: FakeSecretsApi) -> None
 def test_include_results_pass_on_the_keys_a_change_removes() -> None:
     from rvs.secrets import changes
 
-    item = {
-        "ordinal": 0,
-        "op": "include.remove",
-        "path": "/",
-        "result": "remove_include",
+    include = {
+        "source": {"environment": STAGING_REF, "path": "/shared"},
+        "before_position": 0,
         "keys_visible": [],
         "keys_visible_count": 0,
         "keys_winner_changed": ["SHARED"],
@@ -581,11 +578,20 @@ def test_include_results_pass_on_the_keys_a_change_removes() -> None:
         "keys_removed": ["ONLY_THERE"],
         "keys_removed_count": 3,
     }
+    item = {
+        "ordinal": 0,
+        "op": "include.remove",
+        "path": "/",
+        "outcome": "include_removed",
+        "include": include,
+        "future_field": 1,
+    }
 
-    shown = changes._item_json(item)
+    shown = changes.item_json(item)
 
-    assert (shown["keys_removed"], shown["keys_removed_count"]) == (["ONLY_THERE"], 3)
-    assert shown["keys_winner_changed"] == ["SHARED"]
+    assert shown["outcome"] == "include_removed"
+    assert shown["include"] == include
+    assert "future_field" not in shown
 
 
 def test_list_json_names_sources_and_includes(composed: FakeSecretsApi) -> None:
@@ -729,7 +735,8 @@ def test_a_delete_blocked_by_dependents_lists_them(token: FakeSecretsApi) -> Non
         "DB_HOST is used by references or includes: dev:/api DB_URL. Remove them in the same "
         "change, or first."
     )
-    assert error["details"]["items"][0]["dependents_count"] == 1
+    [item] = error["details"]["items"]
+    assert (item["outcome"], item["problem"]["dependents_count"]) == ("rejected", 1)
 
 
 def test_a_folder_delete_blocked_by_dependents_names_the_folder(token: FakeSecretsApi) -> None:
@@ -785,7 +792,7 @@ def test_import_references_template_sends_templates_only_for_references(
     result = invoke("import", "secrets.env", "--references", "template", "--yes", *SELECT)
 
     assert result.exit_code == 0, result.output
-    assert paths(token) == [RESOLVE, CHANGE_SETS, CHANGE_SETS]
+    assert paths(token) == [META, CHANGE_SETS, CHANGE_SETS]
     for body in bodies(token, CHANGE_SETS):
         assert body["items"] == [
             {
@@ -809,6 +816,7 @@ def test_import_references_literal_sends_no_kind(
 
     assert result.exit_code == 0, result.output
     assert RESOLVE not in paths(token)
+    assert META not in paths(token)
     assert all("kind" not in item for item in bodies(token, CHANGE_SETS)[0]["items"])
 
 
@@ -821,7 +829,7 @@ def test_import_references_template_needs_composition(
 
     assert result.exit_code == 1
     assert NOT_ENABLED in result.stderr
-    assert paths(token) == [RESOLVE]
+    assert paths(token) == [META]
 
 
 def test_invalid_templates_are_listed_and_nothing_is_applied(
@@ -844,7 +852,7 @@ def test_invalid_templates_are_listed_and_nothing_is_applied(
         }
         for ordinal, key in enumerate(keys)
     ]
-    token.replies += [enabled(), preview(*items)]
+    token.replies += [preview(*items)]
 
     result = invoke("import", "secrets.env", "--references", "template", "--dry-run", *SELECT)
 
@@ -858,7 +866,6 @@ def test_invalid_templates_are_listed_and_nothing_is_applied(
 
 def test_one_invalid_template_gets_its_copy(token: FakeSecretsApi, template_file: Path) -> None:
     token.replies += [
-        enabled(),
         preview(
             {
                 "ordinal": 0,
@@ -938,7 +945,7 @@ def test_include_add_applies_one_change_set_without_a_question(token: FakeSecret
     )
 
     assert result.exit_code == 0, result.output
-    assert paths(token) == [RESOLVE, CHANGE_SETS]
+    assert paths(token) == [META, CHANGE_SETS]
     [body] = bodies(token, CHANGE_SETS)
     assert body["dry_run"] is False
     assert body["message"] == "share logging"
@@ -1070,7 +1077,8 @@ def test_include_refusals_have_their_copy(
 
 def test_a_missing_source_folder_is_named(token: FakeSecretsApi) -> None:
     token.replies += [
-        enabled(),
+        # The project, to name the source environment by its slug.
+        httpx.Response(200, json=resolved()),
         api_error(422, "IncludeInvalid", ordinals=[0], reason="source_not_found"),
     ]
 
@@ -1084,7 +1092,6 @@ def test_a_missing_source_folder_is_named(token: FakeSecretsApi) -> None:
 
 def test_an_unreadable_source_environment_is_named(token: FakeSecretsApi) -> None:
     token.replies += [
-        enabled(),
         api_error(403, "IncludeSourceNotReadable", ordinals=[0], environment_refs=[PROD_REF]),
     ]
 
@@ -1264,7 +1271,7 @@ def describe(status: int, code: str, *, key: str | None = None, **details: objec
         ),
         (
             422,
-            "ValidationError",
+            "ValidationFailed",
             None,
             {"reason": "composition_disabled", "ordinals": [0]},
             NOT_ENABLED,

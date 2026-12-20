@@ -72,7 +72,7 @@ def test_set_reads_stdin_drops_line_ends_and_applies_once(token: FakeSecretsApi)
         "environment": "dev",
         "environment_source": "flag",
         "dry_run": False,
-        "client_label": "cli",
+        "client": {"name": "rvs", "action": "set"},
         "items": [{"op": "secret.set", "path": "/", "key": "DB_PASSWORD", "value": PLANTED}],
     }
     assert token.current("DB_PASSWORD") == PLANTED
@@ -354,10 +354,11 @@ def test_set_json_names_the_change_set_never_the_value(token: FakeSecretsApi) ->
         "revision": 8,
         "items": [
             {
+                "ordinal": 0,
                 "op": "secret.set",
                 "path": "/",
                 "key": "DB_PASSWORD",
-                "result": "create",
+                "outcome": "created",
                 "before_version": None,
                 "after_version": 1,
                 "after_kind": "literal",
@@ -563,10 +564,11 @@ def test_delete_json_lists_the_items(token: FakeSecretsApi) -> None:
     assert shown["revision"] == 8
     assert shown["items"] == [
         {
+            "ordinal": 0,
             "op": "secret.delete",
             "path": "/",
             "key": "A",
-            "result": "delete",
+            "outcome": "deleted",
             "before_version": 1,
             "after_version": 2,
         }
@@ -711,8 +713,8 @@ def change_set(ref: str, **overrides: object) -> dict:
     found = {
         "ref": ref,
         "environment": {"ref": DEV_REF, "slug": "dev"},
-        "source": "cli",
-        "client_label": "import",
+        "source": "api",
+        "client": {"name": "rvs", "action": "import"},
         "actor": {"type": "user", "ref": "us_23456789", "label": "alice"},
         "credential_kind": "cli_session",
         "item_count": 2,
@@ -732,7 +734,7 @@ def detail(ref: str) -> dict:
                 "op": "secret.set",
                 "path": "/",
                 "key": "A",
-                "result": "create",
+                "outcome": "created",
                 "before_version": None,
                 "after_version": 1,
             },
@@ -741,7 +743,7 @@ def detail(ref: str) -> dict:
                 "op": "secret.delete",
                 "path": "/api",
                 "key": "B",
-                "result": "delete",
+                "outcome": "deleted",
                 "before_version": 3,
                 "after_version": 4,
             },
@@ -765,7 +767,7 @@ def test_change_list_names_the_environment_by_ref(token: FakeSecretsApi) -> None
         "limit": "20",
     }
     assert "sc_c2345678" in result.stdout and "reverts sc_b2345678" in result.stdout
-    assert "cli (import)" in result.stdout
+    assert "api (rvs import)" in result.stdout
 
 
 def test_change_list_json(token: FakeSecretsApi) -> None:
@@ -779,8 +781,8 @@ def test_change_list_json(token: FakeSecretsApi) -> None:
             {
                 "ref": "sc_b2345678",
                 "environment": {"ref": DEV_REF, "slug": "dev"},
-                "source": "cli",
-                "client_label": "import",
+                "source": "api",
+                "client": {"name": "rvs", "action": "import"},
                 "actor": {"type": "user", "ref": "us_23456789", "label": "alice"},
                 "credential_kind": "cli_session",
                 "item_count": 2,
@@ -823,7 +825,7 @@ def test_change_show_json_has_the_items(token: FakeSecretsApi) -> None:
         "ref",
         "environment",
         "source",
-        "client_label",
+        "client",
         "actor",
         "credential_kind",
         "item_count",
@@ -840,7 +842,7 @@ def test_change_show_json_has_the_items(token: FakeSecretsApi) -> None:
         "op": "secret.delete",
         "path": "/api",
         "key": "B",
-        "result": "delete",
+        "outcome": "deleted",
         "before_version": 3,
         "after_version": 4,
     }
@@ -876,8 +878,9 @@ def test_revert_previews_then_writes_a_new_change_set(token: FakeSecretsApi) -> 
     # The dry run carries a key too (ignored there); the apply gets its own.
     assert len(preview_key) == len(key) == 36
     assert preview_key != key
-    assert sent[0] == {"dry_run": True, "message": "undo"}
-    assert sent[1] == {"dry_run": False, "message": "undo"}
+    client = {"name": "rvs", "action": "revert"}
+    assert sent[0] == {"dry_run": True, "message": "undo", "client": client}
+    assert sent[1] == {"dry_run": False, "message": "undo", "client": client}
     assert "Reverted sc_b2345678 in dev with change set sc_z2345678 (2 items)." in result.stdout
 
 
@@ -952,7 +955,7 @@ PREVIEWING = {
     [
         ("missing", "NotFound", "missing"),
         ("conflict", "LockedSecret", "LockedSecret"),
-        ("invalid", "ValidationError", "value_too_large"),
+        ("invalid", "ValidationFailed", "value_too_large"),
     ],
 )
 @pytest.mark.parametrize("command", sorted(PREVIEWING))
@@ -983,7 +986,7 @@ def test_a_refused_preview_item_stops_before_the_question(
 
 @pytest.mark.parametrize(
     ("result", "code"),
-    [("missing", "NotFound"), ("conflict", "LockedSecret"), ("invalid", "ValidationError")],
+    [("missing", "NotFound"), ("conflict", "LockedSecret"), ("invalid", "ValidationFailed")],
 )
 @pytest.mark.parametrize("command", ["delete", "rollback", "revert"])
 def test_a_refused_preview_item_has_its_code_in_json(
@@ -1012,9 +1015,16 @@ def test_a_refused_import_preview_item_has_its_code_in_json(
 
     assert answer.exit_code == 1, answer.output
     error = stderr_json(answer)
-    assert error["code"] == "ValidationError"
+    # The item's problem names the service's code; rvs reports the public name.
+    assert error["code"] == "ValidationFailed"
     assert error["details"]["items"] == [
-        {"path": "/", "key": "A", "result": "invalid", "reason": "value_too_large"}
+        {
+            "path": "/",
+            "key": "A",
+            "outcome": "rejected",
+            "reason": "value_too_large",
+            "problem": {"code": "ValidationError", "type": "value_too_large"},
+        }
     ]
     assert len(token.secrets_requests()) == 1
 
@@ -1035,7 +1045,7 @@ def test_import_previews_and_applies_one_change_set(token: FakeSecretsApi, env_f
     assert result.exit_code == 0, result.output
     preview, applied = token.change_set_bodies()
     assert preview["dry_run"] is True and "idempotency_key" not in preview
-    assert preview["client_label"] == applied["client_label"] == "import"
+    assert preview["client"] == applied["client"] == {"name": "rvs", "action": "import"}
     assert applied["message"] == "rvs secrets import"
     assert applied["expected_revision"] == 7
     assert applied["items"] == [
@@ -1144,7 +1154,7 @@ def test_import_dry_run_json(token: FakeSecretsApi, env_file: Path) -> None:
     assert result.exit_code == 1
     shown = stdout_json(result)
     assert shown["dry_run"] is True and shown["change_set"] is None
-    assert [item["result"] for item in shown["items"]] == ["update", "create"]
+    assert [item["outcome"] for item in shown["items"]] == ["updated", "created"]
     assert stderr_json(result)["code"] == "ConflictPolicyRequired"
 
 
@@ -1274,7 +1284,7 @@ def _encoded_size(values: list[str]) -> int:
         selection,
         _import_items(values),
         dry_run=False,
-        label=changes.IMPORT_LABEL,
+        action="import",
         message=commands.IMPORT_MESSAGE,
         expected_revision=7,
     )

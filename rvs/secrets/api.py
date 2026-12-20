@@ -6,8 +6,14 @@ access token, or an automation token), a CI workload session exchanged from
 ``RVS_WORKLOAD``, or the profile's signed-in session, with ``RVS_AUTH`` pinning
 the source. URLs carry only references, ``account_ref``, and paging; names,
 keys, folder paths, and values travel in JSON bodies.
+
+Paged reads follow ``next_cursor`` to the end. A bundle or a listing is pinned
+to the revisions its first page saw; when a write lands between pages the
+service answers ``SnapshotChanged`` and the read starts again from the first
+page. Answers may carry fields and values rvs does not know; they are ignored.
 """
 
+import dataclasses
 import os
 import re
 import uuid
@@ -15,11 +21,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..api import secrets_path
-from .errors import KEY_INVALID, invalid_response, usage_error
+from .errors import KEY_INVALID, SNAPSHOT_CHANGED, invalid_response, usage_error
 
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from ..client import ApiClient
     from .selection import Selection
@@ -32,11 +38,19 @@ TOKEN_KINDS = (
     ("rvs_oat", "workload"),
 )
 CLI_SESSION = "cli_session"
+# What rvs says it is in the audit record of a change set or a bundle read.
+CLIENT_NAME = "rvs"
 PAGE_LIMIT = 100
 DEFAULT_PAGE_LIMIT = 50
 MAX_PICKER_PROJECTS = 100
 MAX_BUNDLE_PATHS = 20
 MAX_BUNDLE_KEYS = 50
+# A paged bundle or listing starts again after ``SnapshotChanged`` this many times.
+MAX_SNAPSHOT_RESTARTS = 3
+# A paged read that yields this many pages without ending is treated as broken.
+MAX_PAGES = 1_000
+# The optional feature that accepts templates and includes (``GET /meta``).
+COMPOSITION_FEATURE = "composition"
 # Secret names, values, and comments as the service accepts them.
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,254}$")
 MAX_VALUE_BYTES = 65_536
@@ -78,8 +92,21 @@ def current_credential(profile: str | None = None) -> Credential:
 
 
 def new_idempotency_key() -> str:
-    """Return a fresh idempotency key: a hyphenated UUID4."""
+    """Return a fresh idempotency key: a hyphenated UUID4.
+
+    One key names one logical write. Every retry of that request sends the same
+    body, so the service replays the first answer instead of writing twice; a
+    changed body gets a new key.
+    """
     return str(uuid.uuid4())
+
+
+def client_body(action: str | None = None) -> dict[str, str]:
+    """What rvs declares it is and does, for the audit: ``{"name": "rvs", "action": ...}``."""
+    body = {"name": CLIENT_NAME}
+    if action:
+        body["action"] = action
+    return body
 
 
 def selection_body(selection: Selection) -> dict[str, Any]:
@@ -94,27 +121,36 @@ def selection_body(selection: Selection) -> dict[str, Any]:
 def bundle_body(
     selection: Selection,
     *,
-    client_action: str,
+    action: str,
     recursive: bool,
     keys: Sequence[str] | None = None,
     includes: bool = True,
     expand: bool = True,
+    cursor: str | None = None,
+    if_none_match: str | None = None,
 ) -> dict[str, Any]:
-    """A bundle read of the selected folders; ``client_action`` is recorded in audit.
+    """One page of a bundle read of the selected folders; ``action`` is recorded in audit.
 
     ``includes`` adds the keys of the folders each selected folder includes;
     ``expand`` replaces the references of templates with their targets' values.
+    ``cursor`` asks for a later page; ``if_none_match`` (a page's ETag) gets
+    ``not_modified`` instead of values when nothing the page covers changed.
     """
-    return {
+    body: dict[str, Any] = {
         **selection_body(selection),
         "paths": list(selection.paths),
         "recursive": recursive,
         "includes": includes,
         "expand": expand,
-        "keys": list(keys) if keys is not None else None,
-        "shape": "entries",
-        "client_action": client_action,
+        "client": client_body(action),
     }
+    if keys is not None:
+        body["keys"] = list(keys)
+    if cursor is not None:
+        body["cursor"] = cursor
+    if if_none_match is not None:
+        body["if_none_match"] = if_none_match
+    return body
 
 
 def secret_body(selection: Selection, key: str) -> dict[str, Any]:
@@ -131,12 +167,18 @@ class BundleEntry:
 
 @dataclass(frozen=True)
 class Bundle:
-    """A bundle read: entries, environment and project, and every visited revision."""
+    """A bundle read: entries, environment and project, and every visited revision.
+
+    ``etag`` names the first page; a read sent with it as ``if_none_match``
+    returns ``not_modified`` (and no entries) while nothing it covers changed.
+    """
 
     entries: tuple[BundleEntry, ...]
     environment: dict[str, Any]
     revision: dict[str, Any]
     project: dict[str, Any] = field(default_factory=dict[str, Any])
+    etag: str | None = None
+    not_modified: bool = False
 
     @property
     def environment_slug(self) -> str | None:
@@ -145,7 +187,7 @@ class Bundle:
 
     @property
     def environment_ref(self) -> str | None:
-        ref = self.environment.get("environment_ref")
+        ref = self.environment.get("ref")
         return ref if isinstance(ref, str) and ref else None
 
     @property
@@ -179,9 +221,45 @@ def _is_text(value: str) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class BundlePage:
+    """One page of a bundle answer, checked."""
+
+    bundle: Bundle
+    next_cursor: str | None
+
+
+def _revision_map(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _cursor(payload: dict[str, Any], what: str) -> str | None:
+    cursor = payload.get("next_cursor")
+    if cursor is not None and (not isinstance(cursor, str) or not cursor):
+        raise invalid_response(what)
+    return cursor
+
+
+def parse_bundle_page(payload: dict[str, Any]) -> BundlePage:
+    """Check one bundle page's shape; messages never contain a value."""
+    etag = payload.get("etag")
+    etag = etag if isinstance(etag, str) and etag else None
+    if payload.get("not_modified") is True:
+        bundle = Bundle(
+            entries=(),
+            environment={},
+            revision=_revision_map(payload.get("revision")),
+            etag=etag,
+            not_modified=True,
+        )
+        return BundlePage(bundle, None)
+    bundle = parse_bundle(payload)
+    return BundlePage(bundle, _cursor(payload, "bundle"))
+
+
 def parse_bundle(payload: dict[str, Any]) -> Bundle:
-    """Check a bundle answer's shape; messages never contain a value."""
-    entries = payload.get("entries")
+    """Check a bundle page's entries and names; messages never contain a value."""
+    entries = payload.get("items")
     if not isinstance(entries, list):
         raise invalid_response("bundle")
     parsed: list[BundleEntry] = []
@@ -200,13 +278,14 @@ def parse_bundle(payload: dict[str, Any]) -> Bundle:
             raise invalid_response("bundle")
         parsed.append(BundleEntry(key, value, path))
     environment = payload.get("environment")
-    revision = payload.get("revision")
     project = payload.get("project")
+    etag = payload.get("etag")
     return Bundle(
         entries=tuple(parsed),
         environment=environment if isinstance(environment, dict) else {},
-        revision=revision if isinstance(revision, dict) else {},
+        revision=_revision_map(payload.get("revision")),
         project=project if isinstance(project, dict) else {},
+        etag=etag if isinstance(etag, str) and etag else None,
     )
 
 
@@ -220,12 +299,19 @@ def _object(response: Any) -> dict[str, Any]:
     return payload
 
 
+def _snapshot_changed(exc: Exception) -> bool:
+    from ..client import ApiError
+
+    return isinstance(exc, ApiError) and exc.code == SNAPSHOT_CHANGED
+
+
 class SecretsApi:
     """The routes of secrets management, bound to one client and acting account."""
 
     def __init__(self, client: ApiClient, *, account_ref: str | None = None) -> None:
         self.client = client
         self.account_ref = account_ref
+        self._meta: dict[str, Any] | None = None
 
     @classmethod
     def for_profile(cls, profile: str | None, *, account_ref: str | None = None) -> SecretsApi:
@@ -257,6 +343,32 @@ class SecretsApi:
             )
         )
 
+    # ── what the service offers ───────────────────────────────────────────────
+
+    def meta(self) -> dict[str, Any]:
+        """``GET /meta``: the optional features turned on and the limits; read once."""
+        if self._meta is None:
+            self._meta = _object(self.client.get(secrets_path("meta"), params=self._query()))
+        return self._meta
+
+    def features(self) -> frozenset[str]:
+        """The optional features the service accepts, such as ``composition``."""
+        listed = self.meta().get("features")
+        if not isinstance(listed, list):
+            return frozenset()
+        return frozenset(item for item in listed if isinstance(item, str))
+
+    def revisions(self, project: str, environments: Sequence[str] | None = None) -> dict[str, Any]:
+        """``POST /revisions``: environment revisions for change detection, never a value.
+
+        A project the caller cannot see, and environments it cannot read
+        metadata in, are left out of the answer instead of refused.
+        """
+        target: dict[str, Any] = {"project": project}
+        if environments is not None:
+            target["environments"] = list(environments)
+        return self._lookup("revisions", body={"targets": [target]})
+
     # ── projects and environments ─────────────────────────────────────────────
 
     def projects_page(
@@ -266,7 +378,7 @@ class SecretsApi:
         limit: int = DEFAULT_PAGE_LIMIT,
         cursor: str | None = None,
     ) -> dict[str, Any]:
-        """One page of visible projects: ``{projects[{project, environments}], next_cursor}``."""
+        """One page of visible projects: ``{items[{project, environments}], next_cursor}``."""
         return _object(
             self.client.get(
                 secrets_path("projects"),
@@ -284,12 +396,12 @@ class SecretsApi:
         while True:
             limit = PAGE_LIMIT if max_items is None else min(PAGE_LIMIT, max_items - len(items))
             page = self.projects_page(namespace_ref=namespace_ref, limit=limit, cursor=cursor)
-            entries = page.get("projects")
+            entries = page.get("items")
             if not isinstance(entries, list):
                 raise invalid_response("project list")
             items.extend(item for item in entries if isinstance(item, dict))
-            cursor = page.get("next_cursor")
-            if not isinstance(cursor, str) or not cursor:
+            cursor = _cursor(page, "project list")
+            if cursor is None:
                 return items
             if (max_items is not None and len(items) >= max_items) or cursor in seen:
                 return items[:max_items] if max_items is not None else items
@@ -339,35 +451,109 @@ class SecretsApi:
     # ── metadata and values ───────────────────────────────────────────────────
 
     def listing(self, body: dict[str, Any]) -> dict[str, Any]:
-        return self._lookup("listing", body=body)
+        """A whole folder listing: every page's keys in ``items``; never a value.
+
+        Folders and includes come in full on every page, so they are taken
+        from the first. A write between pages starts the listing again.
+        """
+        for restart in range(MAX_SNAPSHOT_RESTARTS + 1):
+            try:
+                return self._listing_pages(body)
+            except Exception as exc:
+                if not _snapshot_changed(exc) or restart == MAX_SNAPSHOT_RESTARTS:
+                    raise
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _listing_pages(self, body: dict[str, Any]) -> dict[str, Any]:
+        first: dict[str, Any] | None = None
+        items: list[Any] = []
+        cursor: str | None = None
+        seen: set[str] = set()
+        for _ in range(MAX_PAGES):
+            page = self._lookup(
+                "listing", body=body if cursor is None else {**body, "cursor": cursor}
+            )
+            found = page.get("items")
+            if not isinstance(found, list):
+                raise invalid_response("listing")
+            first = first or page
+            items.extend(found)
+            cursor = _cursor(page, "listing")
+            if cursor is None:
+                return {**first, "items": items, "next_cursor": None}
+            if cursor in seen:
+                raise invalid_response("listing")
+            seen.add(cursor)
+        raise invalid_response("listing")
 
     def describe(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._lookup("describe", body=body)
 
     def bundle(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Read values; each attempt that reaches the service is its own audited read."""
+        """Read one page of values; each page that reaches the service is an audited read."""
         return self._lookup("bundle", body=body)
 
     def read_bundle(
         self,
         selection: Selection,
         *,
-        client_action: str,
+        action: str,
         recursive: bool,
         keys: Sequence[str] | None = None,
         includes: bool = True,
         expand: bool = True,
+        if_none_match: str | None = None,
     ) -> Bundle:
-        """One bundle read of the selection, checked."""
-        body = bundle_body(
-            selection,
-            client_action=client_action,
-            recursive=recursive,
-            keys=keys,
-            includes=includes,
-            expand=expand,
-        )
-        return parse_bundle(self.bundle(body))
+        """A whole bundle read of the selection, every page, checked.
+
+        A write between pages answers ``SnapshotChanged``, and the read starts
+        again from the first page. With *if_none_match* (the ``etag`` of an
+        earlier read) a first page that changed nothing returns a bundle with
+        ``not_modified`` set and no entries: nothing was decrypted or audited.
+        """
+
+        def body(cursor: str | None, tag: str | None) -> dict[str, Any]:
+            return bundle_body(
+                selection,
+                action=action,
+                recursive=recursive,
+                keys=keys,
+                includes=includes,
+                expand=expand,
+                cursor=cursor,
+                if_none_match=tag,
+            )
+
+        for restart in range(MAX_SNAPSHOT_RESTARTS + 1):
+            try:
+                return self._bundle_pages(body, if_none_match)
+            except Exception as exc:
+                if not _snapshot_changed(exc) or restart == MAX_SNAPSHOT_RESTARTS:
+                    raise
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _bundle_pages(
+        self, body: Callable[[str | None, str | None], dict[str, Any]], if_none_match: str | None
+    ) -> Bundle:
+        first = parse_bundle_page(self.bundle(body(None, if_none_match)))
+        if first.bundle.not_modified or first.next_cursor is None:
+            return first.bundle
+        entries = list(first.bundle.entries)
+        cursor: str | None = first.next_cursor
+        seen = {cursor}
+        for _ in range(MAX_PAGES):
+            page = parse_bundle_page(self.bundle(body(cursor, None)))
+            # Every page is pinned to the revisions of the first.
+            if page.bundle.not_modified or page.bundle.revision != first.bundle.revision:
+                raise invalid_response("bundle")
+            entries.extend(page.bundle.entries)
+            cursor = page.next_cursor
+            if cursor is None:
+                return dataclasses.replace(first.bundle, entries=tuple(entries))
+            if cursor in seen:
+                raise invalid_response("bundle")
+            seen.add(cursor)
+        raise invalid_response("bundle")
 
     def versions(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._lookup("versions", body=body)
@@ -411,16 +597,21 @@ class SecretsApi:
 
 
 __all__ = [
+    "CLIENT_NAME",
     "CLI_SESSION",
+    "COMPOSITION_FEATURE",
     "Bundle",
     "BundleEntry",
+    "BundlePage",
     "Credential",
     "SecretsApi",
     "bundle_body",
     "check_key",
+    "client_body",
     "current_credential",
     "new_idempotency_key",
     "parse_bundle",
+    "parse_bundle_page",
     "secret_body",
     "selection_body",
 ]

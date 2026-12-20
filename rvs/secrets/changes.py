@@ -3,8 +3,12 @@
 Every write is one change set for one environment. Commands that delete, roll
 back, revert, or import first send a dry run, stop before any question when the
 service refuses an item, ask (or take ``--yes``), and then apply what was
-shown, guarded by the environment revision the dry run saw. Results name keys,
-folders, and versions; they never carry a value.
+shown, guarded by the environment revision the dry run saw (``base_revision``).
+Results name keys, folders, and versions; they never carry a value.
+
+Each item of an answer has a past-tense ``outcome`` (``created``, ``updated``,
+``folder_deleted``, ...) or ``rejected`` with a ``problem`` for an item a dry
+run refuses. Outcomes are an open set: one rvs does not know counts as a change.
 
 Values for `set` come from standard input, a file, or a hidden prompt, never
 from the command line.
@@ -19,15 +23,17 @@ from .api import (
     MAX_COMMENT_CHARACTERS,
     MAX_VALUE_BYTES,
     check_key,
+    client_body,
     new_idempotency_key,
     selection_body,
 )
-from .context import can_prompt
+from .context import can_prompt, obj
 from .errors import (
     INPUT_INVALID,
     NOT_FOUND,
     USAGE_INVALID,
-    VALIDATION_ERROR,
+    VALIDATION_CODES,
+    VALIDATION_FAILED,
     ErrorContext,
     SecretsError,
     invalid_response,
@@ -44,18 +50,32 @@ if TYPE_CHECKING:
     from .selection import Selection
 
 
-CLI_LABEL = "cli"
-IMPORT_LABEL = "import"
 MAX_ITEMS = 1_000
 MAX_MESSAGE_CHARACTERS = 500
 # A hidden prompt reads one line; a terminal may cut a longer one.
 MAX_PROMPT_BYTES = 999
 LISTED = 20
 
-# Dry-run results that stop a command before its question.
-PROBLEM_RESULTS = frozenset({"missing", "conflict", "invalid"})
-# Dry-run results of `secret.set` that mean the key is already stored.
-EXISTING_RESULTS = frozenset({"update", "unchanged", "case_conflict"})
+# Item outcomes as the service names them (past tense).
+CREATED = "created"
+UPDATED = "updated"
+UNCHANGED = "unchanged"
+DELETED = "deleted"
+ROLLED_BACK = "rolled_back"
+INCLUDE_ADDED = "include_added"
+INCLUDE_REMOVED = "include_removed"
+INCLUDE_MOVED = "include_moved"
+REJECTED = "rejected"
+# How rvs sorts a ``rejected`` item by its problem: the key exists in another
+# case, or the target does not exist.
+CASE_CONFLICT = "case_conflict"
+MISSING = "missing"
+_PROBLEM_STATUSES = {"KeyCaseConflict": CASE_CONFLICT, "NotFound": MISSING}
+
+# Dry-run statuses that stop a command before its question.
+PROBLEM_RESULTS = frozenset({MISSING, REJECTED})
+# Dry-run statuses of `secret.set` that mean the key is already stored.
+EXISTING_RESULTS = frozenset({UPDATED, UNCHANGED, CASE_CONFLICT})
 SECRET_OPS = frozenset(
     {"secret.set", "secret.delete", "secret.rename", "secret.restore", "secret.rollback"}
 )
@@ -222,9 +242,37 @@ def read_value(key: str, *, stdin: bool, file: Path | None) -> str:
 # ── change sets ───────────────────────────────────────────────────────────────
 
 
+def outcome(item: dict[str, Any]) -> str | None:
+    """What the item did, as the service says it (past tense); ``None`` when absent."""
+    found = item.get("outcome")
+    return found if isinstance(found, str) and found else None
+
+
+def problem(item: dict[str, Any]) -> dict[str, Any]:
+    """Why a dry run rejects an item: its ``problem`` (code, reason, ...), else empty."""
+    return obj(item.get("problem"))
+
+
+def status(item: dict[str, Any]) -> str | None:
+    """The item's outcome, with a rejected one sorted by its problem.
+
+    ``case_conflict`` (a key stored in another case) and ``missing`` (no such
+    target) are rvs's names for those problems; any other is ``rejected``.
+    """
+    found = outcome(item)
+    if found != REJECTED:
+        return found
+    code = problem(item).get("code")
+    return _PROBLEM_STATUSES.get(code, REJECTED) if isinstance(code, str) else REJECTED
+
+
 @dataclass(frozen=True)
 class ChangeResult:
-    """A change-set answer: the change set (``None`` for a dry run or no-op) and items."""
+    """A change-set answer: the change set (``None`` for a dry run or no-op) and items.
+
+    ``revision`` is the environment revision the items ran against
+    (``base_revision``), which guards the apply after a preview.
+    """
 
     change_set: dict[str, Any] | None
     dry_run: bool
@@ -249,14 +297,15 @@ class ChangeResult:
         return resulting if isinstance(resulting, int) else self.revision
 
     def with_result(self, *results: str) -> list[dict[str, Any]]:
-        return [item for item in self.items if item.get("result") in results]
+        """The items whose :func:`status` is one of *results*."""
+        return [item for item in self.items if status(item) in results]
 
 
 def parse_result(payload: dict[str, Any]) -> ChangeResult:
     """Check a change-set answer's shape."""
     items = payload.get("items")
     change_set = payload.get("change_set")
-    revision = payload.get("revision")
+    revision = payload.get("base_revision")
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise invalid_response()
     if change_set is not None and not isinstance(change_set, dict):
@@ -275,11 +324,15 @@ def change_set_body(
     items: Sequence[dict[str, Any]],
     *,
     dry_run: bool,
-    label: str,
+    action: str,
     message: str | None,
     expected_revision: int | None = None,
 ) -> dict[str, Any]:
-    """A change set for the selected environment; an apply gets a fresh idempotency key."""
+    """A change set for the selected environment; an apply gets a fresh idempotency key.
+
+    *action* is the command, such as ``set`` or ``import``, recorded in the
+    audit as ``client: {"name": "rvs", "action": ...}``.
+    """
     body: dict[str, Any] = {**selection_body(selection), "dry_run": dry_run}
     if not dry_run:
         body["idempotency_key"] = new_idempotency_key()
@@ -287,7 +340,7 @@ def change_set_body(
         body["expected_revision"] = expected_revision
     if message is not None:
         body["message"] = message
-    body["client_label"] = label
+    body["client"] = client_body(action)
     body["items"] = list(items)
     return body
 
@@ -298,15 +351,16 @@ def send(
     items: Sequence[dict[str, Any]],
     *,
     dry_run: bool,
-    label: str = CLI_LABEL,
+    action: str,
     message: str | None = None,
     expected_revision: int | None = None,
 ) -> ChangeResult:
+    """Send one change set; its retries replay under the same idempotency key."""
     body = change_set_body(
         selection,
         items,
         dry_run=dry_run,
-        label=label,
+        action=action,
         message=message,
         expected_revision=expected_revision,
     )
@@ -325,30 +379,37 @@ def item_target(item: dict[str, Any]) -> str:
     return str(path)
 
 
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 def item_reason(item: dict[str, Any]) -> str:
-    """Why the preview refused an item: its code, else its type, never a value."""
-    result = item.get("result")
-    code = item.get("code")
-    if result == "conflict":
-        return code if isinstance(code, str) and code else "conflict"
-    if result == "invalid":
-        if isinstance(code, str) and code:
-            reason = item.get("reason")
-            return f"{code} ({reason})" if isinstance(reason, str) and reason else code
-        kind = item.get("type")
-        return kind if isinstance(kind, str) and kind else "invalid"
-    return str(result)
+    """Why the preview refused an item, never a value.
+
+    A validation problem names what failed (its ``reason`` or ``type``, such
+    as ``path``); any other problem its code, with its reason.
+    """
+    if status(item) == MISSING:
+        return MISSING
+    found = problem(item)
+    code, reason, kind = (
+        _text(found.get("code")),
+        _text(found.get("reason")),
+        _text(found.get("type")),
+    )
+    if code is None or code in VALIDATION_CODES:
+        return reason or kind or code or str(outcome(item) or REJECTED)
+    return f"{code} ({reason})" if reason else code
 
 
 def _problem_code(problems: Sequence[dict[str, Any]]) -> str:
     first = problems[0]
-    if first.get("result") == "missing":
+    if status(first) == MISSING:
         return NOT_FOUND
-    code = first.get("code")
-    if first.get("result") == "conflict":
-        return code if isinstance(code, str) and code else "Conflict"
-    # Templates and includes name their own code; other invalid items are validation errors.
-    return code if isinstance(code, str) and code else VALIDATION_ERROR
+    code = _text(problem(first).get("code"))
+    # Templates and includes name their own code; other refused items fail validation,
+    # which an item problem may name as the service does (ValidationError).
+    return code if code is not None and code not in VALIDATION_CODES else VALIDATION_FAILED
 
 
 def problem_lines(problems: Sequence[dict[str, Any]], limit: int = LISTED) -> list[str]:
@@ -372,7 +433,8 @@ def _composition_problem(item: dict[str, Any], context: ErrorContext) -> str | N
         path=path if isinstance(path, str) and path else context.path,
         subject=None if isinstance(key, str) and key else context.subject,
     )
-    return composition_message(item.get("code"), item, named, reading=False)
+    found = problem(item)
+    return composition_message(found.get("code"), found, named, reading=False)
 
 
 def problems_error(
@@ -386,7 +448,7 @@ def problems_error(
     One item refused for a template or an include gets that refusal's copy.
     """
     folder_not_empty = next(
-        (item for item in problems if item.get("code") == "FolderNotEmpty"), None
+        (item for item in problems if problem(item).get("code") == "FolderNotEmpty"), None
     )
     if folder_not_empty is not None and message is None:
         message = (
@@ -403,9 +465,9 @@ def problems_error(
             {
                 "path": item.get("path"),
                 "key": item.get("key"),
-                "result": item.get("result"),
+                "outcome": outcome(item),
                 "reason": item_reason(item),
-                **{name: item[name] for name in _PROBLEM_DETAILS if item.get(name) is not None},
+                "problem": problem(item) or None,
             }
             for item in problems[:LISTED]
         ]
@@ -429,51 +491,27 @@ def stop_on_problems(
 
 # ── results ───────────────────────────────────────────────────────────────────
 
-# Metadata a change-set item may carry besides its target and versions; never a value.
-_PROBLEM_DETAILS = (
-    "targets",
-    "cycle",
-    "links",
-    "limit",
-    "environment_refs",
-    "dependents",
-    "dependents_count",
-)
+# Metadata a change-set item may carry besides its target and versions; never a
+# value. ``include``, ``counts`` and ``problem`` are objects, passed on as sent.
 _RESULT_EXTRAS = (
-    "stored_key",
-    "code",
-    "type",
-    "reason",
-    "folders",
-    "secrets",
+    "new_key",
+    "new_name",
     "before_kind",
     "after_kind",
-    "source",
-    "position",
-    "before_position",
-    "used_by_count",
-    "keys_visible",
-    "keys_visible_count",
-    "keys_winner_changed",
-    "keys_winner_changed_count",
-    "keys_removed",
-    "keys_removed_count",
-    "targets",
-    "cycle",
-    "links",
-    "limit",
-    "environment_refs",
-    "dependents",
-    "dependents_count",
+    "include",
+    "counts",
+    "problem",
 )
 
 
-def _item_json(item: dict[str, Any]) -> dict[str, Any]:
+def item_json(item: dict[str, Any]) -> dict[str, Any]:
+    """One change-set item for ``--json``: target, outcome, versions, and metadata."""
     shown: dict[str, Any] = {
+        "ordinal": item.get("ordinal"),
         "op": item.get("op"),
         "path": item.get("path"),
         "key": item.get("key"),
-        "result": item.get("result"),
+        "outcome": outcome(item),
         "before_version": item.get("before_version"),
         "after_version": item.get("after_version"),
     }
@@ -514,7 +552,7 @@ def result_json(
         "dry_run": result.dry_run,
         "replayed": result.replayed,
         "revision": result.new_revision,
-        "items": [_item_json(item) for item in (result.items if items is None else items)],
+        "items": [item_json(item) for item in (result.items if items is None else items)],
     }
 
 
@@ -557,9 +595,7 @@ def version_of(item: dict[str, Any]) -> int | None:
 
 
 __all__ = [
-    "CLI_LABEL",
     "EXISTING_RESULTS",
-    "IMPORT_LABEL",
     "MAX_ITEMS",
     "PROBLEM_RESULTS",
     "VALUE_ON_COMMAND_LINE_MESSAGE",
@@ -570,11 +606,15 @@ __all__ = [
     "check_message",
     "check_value_sources",
     "environment_label",
+    "item_json",
+    "outcome",
     "parse_result",
+    "problem",
     "problems_error",
     "read_value",
     "result_json",
     "send",
+    "status",
     "stop_on_problems",
     "version_of",
     "where",

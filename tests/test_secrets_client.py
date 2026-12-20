@@ -297,17 +297,8 @@ def test_a_409_named_projection_pending_is_final_on_secrets_routes(
     assert len(token.secrets_requests()) == 1
 
 
-@pytest.mark.parametrize(
-    "reply",
-    [
-        api_error(403, "SecretsBetaAccessRequired", capability="secrets.beta_access"),
-        api_error(409, "KeyCustodyNotReady"),
-    ],
-)
-def test_beta_access_and_key_custody_refusals_are_never_retried(
-    token: FakeSecretsApi, waits: list[float], reply: httpx.Response
-) -> None:
-    token.replies = [reply]
+def test_beta_access_refusals_are_never_retried(token: FakeSecretsApi, waits: list[float]) -> None:
+    token.replies = [api_error(403, "SecretsBetaAccessRequired", capability="secrets.beta_access")]
 
     with pytest.raises(ApiError):
         _client().post(secrets_path("bundle"), json={}, idempotent=True)
@@ -439,7 +430,8 @@ def _reply_ok(fake: FakeSecretsApi, count: int) -> None:
 def test_every_route_sends_refs_in_the_url_and_names_in_the_body(
     token: FakeSecretsApi,
 ) -> None:
-    _reply_ok(token, 13)
+    _reply_ok(token, 15)
+    token.replies[4] = httpx.Response(200, json={"items": [], "next_cursor": None})
     api = SecretsApi(_client(), account_ref="ac_acme2345")
 
     api.projects_page(namespace_ref="in_abcdefgh", limit=10, cursor="c1")
@@ -448,13 +440,15 @@ def test_every_route_sends_refs_in_the_url_and_names_in_the_body(
     api.create_environment(PROJECT_REF, slug="qa", tier="staging", position=4)
     api.listing({"project": PROJECT_REF, "path": "/api"})
     api.describe({"key": "DB_HOST"})
-    api.bundle({"paths": ["/"], "client_action": "run"})
+    api.bundle({"paths": ["/"], "client": {"name": "rvs", "action": "run"}})
     api.versions({"key": "DB_HOST"})
     api.version_value({"key": "DB_HOST", "version": 2})
     api.change_set({"dry_run": True, "items": []})
     api.change_sets_page(project_ref=PROJECT_REF, environment_ref="se_4nhx8r2w")
     api.change_set_show("sc_23456789")
     api.revert("sc_23456789", {"dry_run": True})
+    api.meta()
+    api.revisions(PROJECT_REF, ["se_4nhx8r2w"])
 
     routes = [(request.method, request.url.path) for request in token.secrets_requests()]
     assert routes == [
@@ -471,7 +465,15 @@ def test_every_route_sends_refs_in_the_url_and_names_in_the_body(
         ("GET", "/v0/secrets/change-sets"),
         ("GET", "/v0/secrets/change-sets/sc_23456789"),
         ("POST", "/v0/secrets/change-sets/sc_23456789/revert"),
+        ("GET", "/v0/secrets/meta"),
+        ("POST", "/v0/secrets/revisions"),
     ]
+    # The acting account travels in the query only, never in a body.
+    for body in token.bodies():
+        assert body is None or "account_ref" not in body
+    assert token.bodies()[-1] == {
+        "targets": [{"project": PROJECT_REF, "environments": ["se_4nhx8r2w"]}]
+    }
     for request in token.secrets_requests():
         assert dict(request.url.params)["account_ref"] == "ac_acme2345"
         target = request.url.raw_path.decode()
@@ -522,8 +524,8 @@ def test_a_change_set_without_a_key_or_dry_run_is_not_resent(
 def test_project_lists_follow_cursors_up_to_the_limit(token: FakeSecretsApi) -> None:
     item = {"project": {"ref": PROJECT_REF}, "environments": []}
     token.replies = [
-        httpx.Response(200, json={"projects": [item, item], "next_cursor": "c1"}),
-        httpx.Response(200, json={"projects": [item, item], "next_cursor": "c2"}),
+        httpx.Response(200, json={"items": [item, item], "next_cursor": "c1"}),
+        httpx.Response(200, json={"items": [item, item], "next_cursor": "c2"}),
     ]
 
     items = SecretsApi(_client()).projects(max_items=3)
@@ -536,9 +538,9 @@ def test_project_lists_follow_cursors_up_to_the_limit(token: FakeSecretsApi) -> 
 def test_project_lists_stop_on_a_repeated_cursor_or_the_last_page(token: FakeSecretsApi) -> None:
     item = {"project": {"ref": PROJECT_REF}, "environments": []}
     token.replies = [
-        httpx.Response(200, json={"projects": [item], "next_cursor": "c1"}),
-        httpx.Response(200, json={"projects": [item], "next_cursor": "c1"}),
-        httpx.Response(200, json={"projects": [item], "next_cursor": None}),
+        httpx.Response(200, json={"items": [item], "next_cursor": "c1"}),
+        httpx.Response(200, json={"items": [item], "next_cursor": "c1"}),
+        httpx.Response(200, json={"items": [item], "next_cursor": None}),
     ]
     api = SecretsApi(_client())
 
@@ -551,7 +553,8 @@ def test_project_lists_stop_on_a_repeated_cursor_or_the_last_page(token: FakeSec
     [
         httpx.Response(200, json=[1, 2]),
         httpx.Response(200, text="not json"),
-        httpx.Response(200, json={"projects": "nope"}),
+        httpx.Response(200, json={"items": "nope"}),
+        httpx.Response(200, json={"items": [], "next_cursor": 7}),
     ],
 )
 def test_invalid_responses_are_refused(token: FakeSecretsApi, reply: httpx.Response) -> None:
@@ -570,9 +573,191 @@ def test_a_bundle_value_that_is_not_text_is_refused(value: str) -> None:
     from rvs.secrets.api import parse_bundle
     from rvs.secrets.errors import SecretsError
 
-    payload = {"entries": [{"key": "A", "value": value, "path": "/"}]}
+    payload = {"items": [{"key": "A", "value": value, "path": "/"}]}
 
     with pytest.raises(SecretsError) as failure:
         parse_bundle(payload)
 
     assert failure.value.code == "InvalidResponse"
+
+
+# ── paged reads ───────────────────────────────────────────────────────────────
+
+
+def _bundle_page(keys: list[str], cursor: str | None, revision: int = 7) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "not_modified": False,
+            "project": {"ref": PROJECT_REF, "name": "payments-api"},
+            "environment": {"ref": "se_4nhx8r2w", "slug": "dev"},
+            "environments": [],
+            "revision": {"se_4nhx8r2w": revision},
+            "etag": f"b2-page{len(keys)}",
+            "count": len(keys),
+            "next_cursor": cursor,
+            "items": [
+                {"key": key, "value": "v", "path": "/", "kind": "literal", "version": 1}
+                for key in keys
+            ],
+            "a_field_from_a_later_release": {"kept": False},
+        },
+    )
+
+
+def _selection():
+    from rvs.secrets.selection import Selection
+
+    return Selection(
+        project=PROJECT_REF,
+        environment="se_4nhx8r2w",
+        environment_source="flag",
+        paths=("/",),
+        path_source="flag",
+    )
+
+
+def test_a_bundle_read_follows_every_page_and_names_the_client(
+    token: FakeSecretsApi, waits: list[float]
+) -> None:
+    token.replies = [_bundle_page(["A", "B"], "p2"), _bundle_page(["C"], None)]
+
+    bundle = SecretsApi(_client()).read_bundle(_selection(), action="export", recursive=False)
+
+    assert [entry.key for entry in bundle.entries] == ["A", "B", "C"]
+    assert bundle.etag == "b2-page2"
+    bodies = token.bodies()
+    assert [body.get("cursor") for body in bodies] == [None, "p2"]
+    assert all(body["client"] == {"name": "rvs", "action": "export"} for body in bodies)
+    assert all("shape" not in body and "client_action" not in body for body in bodies)
+
+
+def test_a_bundle_read_starts_again_after_snapshot_changed(
+    token: FakeSecretsApi, waits: list[float]
+) -> None:
+    token.replies = [
+        _bundle_page(["A"], "p2"),
+        api_error(409, "SnapshotChanged", revision={"se_4nhx8r2w": 8}),
+        _bundle_page(["A2"], "p2", revision=8),
+        _bundle_page(["B2"], None, revision=8),
+    ]
+
+    bundle = SecretsApi(_client()).read_bundle(_selection(), action="run", recursive=True)
+
+    # A 409 is final for the request; the whole read starts again from the first page.
+    assert [entry.key for entry in bundle.entries] == ["A2", "B2"]
+    assert bundle.revision == {"se_4nhx8r2w": 8}
+    assert [body.get("cursor") for body in token.bodies()] == [None, "p2", None, "p2"]
+    assert waits == []
+
+
+def test_a_bundle_read_gives_up_after_three_snapshot_changes(token: FakeSecretsApi) -> None:
+    changed = api_error(409, "SnapshotChanged", revision={"se_4nhx8r2w": 8})
+    token.replies = [item for _ in range(4) for item in (_bundle_page(["A"], "p2"), changed)]
+
+    with pytest.raises(ApiError) as failure:
+        SecretsApi(_client()).read_bundle(_selection(), action="run", recursive=False)
+
+    assert failure.value.code == "SnapshotChanged"
+    assert len(token.secrets_requests()) == 8
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        _bundle_page(["B"], None, revision=9),
+        _bundle_page(["B"], "p2"),
+        httpx.Response(200, json={"not_modified": True, "etag": "b2-x", "revision": {}}),
+    ],
+)
+def test_a_later_bundle_page_must_match_the_first(
+    token: FakeSecretsApi, second: httpx.Response
+) -> None:
+    from rvs.secrets.errors import SecretsError
+
+    token.replies = [_bundle_page(["A"], "p2"), second]
+
+    with pytest.raises(SecretsError) as failure:
+        SecretsApi(_client()).read_bundle(_selection(), action="run", recursive=False)
+
+    assert failure.value.code == "InvalidResponse"
+
+
+def test_a_bundle_read_with_a_matching_etag_is_not_modified(token: FakeSecretsApi) -> None:
+    token.replies = [
+        httpx.Response(
+            200,
+            json={"not_modified": True, "etag": "b2-same", "revision": {"se_4nhx8r2w": 7}},
+        )
+    ]
+
+    bundle = SecretsApi(_client()).read_bundle(
+        _selection(), action="run", recursive=False, if_none_match="b2-same"
+    )
+
+    assert bundle.not_modified and bundle.entries == ()
+    assert bundle.revision == {"se_4nhx8r2w": 7}
+    assert token.bodies()[0]["if_none_match"] == "b2-same"
+
+
+def _listing_page(keys: list[str], cursor: str | None) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "environment": {"ref": "se_4nhx8r2w", "slug": "dev"},
+            "path": "/",
+            "folder": {"ref": "sf_root2345", "path": "/"},
+            "revision": {"se_4nhx8r2w": 7},
+            "folders": [{"ref": "sf_a2345678", "path": "/api", "name": "api"}],
+            "includes": [],
+            "items": [{"key": key} for key in keys],
+            "next_cursor": cursor,
+        },
+    )
+
+
+def test_a_listing_follows_every_page_and_restarts_after_snapshot_changed(
+    token: FakeSecretsApi,
+) -> None:
+    token.replies = [
+        _listing_page(["A"], "l2"),
+        api_error(409, "SnapshotChanged", revision={"se_4nhx8r2w": 8}),
+        _listing_page(["A"], "l2"),
+        _listing_page(["B"], None),
+    ]
+
+    answer = SecretsApi(_client()).listing({"project": PROJECT_REF, "path": "/"})
+
+    assert [item["key"] for item in answer["items"]] == ["A", "B"]
+    assert answer["folders"] == [{"ref": "sf_a2345678", "path": "/api", "name": "api"}]
+    assert [body.get("cursor") for body in token.bodies()] == [None, "l2", None, "l2"]
+
+
+def test_a_listing_that_repeats_a_cursor_is_refused(token: FakeSecretsApi) -> None:
+    from rvs.secrets.errors import SecretsError
+
+    token.replies = [_listing_page(["A"], "l2"), _listing_page(["B"], "l2")]
+
+    with pytest.raises(SecretsError) as failure:
+        SecretsApi(_client()).listing({"project": PROJECT_REF, "path": "/"})
+
+    assert failure.value.code == "InvalidResponse"
+
+
+def test_meta_is_read_once_and_lists_the_features(token: FakeSecretsApi) -> None:
+    token.meta_replies = [
+        httpx.Response(
+            200, json={"features": ["composition", 7, "later"], "limits": {"bundle_entries": 5000}}
+        )
+    ]
+    api = SecretsApi(_client())
+
+    assert api.features() == {"composition", "later"}
+    assert api.features() == {"composition", "later"}
+    assert len(token.secrets_requests()) == 1
+
+
+def test_meta_without_features_offers_none(token: FakeSecretsApi) -> None:
+    token.meta_replies = [httpx.Response(200, json={"limits": {}})]
+
+    assert SecretsApi(_client()).features() == frozenset()

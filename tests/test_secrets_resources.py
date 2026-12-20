@@ -352,7 +352,8 @@ def test_list_json_sorts_folders_first_and_marks_refused_names(listed: FakeSecre
     shown = stdout_json(result)
     assert shown["project"] == PROJECT_REF
     assert shown["environment"] == {"ref": DEV_REF, "slug": "dev"}
-    assert (shown["path"], shown["recursive"], shown["revision"]) == ("/", False, 7)
+    # The revision of every environment the listing visited, as the server sends it.
+    assert (shown["path"], shown["recursive"], shown["revision"]) == ("/", False, {DEV_REF: 7})
     assert shown["folders"] == [
         {"ref": "sf_api23456", "path": "/api"},
         {"ref": "sf_web23456", "path": "/web"},
@@ -679,6 +680,31 @@ def test_project_list_text(projects: FakeSecretsApi) -> None:
     assert "web/storefront" in result.stdout
 
 
+@pytest.mark.parametrize(
+    "account",
+    [
+        {"ref": "ac_acme2345", "name": "acme", "kind": "organization"},
+        {"ref": "ac_acme2345", "handle": "acme", "type": "organization", "later": 1},
+        {"ref": "ac_acme2345", "handle": "acme", "type": "organization", "name": "x", "kind": "y"},
+    ],
+    ids=["name-kind", "handle-type", "both"],
+)
+def test_the_project_s_account_is_read_by_handle_and_type_or_name_and_kind(
+    monkeypatch, token: FakeSecretsApi, account: dict
+) -> None:
+    import secrets_fakes
+
+    monkeypatch.setattr(secrets_fakes, "ACCOUNT", account)
+
+    status = invoke("status", *SELECT, json_output=True)
+    shown = invoke("project", "show", "--project", PROJECT_REF)
+
+    assert status.exit_code == 0, status.output
+    assert stdout_json(status)["project"]["account"] == {"name": "acme", "kind": "organization"}
+    assert shown.exit_code == 0, shown.output
+    assert "acme (organization)" in one_line(shown.stdout)
+
+
 def test_project_show_returns_the_resolve_shape(token: FakeSecretsApi) -> None:
     shown = invoke("project", "show", "--project", "platform/payments-api", json_output=True)
     text = invoke("project", "show", "--project", PROJECT_REF)
@@ -754,7 +780,7 @@ def test_project_create_needs_namespace_and_name(person: FakeSecretsApi) -> None
 
 
 def test_project_create_by_a_token_gets_the_management_copy(token: FakeSecretsApi) -> None:
-    token.replies = [api_error(403, "AccessDenied", required=["project.create"])]
+    token.replies = [api_error(403, "Forbidden", required=["project.create"])]
 
     result = invoke("project", "create", "platform/billing", json_output=True)
 

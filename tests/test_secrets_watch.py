@@ -4,6 +4,7 @@ Change detection is tested against stubs; the restart loop with real
 programs; the command against the in-process fake of the API.
 """
 
+import json
 import os
 import signal
 import sys
@@ -47,13 +48,20 @@ def bundle(revision: dict[str, Any], *entries: tuple[str, str]) -> Bundle:
     )
 
 
-def listing(**revisions: int) -> dict[str, Any]:
+def listing(poll_after: float = 0, **revisions: int) -> dict[str, Any]:
+    """A ``POST /revisions`` answer for the project."""
     refs = {"dev": DEV_REF, "staging": STAGING_REF}
     return {
-        "environments": [
-            {"environment": {"ref": refs[slug], "slug": slug, "revision": revision}}
-            for slug, revision in revisions.items()
-        ]
+        "items": [
+            {
+                "project": {"ref": PROJECT_REF, "name": "payments-api"},
+                "environments": [
+                    {"ref": refs[slug], "slug": slug, "revision": revision}
+                    for slug, revision in revisions.items()
+                ],
+            }
+        ],
+        "poll_after_seconds": poll_after,
     }
 
 
@@ -87,15 +95,39 @@ def test_a_read_without_a_project_cannot_be_watched() -> None:
 
 def test_listed_revisions_skip_what_is_not_an_environment() -> None:
     answer = listing(dev=7, staging=2)
-    answer["environments"] += [
+    answer["items"][0]["environments"] += [
         "junk",
-        {"environment": None},
-        {"environment": {"ref": "se_x", "revision": False}},
+        {"ref": None, "revision": 3},
+        {"ref": "se_x", "revision": False},
     ]
+    answer["items"].insert(0, {"project": {"ref": "sp_other234"}, "environments": []})
 
-    assert watch_mod.listed_revisions(answer) == {DEV_REF: 7, STAGING_REF: 2}
+    listed = watch_mod.listed_revisions(answer, PROJECT_REF)
+
+    assert listed.revisions == {DEV_REF: 7, STAGING_REF: 2}
+    assert listed.slugs == {DEV_REF: "dev", STAGING_REF: "staging"}
+    assert listed.found
     with pytest.raises(SecretsError):
-        watch_mod.listed_revisions({"environments": None})
+        watch_mod.listed_revisions({"items": None}, PROJECT_REF)
+
+
+def test_a_project_left_out_of_the_answer_is_not_found() -> None:
+    listed = watch_mod.listed_revisions({"items": [], "poll_after_seconds": 5}, PROJECT_REF)
+
+    assert (listed.found, listed.revisions, listed.poll_after) == (False, {}, 5.0)
+    with pytest.raises(SecretsError) as caught:
+        watch_mod.watched(StubApi([{"items": []}]), PROJECT_REF, [DEV_REF])  # type: ignore[arg-type]
+    assert caught.value.code == "NotFound"
+
+
+@pytest.mark.parametrize(
+    ("poll_after", "expected"), [(12, 12.0), (2.5, 2.5), (-1, 0.0), (True, 0.0), (10**9, 300.0)]
+)
+def test_the_poll_floor_is_read_within_bounds(poll_after: object, expected: float) -> None:
+    answer = listing(dev=7)
+    answer["poll_after_seconds"] = poll_after
+
+    assert watch_mod.listed_revisions(answer, PROJECT_REF).poll_after == expected
 
 
 def test_only_a_newer_revision_of_a_visited_environment_is_a_change() -> None:
@@ -125,9 +157,11 @@ def test_a_read_replaces_the_visited_set_and_a_failure_waits_for_the_next_change
 class StubApi:
     answers: list[dict[str, Any] | Exception] = field(default_factory=list)
     calls: int = 0
+    asked: list[list[str]] = field(default_factory=list)
 
-    def resolve(self, project: str) -> dict[str, Any]:
+    def revisions(self, project: str, environments: list[str]) -> dict[str, Any]:
         assert project == PROJECT_REF
+        self.asked.append(list(environments))
         self.calls += 1
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
@@ -141,9 +175,11 @@ class Checks:
     reads: list[Bundle | Exception]
     read_count: int = 0
     refused: bool = False
+    etags: list[str | None] = field(default_factory=list)
 
-    def read(self) -> Bundle:
+    def read(self, etag: str | None) -> Bundle:
         self.read_count += 1
+        self.etags.append(etag)
         found = self.reads.pop(0)
         if isinstance(found, Exception):
             raise found
@@ -201,6 +237,42 @@ def test_a_change_elsewhere_costs_a_read_but_no_restart() -> None:
     assert watch.check() is None
     assert watch.check() is None
     assert checks.read_count == 1
+
+
+def test_a_re_read_sends_the_last_etag_and_not_modified_keeps_the_program() -> None:
+    unchanged = Bundle(
+        entries=(),
+        environment={},
+        revision={DEV_REF: 8},
+        project={},
+        etag="b2-2",
+        not_modified=True,
+    )
+    checks = Checks(
+        StubApi([listing(dev=8), listing(dev=9)]),
+        reads=[unchanged, bundle({DEV_REF: 9}, ("TOKEN", "two"))],
+    )
+    watch = checks.watch(("TOKEN", "one"))
+    watch.etag = "b2-1"
+
+    assert watch.check() is None
+    assert watch.revisions.baseline == {DEV_REF: 8}
+    child = watch.check()
+
+    assert child is not None and child.variables == {"TOKEN": "two"}
+    # not_modified carries no values: the program keeps its own and its ETag stays.
+    assert checks.etags == ["b2-1", "b2-1"]
+
+
+def test_the_service_s_poll_floor_slows_the_checks() -> None:
+    checks = Checks(StubApi([listing(poll_after=30, dev=7), listing(dev=7)]), reads=[])
+    watch = checks.watch(("TOKEN", "one"))
+
+    watch.check()
+    assert watch.delay == 30
+    watch.check()
+    assert watch.delay == 10
+    assert checks.api.asked == [[DEV_REF], [DEV_REF]]
 
 
 def test_a_failed_read_keeps_the_values_until_the_next_change(capsys) -> None:
@@ -693,7 +765,12 @@ def test_watch_checks_the_revisions_once_before_the_program_starts(
     result = invoke(*SELECT, "--watch", "--", *program)
 
     assert result.exit_code == 7, result.output
-    assert paths(token) == ["bundle", "projects/resolve"]
+    # The revisions of the environments the read visited, never a second read of values.
+    assert paths(token) == ["bundle", "revisions"]
+    [poll] = [
+        json.loads(r.content) for r in token.secrets_requests() if r.url.path.endswith("/revisions")
+    ]
+    assert poll == {"targets": [{"project": PROJECT_REF, "environments": [DEV_REF]}]}
     assert log.read_text().splitlines() == ["exit"]
     assert "Watching the environment dev every 10 seconds" in flat(result.output)
 
@@ -705,7 +782,7 @@ def test_a_watch_that_cannot_check_never_starts_the_program(
     token.entries = [("VALUE", "exit", "/")]
     token.replies = [
         httpx.Response(200, json=_bundle_reply()),
-        api_error(403, "AccessDenied", "Access denied."),
+        api_error(403, "Forbidden", "Access denied."),
     ]
 
     result = invoke(*SELECT, "--watch", "--", *program)
@@ -717,7 +794,9 @@ def test_a_watch_that_cannot_check_never_starts_the_program(
 def _bundle_reply() -> dict[str, Any]:
     from secrets_fakes import bundle_answer
 
-    return bundle_answer([("VALUE", "exit", "/")], {"keys": None})
+    return bundle_answer(
+        [("VALUE", "exit", "/")], {"keys": None, "paths": ["/"], "client": {"name": "rvs"}}
+    )
 
 
 @POSIX
@@ -747,9 +826,12 @@ def test_run_watch_restarts_the_program_when_a_revision_grows(
     assert log.read_text().splitlines() == ["one", "two"]
     assert paths(token).count("bundle") == 2
     assert "The secrets changed; restarting" in flat(result.output)
-    reads = [b for b in token.bodies() if b and "client_action" in b]
+    reads = [b for b in token.bodies() if b and "client" in b]
     for body in reads:
-        assert body["client_action"] == "run"
+        assert body["client"] == {"name": "rvs", "action": "run"}
+    # The re-read sends the first read's ETag; the revision changed, so values come back.
+    assert "if_none_match" not in reads[0]
+    assert reads[1]["if_none_match"].startswith("b2-0007")
     # The first read names the environment as given; a re-read by reference, which a
     # rename keeps.
     assert [(body["project"], body["environment"]) for body in reads] == [

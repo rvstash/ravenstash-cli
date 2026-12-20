@@ -60,9 +60,10 @@ def listing(path: str, *secrets: dict, includes: list | None = None) -> httpx.Re
             "environment": {"ref": DEV_REF, "slug": "dev"},
             "path": path,
             "folder": {"ref": "sf_root2345", "path": path},
-            "revision": 7,
+            "revision": {DEV_REF: 7},
             "folders": [],
-            "secrets": list(secrets),
+            "items": list(secrets),
+            "next_cursor": None,
             "includes": includes or [],
         },
     )
@@ -86,6 +87,8 @@ def test_keys_are_written_sorted_with_comments_and_without_values(
                 "environment_source": "flag",
                 "path": "/",
                 "recursive": False,
+                # Only the first line of each comment is read.
+                "comments": "first_line",
             },
         )
     ]
@@ -98,6 +101,7 @@ def test_no_comments_and_the_listing_options_pass_through(token: FakeSecretsApi)
     assert result.stdout == "API_KEY=\ndb_host=\nSHARED_URL=\n"
     ((_route, body),) = requested(token)
     assert (body["recursive"], body["includes"]) == (True, False)
+    assert "comments" not in body
 
 
 def test_each_path_is_listed_and_a_later_one_replaces_a_key(token: FakeSecretsApi) -> None:

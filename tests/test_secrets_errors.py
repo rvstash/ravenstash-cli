@@ -171,9 +171,24 @@ def test_beta_access_json_errors_keep_the_capability(capsys) -> None:
 
 
 def test_key_custody_is_not_ready_for_the_account() -> None:
-    assert describe(error(409, "KeyCustodyNotReady"), account="org:acme") == (
+    exc = error(503, "ServiceUnavailable", reason="key_custody_not_ready")
+
+    assert describe(exc, account="org:acme") == (
         "Secrets management is not ready for org:acme yet, although its access is granted. "
-        "Contact support@ravenstash.com."
+        "Retry later; if it lasts, contact support@ravenstash.com."
+    )
+
+
+def test_an_account_still_being_set_up_says_to_retry() -> None:
+    exc = error(503, "ServiceUnavailable", reason="platform_projection_pending")
+
+    assert describe(exc) == (
+        "Your account's latest changes have not reached secrets management yet; "
+        "retry in a few seconds."
+    )
+    # Another 503 reason, or none, is an outage.
+    assert describe(error(503, "ServiceUnavailable", reason="other")).startswith(
+        "Secrets management is unavailable"
     )
 
 
@@ -192,7 +207,7 @@ def test_inactive_customers_and_namespaces() -> None:
 
 def test_access_denied_names_the_missing_capability() -> None:
     message = describe(
-        error(403, "AccessDenied", required="value.read", environment_refs=["se_4nhx8r2w"]),
+        error(403, "Forbidden", required="value.read", environment_refs=["se_4nhx8r2w"]),
         project="payments-api",
         environment="dev",
     )
@@ -208,7 +223,7 @@ def test_access_denied_names_the_missing_capability() -> None:
 
 def test_management_by_automation_needs_a_signed_in_session() -> None:
     message = describe(
-        error(403, "AccessDenied", required="project.create"),
+        error(403, "Forbidden", required="project.create"),
         credential_source="token",
         management=True,
     )
@@ -219,19 +234,25 @@ def test_management_by_automation_needs_a_signed_in_session() -> None:
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("token", "RVS_TOKEN acts for one account only"),
-        ("oidc", "The CI workload in RVS_WORKLOAD acts for one account only"),
-        ("session", "You are not a member of org:acme. Run rvs account list"),
+        ("token", "RVS_TOKEN acts for one account only; if the account selected with --account"),
+        ("oidc", "The CI workload in RVS_WORKLOAD acts for one account only; if the account"),
+        ("session", "If the project belongs to another account, pass --account"),
     ],
 )
-def test_an_account_mismatch_explains_the_credential(source: str, expected: str) -> None:
+def test_an_account_the_credential_cannot_act_for_explains_the_credential(
+    source: str, expected: str
+) -> None:
+    # The service answers 404, as for a project that does not exist.
     message = describe(
-        error(403, "AccessDenied", reason="account_mismatch"),
+        error(404, "NotFound", "Project not found."),
         credential_source=source,
-        account="org:acme",
+        account_ref="ac_acme2345",
     )
 
-    assert message.startswith(expected)
+    assert message.startswith(
+        "Project not found. Check --project, --env and --path, or run rvs secrets status. "
+        + expected
+    )
 
 
 def test_not_found_adds_the_account_hint_only_for_a_device_session() -> None:
@@ -242,7 +263,8 @@ def test_not_found_adds_the_account_hint_only_for_a_device_session() -> None:
 
     assert session == (
         "Project not found. Check --project, --env and --path, or run rvs secrets status. "
-        "If the project belongs to another account, pass --account or run rvs account switch."
+        "If the project belongs to another account, pass --account or run rvs account switch; "
+        "you must be a member of that account."
     )
     assert token == (
         "Project not found. Check --project, --env and --path, or run rvs secrets status."
@@ -255,8 +277,37 @@ def test_not_found_names_renamed_environments_and_missing_keys() -> None:
         credential_source="token",
     )
 
-    assert "renamed; run rvs secrets environment list." in message
+    assert "renamed; run rvs secrets environment list, and use the new slug." in message
     assert "Keys: A, B." in message
+
+
+def test_renames_name_the_current_reference() -> None:
+    slugs = {"se_4nhx8r2w": "development"}.get
+    environment = describe(
+        error(
+            404, "NotFound", "Not found.", hint="environment_renamed", environment_ref="se_4nhx8r2w"
+        ),
+        environment_slug=slugs,
+    )
+    folder = describe(
+        error(404, "NotFound", "Not found.", hint="folder_renamed", folder_ref="sf_23456789")
+    )
+    project = describe(
+        error(404, "NotFound", "Not found.", hint="project_renamed", project_ref="sp_k7qf2m9d")
+    )
+
+    assert environment == (
+        "Not found. The environment has been renamed (now development); run "
+        "rvs secrets environment list, and use the new slug."
+    )
+    assert folder == (
+        "Not found. The folder has been renamed (folder sf_23456789); run "
+        "rvs secrets folder list --recursive, and use its new path."
+    )
+    assert project == (
+        "Not found. The project has been renamed; pass --project sp_k7qf2m9d, or run "
+        "rvs secrets project list."
+    )
 
 
 def test_an_ambiguous_project_lists_its_matches() -> None:
@@ -315,8 +366,19 @@ def test_conflicts_have_their_own_copy() -> None:
         "Two secrets in /a and /b have the same name ignoring case. "
         "Narrow --path or rename one of them."
     )
-    assert describe(error(409, "PlatformProjectionPending")).startswith(
-        "Your account's latest changes have not reached secrets management yet"
+    assert describe(error(409, "RevisionConflict", reason="version_mismatch")) == (
+        "A secret changed after it was read; run the command again."
+    )
+    assert describe(
+        error(409, "RevisionConflict", reason="version_mismatch", ordinals=[1]),
+        keys_by_ordinal=lambda ordinals: [["A", "B"][index] for index in ordinals],
+    ) == ("A secret changed after it was read: B; run the command again.")
+    assert describe(error(409, "NameConflict", reason="former_slug")) == (
+        "That slug belonged to another environment of this project before it was renamed, "
+        "and stays reserved for it. Choose another slug."
+    )
+    assert describe(error(409, "SnapshotChanged")) == (
+        "The secrets changed while they were read page by page; run the command again."
     )
 
 
@@ -340,21 +402,38 @@ def test_limits_validation_and_reused_keys() -> None:
     assert describe(error(422, "LimitExceeded", limit="bundle_entries")) == (
         "The request exceeds a server limit (bundle_entries)."
     )
+    assert describe(error(422, "LimitExceeded", limit="bundle_entries", maximum=5000)) == (
+        "The request exceeds a server limit (bundle_entries: at most 5,000 secrets in one "
+        "read). Narrow --path or --key, or drop --recursive."
+    )
+    assert describe(error(422, "LimitExceeded", limit="new_limit", maximum=7)) == (
+        "The request exceeds a server limit (new_limit: at most 7)."
+    )
     validation = error(
         422,
-        "ValidationError",
+        "ValidationFailed",
         errors=[
-            {"loc": ["body", "paths", 0], "type": "string_pattern_mismatch"},
-            {"loc": ["body", "key"], "type": "missing"},
+            {"location": ["body", "paths", 0], "message": "x", "type": "string_pattern_mismatch"},
+            {"location": ["body", "key"], "message": "x", "type": "missing"},
         ],
     )
     assert describe(validation) == (
         "The server rejected the request: body.paths.0 (string_pattern_mismatch); "
         "body.key (missing)."
     )
+    # The service's own name and field, before the API renames them.
+    older = error(422, "ValidationError", errors=[{"loc": ["query", "x"], "type": "extra"}])
+    assert describe(older) == "The server rejected the request: query.x (extra)."
     assert describe(error(422, "ValidationFailed")) == "The server rejected the request."
-    assert describe(error(422, "IdempotencyKeyReused")) == (
-        "Internal error: a retry changed its request. Report it with request ID rvs-req-1."
+    assert describe(error(422, "ValidationFailed", reason="expand_old_version")) == (
+        "The server rejected the request (expand_old_version)."
+    )
+    for code in ("IdempotencyConflict", "IdempotencyKeyReused"):
+        assert describe(error(409, code)) == (
+            "Internal error: a retry changed its request. Report it with request ID rvs-req-1."
+        )
+    assert describe(error(400, "InvalidCursor")) == (
+        "The service refused a page cursor rvs sent; run the command again (request ID rvs-req-1)."
     )
 
 
@@ -365,7 +444,12 @@ def test_step_up_rate_limits_and_outages() -> None:
     limited = ApiError(429, {"code": "RateLimited", "message": "slow"}, retry_after=7)
     assert describe(limited) == "Too many requests; retry after 7 seconds."
     assert describe(error(429, "RateLimited")) == "Too many requests; retry later."
-    for code in ("SecretsUnavailable", "ServiceBusy", "KeyServiceUnavailable"):
+    for code in (
+        "SecretsUnavailable",
+        "ServiceBusy",
+        "KeyServiceUnavailable",
+        "CentralUnavailable",
+    ):
         assert describe(error(503, code)) == (
             "Secrets management is unavailable right now (request ID rvs-req-1). "
             "rvs does not fall back to cached values."
@@ -503,7 +587,7 @@ def test_a_lookup_404_uses_its_own_copy_unless_the_server_hints() -> None:
     assert plain == missing
     assert session == (
         f"{missing} If the project belongs to another account, pass --account or run rvs "
-        "account switch."
+        "account switch; you must be a member of that account."
     )
     assert renamed.startswith("Environment renamed. The environment has been renamed")
 
@@ -584,7 +668,8 @@ def test_secrets_names_the_cli_command_through_the_identity() -> None:
     # Secrets ships in the insiders channel, whose command is not `rvs`: every message
     # and help text that names the command takes it from rvs.identity.COMMAND.
     # Docstrings of helpers may say rvs; a command's docstring is its help, so it
-    # must not name the command. rvs.toml and RVS_* names are the same in every channel.
+    # must not name the command. rvs.toml and RVS_* names are the same in every channel,
+    # as is the client name rvs declares in audit records (api.CLIENT_NAME).
     named = re.compile(r"\brvs\b(?![-.])")
     root = Path(__file__).resolve().parents[1] / "rvs" / "secrets"
     offenders = []
@@ -596,6 +681,10 @@ def test_secrets_names_the_cli_command_through_the_identity() -> None:
             is_command = isinstance(node, ast.FunctionDef) and bool(node.decorator_list)
             if docstring is not None and not is_command:
                 allowed.add(id(docstring))
+            if isinstance(node, ast.Assign) and [
+                getattr(target, "id", None) for target in node.targets
+            ] == ["CLIENT_NAME"]:
+                allowed.add(id(node.value))
         offenders += [
             f"{path.name}:{node.lineno}"
             for node in ast.walk(tree)
