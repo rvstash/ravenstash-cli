@@ -59,6 +59,8 @@ try {
     $source = Join-Path $temporary $archiveRoot
     foreach ($launcherName in @("rvs.exe", "ravenstash.exe", "docker-credential-rvs.exe", "git-credential-rvs.exe")) {
         $launcher = Join-Path $source $launcherName
+        # Releases from before Git hosting have no git-credential-rvs.exe; they install without it.
+        if ($launcherName -eq "git-credential-rvs.exe" -and -not (Test-Path -LiteralPath $launcher)) { continue }
         if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
             throw "Archive is missing $launcherName"
         }

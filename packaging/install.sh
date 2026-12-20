@@ -591,6 +591,10 @@ install_portable_archive() {
   local archive_root="${extracted}/${archive_prefix}"
   local launcher
   for launcher in rvs ravenstash docker-credential-rvs git-credential-rvs; do
+    # Releases from before Git hosting have no git-credential-rvs; they install without it.
+    if [[ "$launcher" == git-credential-rvs && ! -e "${archive_root}/${launcher}" && ! -L "${archive_root}/${launcher}" ]]; then
+      continue
+    fi
     [[ -f "${archive_root}/${launcher}" && ! -L "${archive_root}/${launcher}" && -x "${archive_root}/${launcher}" ]] \
       || fail "the portable archive is missing its ${launcher} launcher"
   done
@@ -626,6 +630,8 @@ install_portable_archive() {
     as_root ln -sfn "${install_root}/current/ravenstash" "${bin_directory}/ravenstash"
     as_root ln -sfn "${install_root}/current/docker-credential-rvs" "${bin_directory}/docker-credential-rvs"
     as_root ln -sfn "${install_root}/current/git-credential-rvs" "${bin_directory}/git-credential-rvs"
+    # Without git-credential-rvs in the release, its link would point at nothing.
+    [[ -e "${install_directory}/git-credential-rvs" ]] || as_root rm -f -- "${bin_directory}/git-credential-rvs"
   else
     install -d -m 0755 "$install_root" "$bin_directory"
     if [[ -e "${install_root}/current" && ! -L "${install_root}/current" ]]; then
@@ -640,6 +646,7 @@ install_portable_archive() {
     ln -sfn "${install_root}/current/ravenstash" "${bin_directory}/ravenstash"
     ln -sfn "${install_root}/current/docker-credential-rvs" "${bin_directory}/docker-credential-rvs"
     ln -sfn "${install_root}/current/git-credential-rvs" "${bin_directory}/git-credential-rvs"
+    [[ -e "${install_directory}/git-credential-rvs" ]] || rm -f -- "${bin_directory}/git-credential-rvs"
   fi
   "${bin_directory}/rvs" --version >/dev/null
   say "installed rvs ${selected_release_version} in ${install_directory}"

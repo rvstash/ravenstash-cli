@@ -999,6 +999,91 @@ def test_portable_installers_record_atomic_update_metadata() -> None:
     assert "Join-Path $source $ReceiptName" in windows
 
 
+def _check_installer_launchers(
+    tmp_path: Path, files: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run the installer's check of an extracted archive's launchers on *files*."""
+    source = INSTALLER.read_text(encoding="utf-8")
+    fail = re.search(r"^fail\(\) \{\n.*?^\}\n", source, re.MULTILINE | re.DOTALL)
+    check = re.search(
+        r"^  local launcher\n  for launcher in .*?^  done\n", source, re.MULTILINE | re.DOTALL
+    )
+    assert fail is not None and check is not None
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    for name, kind in files.items():
+        path = archive / name
+        if kind == "link":
+            path.symlink_to("rvs")
+        else:
+            path.write_text("#!/bin/sh\n", encoding="utf-8")
+            path.chmod(0o755)
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            fail.group(0),
+            "check() {",
+            'archive_root="$1"',
+            check.group(0),
+            "}",
+            'check "$1"',
+            "echo checked",
+        ]
+    )
+    return subprocess.run(
+        ["bash", "-c", script, "bash", str(archive)], capture_output=True, text=True, check=False
+    )
+
+
+_LAUNCHERS = {"rvs": "file", "ravenstash": "file", "docker-credential-rvs": "file"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Linux and macOS installer is POSIX-only")
+@pytest.mark.parametrize(
+    "files", [_LAUNCHERS, {**_LAUNCHERS, "git-credential-rvs": "file"}], ids=["before", "after"]
+)
+def test_installer_takes_releases_from_before_and_after_git_hosting(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    result = _check_installer_launchers(tmp_path, files)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "checked\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Linux and macOS installer is POSIX-only")
+@pytest.mark.parametrize(
+    ("files", "missing"),
+    [
+        ({"rvs": "file", "ravenstash": "file"}, "docker-credential-rvs"),
+        ({**_LAUNCHERS, "git-credential-rvs": "link"}, "git-credential-rvs"),
+    ],
+)
+def test_installer_refuses_an_archive_without_a_launcher(
+    tmp_path: Path, files: dict[str, str], missing: str
+) -> None:
+    result = _check_installer_launchers(tmp_path, files)
+
+    assert result.returncode == 1
+    assert f"the portable archive is missing its {missing} launcher" in result.stderr
+    assert result.stdout == ""
+
+
+def test_installers_leave_no_git_helper_link_for_a_release_without_one() -> None:
+    posix = INSTALLER.read_text(encoding="utf-8")
+    windows = WINDOWS_INSTALLER.read_text(encoding="utf-8")
+
+    # Both a system and a user installation drop the link that would point at nothing.
+    removal = '[[ -e "${install_directory}/git-credential-rvs" ]] || %srm -f -- "${bin_directory}/git-credential-rvs"'
+    assert removal % "as_root " in posix
+    assert removal % "" in posix
+    # The Windows installer copies the archive's files whole; a missing helper is skipped.
+    assert (
+        'if ($launcherName -eq "git-credential-rvs.exe" -and -not '
+        "(Test-Path -LiteralPath $launcher)) { continue }"
+    ) in windows
+
+
 def test_package_manager_manifests_cover_both_desktop_architectures(tmp_path: Path) -> None:
     release = tmp_path / "release"
     release.mkdir()
