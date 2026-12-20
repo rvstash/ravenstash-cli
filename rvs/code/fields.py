@@ -34,31 +34,53 @@ from .errors import UsageError
 Extractor = Callable[[dict[str, Any]], Any]
 
 
+ObjectMapping = Callable[[dict[str, Any]], dict[str, Any]]
+
+
 @dataclass(frozen=True)
 class FieldSet:
-    """The ``--json`` fields of one object type, keyed by gh's names."""
+    """The ``--json`` fields of one object type, keyed by gh's names.
+
+    A field set made by :func:`mapped_field_set` maps an object once and picks
+    the selected fields from the result.
+    """
 
     name: str
     extractors: Mapping[str, Extractor]
+    mapping: ObjectMapping | None = None
 
     def names(self) -> list[str]:
         return sorted(self.extractors, key=str.casefold)
 
     def project(self, item: dict[str, Any], fields: tuple[str, ...] | None = None) -> dict:
         selected = fields if fields is not None else tuple(self.names())
+        if self.mapping is not None:
+            mapped = self.mapping(item)
+            return {name: mapped[name] for name in selected}
         return {name: self.extractors[name](item) for name in selected}
 
 
 REGISTRY: dict[str, FieldSet] = {}
 
 
-def field_set(name: str, extractors: Mapping[str, Extractor]) -> FieldSet:
+def field_set(
+    name: str, extractors: Mapping[str, Extractor], *, mapping: ObjectMapping | None = None
+) -> FieldSet:
     """Create and register a field set; *name* also names its schema snapshot."""
     if name in REGISTRY:
         raise ValueError(f"Field set {name!r} is already registered")
-    fieldset = FieldSet(name, dict(extractors))
+    fieldset = FieldSet(name, dict(extractors), mapping)
     REGISTRY[name] = fieldset
     return fieldset
+
+
+def mapped_field_set(name: str, mapping: ObjectMapping) -> FieldSet:
+    """A field set whose fields are the keys *mapping* returns (for an empty object too).
+
+    An object is mapped once however many fields are selected.
+    """
+    extractors = {key: (lambda k: lambda item: mapping(item)[k])(key) for key in mapping({})}
+    return field_set(name, extractors, mapping=mapping)
 
 
 def json_option() -> Any:
@@ -217,10 +239,6 @@ def milestone(value: object) -> dict[str, Any] | None:
     }
 
 
-def _comment_mapping(name: str) -> Extractor:
-    return lambda item: comment(item)[name]
-
-
 def comment(value: dict[str, Any]) -> dict[str, Any]:
     """gh's comment of a pull request or issue conversation."""
     return {
@@ -311,4 +329,4 @@ REPOSITORY_FIELDS = field_set(
 )
 
 
-COMMENT_FIELDS = field_set("comment", {name: _comment_mapping(name) for name in comment({})})
+COMMENT_FIELDS = mapped_field_set("comment", comment)

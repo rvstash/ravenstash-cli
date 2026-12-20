@@ -265,10 +265,7 @@ _VIEW_SOURCES: dict[str, tuple[str, ...]] = {
     "merge-status": ("mergeStateStatus", "statusCheckRollup"),
 }
 
-REVIEW_FIELDS = fields.field_set(
-    "pull-request-review",
-    {name: (lambda n: lambda r: review(r)[n])(name) for name in review({})},
-)
+REVIEW_FIELDS = fields.mapped_field_set("pull-request-review", review)
 CHECK_FIELDS = fields.field_set(
     "pull-request-check",
     {

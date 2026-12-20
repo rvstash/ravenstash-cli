@@ -75,10 +75,7 @@ def review_comment(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-REVIEW_COMMENT_FIELDS = fields.field_set(
-    "pull-request-review-comment",
-    {name: (lambda n: lambda c: review_comment(c)[n])(name) for name in review_comment({})},
-)
+REVIEW_COMMENT_FIELDS = fields.mapped_field_set("pull-request-review-comment", review_comment)
 
 
 def location(comment: dict[str, Any]) -> str:

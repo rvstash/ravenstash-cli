@@ -477,9 +477,31 @@ def test_person_mapping_follows_gh_author() -> None:
     assert fields.upper(None) is None
 
 
+def test_a_mapped_field_set_maps_each_object_once() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def mapping(item: dict[str, Any]) -> dict[str, Any]:
+        calls.append(item)
+        return {"name": item.get("name"), "size": item.get("size", 0)}
+
+    fieldset = fields.mapped_field_set("test-mapped-once", mapping)
+    try:
+        assert fieldset.names() == ["name", "size"]
+        calls.clear()
+        assert fieldset.project({"name": "a", "size": 2}, ("size", "name")) == {
+            "size": 2,
+            "name": "a",
+        }
+        assert fieldset.project({"name": "b"}) == {"name": "b", "size": 0}
+        assert fieldset.extractors["name"]({"name": "c"}) == "c"
+        assert len(calls) == 3
+    finally:
+        del fields.REGISTRY["test-mapped-once"]
+
+
 def test_every_field_set_has_a_matching_schema_snapshot() -> None:
-    # Importing the command tree registers every field set.
-    import rvs.code.commands  # noqa: F401
+    # Importing the command tree and the top-level key commands registers every field set.
+    from rvs.code import commands, gpg_keys, ssh_keys  # noqa: F401
 
     snapshots = {path.name.removesuffix(".schema.json") for path in SCHEMA_DIR.glob("*.json")}
     assert set(fields.REGISTRY) == snapshots

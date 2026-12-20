@@ -143,18 +143,12 @@ def archive_link(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _field_set(name: str, mapping: Any, sample: dict[str, Any]) -> fields.FieldSet:
-    return fields.field_set(
-        name, {key: (lambda k: lambda item: mapping(item)[k])(key) for key in mapping(sample)}
-    )
-
-
-COMMIT_FIELDS = _field_set("commit", commit, {})
-COMMIT_VIEW_FIELDS = _field_set("commit-view", commit_detail, {})
-BRANCH_FIELDS = _field_set("branch", branch, {})
-TAG_FIELDS = _field_set("tag", tag, {})
-COMPARISON_FIELDS = _field_set("comparison", comparison, {})
-ARCHIVE_FIELDS = _field_set("archive-link", archive_link, {})
+COMMIT_FIELDS = fields.mapped_field_set("commit", commit)
+COMMIT_VIEW_FIELDS = fields.mapped_field_set("commit-view", commit_detail)
+BRANCH_FIELDS = fields.mapped_field_set("branch", branch)
+TAG_FIELDS = fields.mapped_field_set("tag", tag)
+COMPARISON_FIELDS = fields.mapped_field_set("comparison", comparison)
+ARCHIVE_FIELDS = fields.mapped_field_set("archive-link", archive_link)
 
 
 # ── Human output ─────────────────────────────────────────────────────────────
