@@ -213,6 +213,57 @@ def test_create_with_internal_ignores_a_global_namespace(code_env: CodeEnv) -> N
     assert code_env.requests("POST", REPOS) == []
 
 
+def test_global_prefix_looks_in_every_account(code_env: CodeEnv) -> None:
+    # A global name is unique: the selected account does not hide another account's.
+    code_env.write_profile(active_account_ref=ORG_REF)
+    personal = namespace(
+        "alice",
+        ref=GLOBAL_NAMESPACE_REF,
+        realm="global",
+        account_ref=PERSONAL_REF,
+        account_handle="alice",
+        is_default=False,
+    )
+    code_env.add("GET", NAMESPACES, params={"realm": "global", "limit": 100}, json=page([personal]))
+    code_env.add(
+        "POST",
+        REPOS,
+        match_json={"namespace_ref": GLOBAL_NAMESPACE_REF, "name": "project"},
+        json=git_repository(),
+    )
+    created = code_env.invoke("repo", "create", "global:alice/project")
+    code_env.add("GET", NAMESPACES, params={"realm": "global", "limit": 100}, json=page([personal]))
+    code_env.add(
+        "GET",
+        REPOS,
+        params={"namespace_ref": GLOBAL_NAMESPACE_REF, "limit": 30},
+        json=page([git_repository()]),
+    )
+    listed = code_env.invoke("repo", "list", "global:alice")
+
+    assert created.exit_code == 0, created.output
+    assert listed.exit_code == 0, listed.output
+    assert "acme/widget" in listed.stdout
+
+
+def test_a_missing_global_namespace_names_no_account(code_env: CodeEnv) -> None:
+    code_env.write_profile(active_account_ref=ORG_REF)
+    code_env.add("GET", NAMESPACES, params={"realm": "global", "limit": 100}, json=page([]))
+
+    result = code_env.invoke("repo", "create", "global:nobody/project")
+
+    assert result.exit_code == 1
+    assert "No namespace global:nobody you can use." in result.stderr
+
+
+def test_a_namespace_takes_one_realm_prefix(code_env: CodeEnv) -> None:
+    result = code_env.invoke("repo", "create", "internal:global:alice/project")
+
+    assert result.exit_code == 2
+    assert 'Invalid namespace "internal:global:alice"' in result.stderr
+    assert code_env.requests() == []
+
+
 @pytest.mark.parametrize("name", ["global:project", "internal:project"])
 def test_create_with_a_prefix_needs_a_namespace(code_env: CodeEnv, name: str) -> None:
     result = code_env.invoke("repo", "create", name)

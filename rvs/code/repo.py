@@ -466,8 +466,9 @@ def list_(
     profile_name = _profile_name(profile)
     require_feature(FEATURE_REPOSITORIES, profile_name)
     client = code_client(profile_name)
+    acting = selected_account_ref(profile_name, account)
     params: dict[str, Any] = {
-        "account_ref": selected_account_ref(profile_name, account),
+        "account_ref": acting,
         "state": "archived"
         if archived
         else "active"
@@ -478,7 +479,10 @@ def list_(
     }
     label = "your accounts"
     if namespace:
-        found = resolve_namespace(client, namespace, profile_name=profile_name, account=account)
+        found = resolve_namespace(client, namespace, profile_name=profile_name, account=acting)
+        # The namespace names its account; another selected account would hide a
+        # global namespace found in every account.
+        params["account_ref"] = None
         params["namespace_ref"] = found["ref"]
         label = str(found["name"])
     topics = {item.casefold() for value in topic or [] for item in value.split(",") if item.strip()}
@@ -1111,6 +1115,8 @@ def fork(
         raise UsageError("Pass either --clone or --remote, not both.")
     if fork_name is not None:
         repositories.check_name(fork_name)
+    # A handle is looked up once, for the source and the fork's namespace.
+    account = selected_account_ref(_profile_name(profile), account) if account else None
     source = select_repository(repository, account=account, profile=profile, feature=FEATURE_FORKS)
     if remote and source.resolved.remote is None:
         raise UsageError(

@@ -561,64 +561,59 @@ def select_repository(
 # ── Namespaces ───────────────────────────────────────────────────────────────
 
 
-def resolve_namespace(
-    client: ApiClient,
-    name: str | None,
-    *,
-    profile_name: str,
-    account: str | None = None,
-) -> dict[str, Any]:
-    """Return the namespace a new Git repository goes to, by name.
+def _realm_and_name(value: str) -> tuple[Realm | None, str]:
+    """``internal:NAME`` and ``global:NAME`` name one realm; a bare ``NAME`` names both."""
+    prefix, colon, rest = value.partition(":")
+    if colon and prefix in _REALM_PREFIXES:
+        return _REALM_PREFIXES[prefix], rest
+    return None, value
 
-    In the selected account when there is one, else among every account's
-    namespaces (one match is used; the same name in several accounts asks for
-    ``--account``). An internal namespace of that name wins over a global one,
-    as for SSH; ``internal:NAME`` and ``global:NAME`` look in one realm only (a
-    global namespace is named by its account's handle). Without *name*, the
-    default internal namespace of the selected account, else of the personal
-    account.
+
+def _scope(realm: Realm | None, acting: str | None) -> str | None:
+    """The account to look for a namespace in: none for ``global:NAME``.
+
+    A global name is unique, so ``global:NAME`` looks in every account, as
+    ``global:NAMESPACE/REPO`` does.
     """
-    acting = selected_account_ref(profile_name, account)
-    shown = name
-    realm: str | None = None
-    if name is not None:
-        for prefix in _REALM_PREFIXES:
-            if name.startswith(f"{prefix}:"):
-                realm, name = prefix, name[len(prefix) + 1 :]
-        if not name or "/" in name or ":" in name:
-            raise UsageError(
-                f'Invalid namespace "{shown}": use NAME, internal:NAME or global:NAME.'
-            )
-    if name is None:
-        account_ref = acting or _personal_account_ref(profile_name)
-        namespaces = collection_all(
-            client, platform_path("namespaces"), {"account_ref": account_ref}
-        )
-        matches = [
-            item
-            for item in namespaces
-            if item.get("is_default") and item.get("realm") == "internal"
-        ]
-    else:
-        query: dict[str, Any] = {"realm": realm or "all"}
-        if acting:
-            query["account_ref"] = acting
-        namespaces = collection_all(client, platform_path("namespaces"), query)
-        matches = [
-            item
-            for item in namespaces
-            if str(item.get("name", "")).casefold() == name.casefold()
-            and (acting is None or item["account"]["ref"] == acting)
-            and (realm is None or item.get("realm", "internal") == realm)
-        ]
-        if realm is None and any(item.get("realm", "internal") == "internal" for item in matches):
-            matches = [item for item in matches if item.get("realm", "internal") == "internal"]
+    return None if realm == "global" else acting
+
+
+def _namespaces_named(
+    client: ApiClient, name: str, *, realm: Realm | None, account_ref: str | None
+) -> list[dict[str, Any]]:
+    """The namespaces called *name* that the person can use, in *account_ref* or every account.
+
+    Without a realm, an internal namespace of that name wins over a global
+    one, as for SSH.
+    """
+    query: dict[str, Any] = {"realm": realm or "all"}
+    if account_ref:
+        query["account_ref"] = account_ref
+    matches = [
+        item
+        for item in collection_all(client, platform_path("namespaces"), query)
+        if str(item.get("name", "")).casefold() == name.casefold()
+        and (realm is None or item.get("realm", "internal") == realm)
+        and (account_ref is None or (item.get("account") or {}).get("ref") == account_ref)
+    ]
+    if realm is None and any(item.get("realm", "internal") == "internal" for item in matches):
+        return [item for item in matches if item.get("realm", "internal") == "internal"]
+    return matches
+
+
+def _one_namespace(
+    matches: list[dict[str, Any]],
+    shown: str,
+    *,
+    acting: str | None,
+    profile_name: str,
+    hint: str,
+) -> dict[str, Any]:
+    """The one namespace of *matches*; none is ``NotFound``, several ``NamespaceAmbiguous``."""
     if not matches:
         where = f" in account {_account_label(profile_name, acting)}" if acting else ""
         raise errors.CodeError(
-            f"No namespace {shown or '(default)'} you can use{where}.",
-            code=errors.NOT_FOUND,
-            hint=f"Check the name with `{COMMAND} code repo list`, or pass --account.",
+            f"No namespace {shown} you can use{where}.", code=errors.NOT_FOUND, hint=hint
         )
     if len(matches) > 1:
         accounts = ", ".join(sorted({str(item["account"]["handle"]) for item in matches}))
@@ -636,7 +631,46 @@ def resolve_namespace(
     return matches[0]
 
 
-NAMESPACE_REF = re.compile(r"(?:in|gn)_[a-z0-9]{8}")
+def resolve_namespace(
+    client: ApiClient,
+    name: str | None,
+    *,
+    profile_name: str,
+    account: str | None = None,
+) -> dict[str, Any]:
+    """Return the namespace a new Git repository goes to, by name.
+
+    ``NAME``, ``internal:NAME``, or ``global:NAME`` (a global namespace is
+    named by its account's handle), looked up in the selected account, else
+    in every account (see :func:`_scope` and :func:`_namespaces_named`). One
+    match is used; the same internal name in several accounts asks for
+    ``--account``. Without *name*, the default internal namespace of the
+    selected account, else of the personal account.
+    """
+    acting = selected_account_ref(profile_name, account)
+    hint = f"Check the name with `{COMMAND} code repo list`, or pass --account."
+    if name is None:
+        account_ref = acting or _personal_account_ref(profile_name)
+        namespaces = collection_all(
+            client, platform_path("namespaces"), {"account_ref": account_ref}
+        )
+        matches = [
+            item
+            for item in namespaces
+            if item.get("is_default") and item.get("realm") == "internal"
+        ]
+        return _one_namespace(
+            matches, "(default)", acting=acting, profile_name=profile_name, hint=hint
+        )
+    realm, bare = _realm_and_name(name)
+    if not bare or "/" in bare or ":" in bare:
+        raise UsageError(f'Invalid namespace "{name}": use NAME, internal:NAME or global:NAME.')
+    scope = _scope(realm, acting)
+    matches = _namespaces_named(client, bare, realm=realm, account_ref=scope)
+    return _one_namespace(matches, name, acting=scope, profile_name=profile_name, hint=hint)
+
+
+NAMESPACE_REF = re.compile(rf"(?:in|gn)_{_REF_ID}")
 
 
 @dataclass(frozen=True)
@@ -669,10 +703,8 @@ def select_namespace(
 ) -> NamespaceContext:
     """Resolve ``NAME``, ``internal:NAME``, ``global:NAME``, or an ``in_``/``gn_`` reference.
 
-    A name is looked up among the namespaces of the selected account, else of
-    every account, as a Git repository's namespace is: an internal namespace
-    of that name wins over a global name, and ``global:NAME`` names the global
-    one. A reference is used as it is.
+    A name is looked up as a new Git repository's namespace is (see
+    :func:`_namespaces_named`); a reference is used as it is.
     """
     profile_name = profile or cfg_mod.current_profile_name()
     if feature is not None:
@@ -680,52 +712,23 @@ def select_namespace(
     client = code_client(profile_name)
     if NAMESPACE_REF.fullmatch(value):
         return NamespaceContext(profile_name, client, value, value)
-    realm: str | None = None
-    name = value
-    for prefix in ("internal", "global"):
-        if value.startswith(f"{prefix}:"):
-            realm, name = prefix, value[len(prefix) + 1 :]
-    if not name or "/" in name:
+    realm, name = _realm_and_name(value)
+    if not name or "/" in name or ":" in name:
         raise UsageError(
             f'Invalid value "{value}" for --namespace: use NAME, internal:NAME, global:NAME, '
             "or an in_... or gn_... reference."
         )
-    acting = selected_account_ref(profile_name, account)
-    query: dict[str, Any] = {"realm": realm or "all"}
-    if acting:
-        query["account_ref"] = acting
-    matches = [
-        item
-        for item in collection_all(client, platform_path("namespaces"), query)
-        if str(item.get("name", "")).casefold() == name.casefold()
-        and (realm is None or item.get("realm") == realm)
-    ]
-    if realm is None and any(item.get("realm") == "internal" for item in matches):
-        matches = [item for item in matches if item.get("realm") == "internal"]
-    if not matches:
-        where = f" in account {_account_label(profile_name, acting)}" if acting else ""
-        raise errors.CodeError(
-            f"No namespace {value} you can use{where}.",
-            code=errors.NOT_FOUND,
-            hint=(
-                f"Check the name with `{COMMAND} code repo list`, pass --account, "
-                "or use its in_... or gn_... reference."
-            ),
-        )
-    if len(matches) > 1:
-        accounts = ", ".join(sorted({str(item["account"]["handle"]) for item in matches}))
-        raise errors.CodeError(
-            f"Namespace {value} exists in several of your accounts: {accounts}.",
-            code="NamespaceAmbiguous",
-            hint=f"Pass --account with one of them, or run `{COMMAND} account switch`.",
-            details={
-                "matches": [
-                    {"namespace_ref": item["ref"], "account_handle": item["account"]["handle"]}
-                    for item in matches
-                ]
-            },
-        )
-    found = matches[0]
+    scope = _scope(realm, selected_account_ref(profile_name, account))
+    found = _one_namespace(
+        _namespaces_named(client, name, realm=realm, account_ref=scope),
+        value,
+        acting=scope,
+        profile_name=profile_name,
+        hint=(
+            f"Check the name with `{COMMAND} code repo list`, pass --account, "
+            "or use its in_... or gn_... reference."
+        ),
+    )
     label = str(found.get("name") or name)
     return NamespaceContext(
         profile_name,
