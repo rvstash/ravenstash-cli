@@ -19,7 +19,7 @@ from typing import NamedTuple
 import httpx2 as httpx
 import pytest
 import rvs
-from code_support import API_URL, CODE_META, CodeEnv, error
+from code_support import API_URL, CODE_META, CodeEnv, error, needs_git
 from rvs import config as cfg_mod
 from rvs import output
 from rvs.auth import credentials
@@ -198,6 +198,7 @@ def _helper_for(code_env: CodeEnv, key: str) -> None:
         )
 
 
+@needs_git
 def test_a_profile_without_git_hosts_says_why_it_cannot_answer(helper, code_env) -> None:
     code_env.write_profile(code_meta=None)
     _helper_for(code_env, 'credential "https://git.staging.example.test"')
@@ -211,6 +212,7 @@ def test_a_profile_without_git_hosts_says_why_it_cannot_answer(helper, code_env)
     )
 
 
+@needs_git
 def test_a_named_profile_without_git_hosts_is_named_in_the_command(helper, code_env) -> None:
     code_env.write_profile(code_meta=None)
     _helper_for(code_env, 'credential "https://git.staging.example.test"')

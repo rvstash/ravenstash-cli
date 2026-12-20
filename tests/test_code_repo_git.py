@@ -14,6 +14,7 @@ from code_support import (
     REPO_REF,
     git_repository,
     namespace,
+    needs_git,
     page,
     validate_output,
 )
@@ -104,6 +105,7 @@ def test_clone_by_stable_url_names_the_folder_after_the_repository(code_env: Cod
     assert (code_env.work / "widget" / "README.md").exists()
 
 
+@needs_git
 def test_clone_failure_exits_with_git_status(code_env: CodeEnv) -> None:
     code_env.resolve(
         "acme/widget",
@@ -154,6 +156,7 @@ def test_clone_of_a_fork_with_an_unreadable_parent_adds_nothing(code_env: CodeEn
     assert code_env.git("remote", cwd=code_env.work / "widget") == "origin"
 
 
+@needs_git
 def test_clone_urls_follow_the_protocol_setting(
     code_env: CodeEnv, git_calls: list[list[str]]
 ) -> None:
@@ -174,6 +177,7 @@ def test_clone_urls_follow_the_protocol_setting(
     ]
 
 
+@needs_git
 def test_clone_over_https_advises_setup_git(code_env: CodeEnv, git_calls: list[list[str]]) -> None:
     code_env.resolve("acme/widget")
     code_env.resolve("acme/widget")
@@ -192,6 +196,7 @@ def test_clone_over_https_advises_setup_git(code_env: CodeEnv, git_calls: list[l
     assert len(git_calls) == 3
 
 
+@needs_git
 def test_clone_warns_about_an_old_git(code_env: CodeEnv, git_calls: list[list[str]]) -> None:
     code_env.write_profile(code_meta={**CODE_META, "minimum_git_version": "99.0"})
     code_env.resolve("acme/widget")
@@ -201,6 +206,7 @@ def test_clone_warns_about_an_old_git(code_env: CodeEnv, git_calls: list[list[st
     assert "older than 99.0" in result.stderr
 
 
+@needs_git
 def test_clone_refusals(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget", repository=git_repository(clone_ssh_url=None))
 
@@ -261,6 +267,7 @@ def _namespaces(code_env: CodeEnv) -> None:
     )
 
 
+@needs_git
 def test_create_and_clone(code_env: CodeEnv) -> None:
     _namespaces(code_env)
     code_env.add("POST", REPOS, json=git_repository(clone_https_url=_served(code_env)))

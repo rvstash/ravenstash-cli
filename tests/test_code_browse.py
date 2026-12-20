@@ -4,7 +4,7 @@ import json
 from typing import TYPE_CHECKING
 
 import pytest
-from code_support import REPO_REF, error, git_repository
+from code_support import REPO_REF, error, git_repository, needs_git
 from rvs.code import browse
 
 
@@ -167,7 +167,7 @@ def test_commit_alone_is_the_checkout_head(code_env: CodeEnv) -> None:
         (("-b", "dev", "-c", "abc1234"), "not both"),
         ((":5",), "A line number needs a file path"),
         (("--commit=not-a-sha",), "is not a commit"),
-        (("--commit",), "needs a checkout"),
+        pytest.param(("--commit",), "needs a checkout", marks=needs_git),
     ],
 )
 def test_usage_errors(code_env: CodeEnv, args: tuple[str, ...], message: str) -> None:

@@ -5,6 +5,7 @@ import sys
 from typing import TYPE_CHECKING
 
 import pytest
+from code_support import needs_git
 from rvs import config as cfg_mod
 from rvs.code import gitlocal
 from rvs.code.errors import CodeError, UsageError
@@ -42,6 +43,7 @@ def test_remotes_as_configured_in_order_with_push_urls(code_env: CodeEnv) -> Non
     assert gitlocal.checkout_root(path) == path.resolve()
 
 
+@needs_git
 def test_outside_a_checkout_there_is_nothing(code_env: CodeEnv) -> None:
     assert gitlocal.remotes(code_env.work) is None
     assert gitlocal.checkout_root(code_env.work) is None
@@ -93,6 +95,7 @@ def test_branch_upstream_and_commits(code_env: CodeEnv) -> None:
     assert gitlocal.current_branch(path) is None
 
 
+@needs_git
 def test_failed_git_raises_git_failed(code_env: CodeEnv) -> None:
     with pytest.raises(CodeError) as raised:
         gitlocal.run_git(["rev-parse", "--verify", "nope"], cwd=code_env.work)
@@ -140,6 +143,7 @@ def test_rvs_credential_helper_detection(code_env: CodeEnv) -> None:
     assert gitlocal.rvs_helper_configured("https://git.rvsta.sh", checkout) is False
 
 
+@needs_git
 def test_git_versions(code_env: CodeEnv) -> None:
     version = gitlocal.git_version()
 

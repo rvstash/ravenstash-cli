@@ -7,6 +7,7 @@ import subprocess
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from code_support import needs_git
 from rvs.code import credential_config, hostconfig
 from rvs.integrations import claude_code, guard
 from rvs.integrations.shell import split
@@ -16,6 +17,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+# The advice reads git's configuration with git itself.
+pytestmark = needs_git
 MODE = claude_code.MODE_VARIABLE
 MODES = ["redirect", "rewrite", "advise", "off", None]
 GIT_TOKEN = "rvs_cgt_" + "G" * 40

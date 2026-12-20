@@ -9,7 +9,7 @@ import tempfile
 from typing import TYPE_CHECKING
 
 import pytest
-from code_support import CODE_META, GLOBAL_HOST, INTERNAL_HOST, CodeEnv
+from code_support import CODE_META, GLOBAL_HOST, INTERNAL_HOST, CodeEnv, needs_git
 from rvs import config as cfg_mod
 from rvs import output
 from rvs.cli import app
@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 
 runner = CliRunner()
 # A Windows installation has rvs.exe and git-credential-rvs.exe.
+# setup-git reads and writes git's configuration with git itself.
+pytestmark = needs_git
 EXE = ".exe" if os.name == "nt" else ""
 DEV_META = {
     **CODE_META,

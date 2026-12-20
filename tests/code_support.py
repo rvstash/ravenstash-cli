@@ -14,10 +14,12 @@ requests, error envelopes, and paging go through the production code.
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 from rvs import config as cfg_mod
 from rvs import output
 from rvs.client import ApiClient
@@ -55,6 +57,9 @@ CODE_META: dict[str, Any] = {
     "minimum_git_version": "2.30.0",
 }
 SCHEMA_DIR = Path(__file__).parent / "code_schemas"
+# A build sandbox, such as Nix's, has no git; tests that run it are skipped there.
+NO_GIT = "needs git, which is not on PATH"
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason=NO_GIT)
 
 runner = CliRunner()
 
@@ -348,6 +353,8 @@ class CodeEnv:
     # ── git ──────────────────────────────────────────────────────────────────
 
     def git(self, *args: str, cwd: Path | None = None) -> str:
+        if shutil.which("git") is None:
+            pytest.skip(NO_GIT)
         completed = subprocess.run(
             ["git", *args],
             cwd=cwd or self.work,
