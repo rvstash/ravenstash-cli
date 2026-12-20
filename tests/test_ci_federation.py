@@ -585,7 +585,17 @@ def test_a_github_request_url_that_is_not_https_is_refused(monkeypatch, github) 
             78,
             f"No trust rule of workload {WORKLOAD} matches this job (denial dn_23456789)",
         ),
+        (
+            refusal(401, "WorkloadAssertionInvalid", reason="signing_key_unknown"),
+            78,
+            "signed it with a key that the cluster's registered key set does not contain",
+        ),
         (refusal(403, "WorkloadUnavailable"), 78, "disabled, revoked, or deleted"),
+        (
+            refusal(403, "WorkloadUnavailable", reason="cluster_disabled"),
+            78,
+            f"Workload {WORKLOAD} cannot sign in: the Kubernetes cluster its trust names is disabled",
+        ),
         (refusal(404, "WorkloadNotFound"), 78, f"Workload {WORKLOAD} was not found at {API}"),
         (
             error(

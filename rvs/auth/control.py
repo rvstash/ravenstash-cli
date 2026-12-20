@@ -767,6 +767,13 @@ def exchange_error(
                 "RVS_OIDC_AUDIENCE for GitHub Actions, or the `aud:` of the GitLab `id_tokens:` "
                 "block."
             )
+        elif reason == "signing_key_unknown":
+            message = (
+                "Ravenstash refused this workload's token (signing_key_unknown): the "
+                "Kubernetes cluster signed it with a key that the cluster's registered key "
+                "set does not contain, as after a key rotation. An administrator of the "
+                "account can check the cluster's keys in Ravenstash."
+            )
         elif reason in {"expired", "not_yet_valid", "lifetime"}:
             message = (
                 f"Ravenstash refused this job's OIDC token ({reason}): it is outside its "
@@ -790,6 +797,11 @@ def exchange_error(
         message = (
             f"Workload {workload} was not found at {origin}. Check RVS_WORKLOAD and that the "
             "job uses the Ravenstash API that holds the workload."
+        )
+    elif code == WORKLOAD_UNAVAILABLE and reason == "cluster_disabled":
+        message = (
+            f"Workload {workload} cannot sign in: the Kubernetes cluster its trust names is "
+            "disabled. An administrator of the account can enable it again."
         )
     elif code == WORKLOAD_UNAVAILABLE:
         message = (

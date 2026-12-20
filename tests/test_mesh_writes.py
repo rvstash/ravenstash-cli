@@ -4,10 +4,10 @@ Every write sends an ``idempotency_key``, new for each command run and the
 same in every retry of its request, so Mesh replays the first answer. A
 replayed registration key holds no secret: that key is revoked and another one
 created under a new key. The account travels only in the query; one the
-credential cannot act for answers 404. The API relays Mesh's own error names
-(``ValidationError`` with ``loc``, 409 ``PlatformProjectionPending``) until it
-gives them their public names (``ValidationFailed`` with ``location``, 503
-``ServiceUnavailable``); both are read.
+credential cannot act for answers 404. Errors arrive under their public names
+(``ValidationFailed`` with ``location``, 503 ``ServiceUnavailable``); Mesh's own
+names (``ValidationError`` with ``loc``, 409 ``PlatformProjectionPending``) are
+read too.
 """
 
 import json
@@ -434,6 +434,48 @@ def test_version_conflicts_say_what_to_check(mesh_env, code, hint) -> None:
 
     assert result.exit_code == 1
     assert hint in _envelope(result)["hint"]
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("MeshUnavailable", "Mesh is temporarily unavailable"),
+        ("CentralUnavailable", "Central is temporarily unavailable"),
+    ],
+)
+def test_an_outage_after_the_retries_says_to_try_later(mesh_env, waits, code, message) -> None:
+    for _ in range(3):
+        mesh_env.add("GET", NETWORK, status=503, json=error(code, message))
+
+    result = mesh_env.invoke("network", "get", NETWORK_REF, root_json=True)
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == code
+    assert envelope["message"] == message
+    assert envelope["hint"] == "Try again in a few minutes."
+
+
+@pytest.mark.parametrize(
+    ("command", "path"),
+    [
+        (("network", "get", "mn_23456789abcd"), f"{NETWORKS}/mn_23456789abcd"),
+        (("device", "get", "md_abcdefgh", "--network", NETWORK_REF), f"{DEVICES}/md_abcdefgh"),
+        (
+            ("key", "revoke", "mk_k2m3n4p5q6r7", "--network", NETWORK_REF, "--yes"),
+            f"{KEYS}/mk_k2m3n4p5q6r7",
+        ),
+    ],
+)
+def test_references_of_8_to_12_characters_are_references(mesh_env, command, path) -> None:
+    mesh_env.add("GET", path, status=404, json=error("NotFound", "Not found."))
+
+    result = mesh_env.invoke(*command, root_json=True)
+
+    assert result.exit_code == 1
+    assert _envelope(result)["code"] == "NotFound"
+    assert mesh_env.requests("GET", path)
+    assert not mesh_env.requests("GET", DEVICES)
 
 
 # ── Open values ──────────────────────────────────────────────────────────────

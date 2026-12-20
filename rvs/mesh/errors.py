@@ -19,15 +19,16 @@ conflicts of DNS settings, networks, and devices, ``IdempotencyConflict``, and
 (``ServiceBusy``) and an account still being set up for Mesh. ``NameConflict``
 and ``DnsLabelAlreadyChanged`` keep the server's message and get a hint for the
 Mesh DNS label and record names, and ``RouteNotAllowed`` one for a route that
-overlaps the network's own Mesh addresses.
+overlaps the network's own Mesh addresses. ``MeshUnavailable`` and
+``CentralUnavailable`` (after the client's own retries) say to try again later.
 
-The API is moving Mesh's errors to their public names. Both are read: a
-validation error as ``ValidationError`` with ``errors[].loc`` or as
-``ValidationFailed`` with ``errors[].location``, a rejected credential as
-``InvalidCredential`` or ``Unauthorized``, and an account not set up yet as
-409 ``PlatformProjectionPending`` or as 503 ``ServiceUnavailable`` with reason
-``platform_projection_pending``. Codes and reasons are open sets: an unknown
-one keeps the server's message.
+The API gives Mesh's errors their public names: ``ValidationFailed`` with
+``errors[].location``, ``Unauthorized`` for a rejected credential, and 503
+``ServiceUnavailable`` with reason ``platform_projection_pending`` for an
+account not set up yet. The names Mesh itself uses (``ValidationError`` with
+``errors[].loc``, ``InvalidCredential``, 409 ``PlatformProjectionPending``) are
+read too. Codes and reasons are open sets: an unknown one keeps the server's
+message.
 """
 
 import functools
@@ -50,7 +51,7 @@ AMBIGUOUS_DEVICE = "AmbiguousDevice"
 NOT_FOUND = code_errors.NOT_FOUND
 LIMIT_EXCEEDED = "LimitExceeded"
 VALIDATION_FAILED = "ValidationFailed"
-# The name Mesh gives a validation error; the API relays it until it uses the public name.
+# Mesh's own name for a validation error, before the API renames it.
 VALIDATION_ERROR = "ValidationError"
 _VALIDATION_CODES = frozenset({VALIDATION_FAILED, VALIDATION_ERROR})
 ADDRESS_INVALID = "AddressInvalid"
@@ -63,6 +64,9 @@ PLATFORM_PROJECTION_PENDING = "PlatformProjectionPending"
 PLATFORM_PROJECTION_PENDING_REASON = "platform_projection_pending"
 DNS_LABEL_ALREADY_CHANGED = "DnsLabelAlreadyChanged"
 ROUTE_NOT_ALLOWED = "RouteNotAllowed"
+MESH_UNAVAILABLE = "MeshUnavailable"
+CENTRAL_UNAVAILABLE = "CentralUnavailable"
+_UNAVAILABLE_HINT = "Try again in a few minutes."
 
 # Mesh's refusals whose fix the server's message does not name.
 _CODE_HINTS = {
@@ -250,6 +254,13 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
             ),
             **common,
         )
+    if exc.code in {MESH_UNAVAILABLE, CENTRAL_UNAVAILABLE}:
+        fallback = (
+            "Mesh is temporarily unavailable."
+            if exc.code == MESH_UNAVAILABLE
+            else "Ravenstash is temporarily unavailable."
+        )
+        return CodeError(_message(exc, fallback), code=exc.code, hint=_UNAVAILABLE_HINT, **common)
     if exc.code in _CODE_HINTS:
         return CodeError(
             _message(exc, "Mesh refused the request."),
@@ -291,10 +302,12 @@ __all__ = [
     "ADDRESS_INVALID",
     "AMBIGUOUS_DEVICE",
     "AMBIGUOUS_NETWORK",
+    "CENTRAL_UNAVAILABLE",
     "DNS_LABEL_ALREADY_CHANGED",
     "LIMIT_EXCEEDED",
     "MESH_BETA_ACCESS_REQUIRED",
     "MESH_CLIENT_NOT_FOUND",
+    "MESH_UNAVAILABLE",
     "NAME_CONFLICT",
     "NOT_FOUND",
     "ROUTE_NOT_ALLOWED",

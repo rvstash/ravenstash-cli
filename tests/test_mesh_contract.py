@@ -1,9 +1,9 @@
 """The Mesh values `rvs mesh` repeats from the server, pinned to the server's documented values.
 
 `rvs` cannot import the server's own definitions: the reference grammar of the
-platform contracts' Mesh identifiers (``mn_``, ``mk_`` and the account and
-namespace references take 8 characters of the unique-ID alphabet, ``md_``
-takes 12) and Mesh's address ranges (every pool inside 100.64.0.0/10, new
+public API's references (``mn_``, ``md_`` and ``mk_`` take 8 to 12 characters
+of the unique-ID alphabet, the account and namespace references 8) and Mesh's
+address ranges (every pool inside 100.64.0.0/10, new
 networks from 100.112.0.0/12). When the server changes one of them, change it
 here and in the code that repeats it, in one commit.
 """
@@ -18,10 +18,10 @@ from rvs.mesh.errors import UsageError
 
 ALPHABET = "23456789abcdefghijkmnpqrstuvwxyz"
 REFERENCES = {
-    "mn": (context.NETWORK_REF_RE, 8),
-    "md": (context.DEVICE_REF_RE, 12),
-    "mk": (context.KEY_REF_RE, 8),
-    "in": (context.NAMESPACE_REF_RE, 8),
+    "mn": (context.NETWORK_REF_RE, 8, 12),
+    "md": (context.DEVICE_REF_RE, 8, 12),
+    "mk": (context.KEY_REF_RE, 8, 12),
+    "in": (context.NAMESPACE_REF_RE, 8, 8),
 }
 MESH_IPV4_RANGE = ipaddress.ip_network("100.64.0.0/10")
 DEFAULT_IPV4_POOL = ipaddress.ip_network("100.112.0.0/12")
@@ -29,15 +29,14 @@ DEFAULT_IPV4_POOL = ipaddress.ip_network("100.112.0.0/12")
 
 @pytest.mark.parametrize("prefix", sorted(REFERENCES))
 def test_reference_patterns_follow_the_server_grammar(prefix) -> None:
-    pattern, length = REFERENCES[prefix]
-    valid = f"{prefix}_{(ALPHABET * 2)[:length]}"
-
-    assert pattern.match(valid)
-    assert not pattern.match(valid[:-1])
-    assert not pattern.match(f"{valid}a")
-    assert not pattern.match(valid.upper())
+    pattern, shortest, longest = REFERENCES[prefix]
+    for length in range(shortest, longest + 1):
+        assert pattern.match(f"{prefix}_{(ALPHABET * 2)[:length]}")
+    assert not pattern.match(f"{prefix}_{ALPHABET[: shortest - 1]}")
+    assert not pattern.match(f"{prefix}_{(ALPHABET * 2)[: longest + 1]}")
+    assert not pattern.match(f"{prefix}_{ALPHABET[:shortest]}".upper())
     for character in map(chr, range(0x21, 0x7F)):
-        candidate = f"{prefix}_{character * length}"
+        candidate = f"{prefix}_{character * shortest}"
         assert bool(pattern.match(candidate)) == (character in ALPHABET), character
 
 
