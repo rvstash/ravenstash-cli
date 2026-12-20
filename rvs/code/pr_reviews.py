@@ -134,6 +134,12 @@ def _review_target(
     return select_pull(pull, repo, account=account, profile=profile), review_id
 
 
+def _dated(text: str, value: object) -> str:
+    """*text* and its date after a bullet, or *text* alone without a readable date."""
+    when = output.utc_time(value)
+    return f"{text} • {when}" if when else text
+
+
 @code_command
 def review_view(
     values: list[str] = typer.Argument(
@@ -152,9 +158,14 @@ def review_view(
         selection.emit(review)
         return
     state = str(review_state(review))
-    when = output.utc_time(review.get("submitted_at") or review.get("created_at"))
     verb = _REVIEW_VERB_TEXT.get(state, "reviewed")
-    print_line(f"{login(review.get('author'))} {verb} {target.label} • {when}", style="bold")
+    print_line(
+        _dated(
+            f"{login(review.get('author'))} {verb} {target.label}",
+            review.get("submitted_at") or review.get("created_at"),
+        ),
+        style="bold",
+    )
     pairs: dict[str, Any] = {
         "state": state,
         "commit": str(review.get("commit_oid") or "")[:12] or None,
@@ -162,9 +173,7 @@ def review_view(
     }
     if review.get("dismissed"):
         dismissed_by = review.get("dismissed_by")
-        pairs["dismissed"] = (
-            f"by {login(dismissed_by)} • {output.utc_time(review.get('dismissed_at'))}"
-        )
+        pairs["dismissed"] = _dated(f"by {login(dismissed_by)}", review.get("dismissed_at"))
         pairs["reason"] = review.get("dismissal_reason")
     output.kv(pairs)
     body = str(review.get("body") or "")
@@ -297,8 +306,11 @@ def comment_view(
         return
     number = comment.get("pull_request_number")
     print_line(
-        f"{login(comment.get('author'))} commented on {location(comment)} in "
-        f"{context.full_name}#{number} • {output.utc_time(comment.get('created_at'))}",
+        _dated(
+            f"{login(comment.get('author'))} commented on {location(comment)} in "
+            f"{context.full_name}#{number}",
+            comment.get("created_at"),
+        ),
         style="bold",
     )
     pairs: dict[str, Any] = {

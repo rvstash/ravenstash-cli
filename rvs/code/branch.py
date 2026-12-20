@@ -22,6 +22,11 @@ from .selectors import select_repository
 app = CodeTyper(name="branch", help="List and view the branches of a Git repository.")
 
 
+def _info(item: dict[str, Any]) -> list[str]:
+    """``default`` and ``protected``, as far as they apply to the branch."""
+    return [word for word in ("default", "protected") if item.get(word)]
+
+
 @app.command("list")
 @code_command
 def branch_list(
@@ -52,14 +57,11 @@ def branch_list(
     rows = []
     for item in items:
         tip = item.get("commit") or {}
-        info = [word for word, on in (("default", item.get("default")),) if on]
-        if item.get("protected"):
-            info.append("protected")
         rows.append(
             [
                 str(item.get("name") or ""),
                 str(tip.get("short_sha") or ""),
-                ", ".join(info),
+                ", ".join(_info(item)),
                 str(tip.get("summary") or ""),
             ]
         )
@@ -86,9 +88,7 @@ def branch_view(
         selection.emit(item)
         return
     tip = item.get("commit") or {}
-    info = [word for word, on in (("default", item.get("default")),) if on]
-    if item.get("protected"):
-        info.append("protected")
+    info = _info(item)
     output.console.print(
         f"{item.get('name')}" + (f" ({', '.join(info)})" if info else ""),
         style="bold",

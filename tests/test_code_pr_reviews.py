@@ -96,6 +96,18 @@ def test_review_view_prints_the_review(code_env: CodeEnv) -> None:
     assert "code pr review-comment list 7" in result.stderr
 
 
+def test_review_view_without_a_date_prints_no_bullet(code_env: CodeEnv) -> None:
+    _repository(code_env)
+    add_pull(code_env)
+    review = {**code_review(), "submitted_at": None, "created_at": None}
+    code_env.add("GET", f"{PULLS}/7/reviews/rv_1", json=review)
+
+    result = code_env.invoke("pr", "review", "view", "7", "rv_1", "-R", "acme/widget")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[0] == "bob approved acme/widget#7"
+
+
 def test_review_view_of_a_dismissed_review(code_env: CodeEnv) -> None:
     _repository(code_env)
     add_pull(code_env)
