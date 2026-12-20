@@ -33,6 +33,7 @@ from .context import (
     network_path,
     profile_option,
     resolve_network,
+    write,
 )
 from .errors import NOT_FOUND, CodeError, UsageError, mesh_command
 
@@ -231,7 +232,7 @@ def policy_test(
     network_ref = resolve_network(mesh, network, fetch=False)["ref"]
     result = _object(
         mesh.client.post(
-            network_path(network_ref, "policy", "validate"), json={"text": text}
+            network_path(network_ref, "policy", "validate"), json={"text": text}, idempotent=True
         ).json(),
         "policy check",
     )
@@ -275,7 +276,7 @@ def policy_apply(
     network_ref = target["ref"]
     preview = _object(
         mesh.client.post(
-            network_path(network_ref, "policy", "preview"), json={"text": text}
+            network_path(network_ref, "policy", "preview"), json={"text": text}, idempotent=True
         ).json(),
         "policy preview",
     )
@@ -309,9 +310,7 @@ def policy_apply(
     body: dict[str, Any] = {"text": text, "expected_version": base}
     if message is not None:
         body["message"] = message
-    saved = _object(
-        mesh.client.put(network_path(network_ref, "policy"), json=body).json(), "policy"
-    )
+    saved = _object(write(mesh, "PUT", network_path(network_ref, "policy"), body), "policy")
     if as_json:
         render.print_json(saved)
         return

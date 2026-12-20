@@ -93,7 +93,7 @@ def test_up_runs_rvs_mesh_up_with_a_minted_key_in_a_private_file(mesh_env) -> No
     result = mesh_env.invoke("up", "--hostname", "box", "--ssh")
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("POST", MINT) == {"ephemeral": False}
+    assert mesh_env.write_json("POST", MINT) == {"ephemeral": False}
     (run,) = mesh_env.runs()
     key_argument = f"--auth-key=file:{run['key_file']}"
     assert run["arguments"] == [
@@ -125,7 +125,7 @@ def test_up_takes_a_network_reference_without_a_lookup(mesh_env) -> None:
     result = mesh_env.invoke("up", "--network", OTHER_NETWORK_REF, "--ephemeral")
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("POST", mint) == {"ephemeral": True}
+    assert mesh_env.write_json("POST", mint) == {"ephemeral": True}
     assert not mesh_env.requests("GET")
     assert mesh_env.runs()[0]["arguments"][2:] == []
 

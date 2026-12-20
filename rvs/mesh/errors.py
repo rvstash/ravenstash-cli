@@ -4,20 +4,30 @@
 `rvs code` (:mod:`rvs.code.errors`): ``Error: <message>`` and a hint on stderr,
 or with JSON output one ``{"level": "error", "message", "code", ...}`` object;
 exit status 1 for failures and 2 for usage errors. Mesh's own codes pass
-through unchanged. Three get more than the server's message:
+through unchanged. Some get more than the server's message:
 
 - ``MeshBetaAccessRequired``: Mesh is not turned on for the account, as
   ``CodeBetaAccessRequired`` is for Git hosting, or its access was turned off;
 - ``LimitExceeded``: names the limit and its maximum;
-- ``ValidationError``: names the fields the server refused, and what to pass
+- ``ValidationFailed``: names the fields the server refused, and what to pass
   when the server needs an account or a Mesh DNS value or route is not valid;
 - ``AddressInvalid``: what to pass when a new IPv4 pool leaves out a device.
 
-Policy refusals (``PolicyVersionConflict``, ``PolicyInvalid``),
-``DnsVersionConflict``, and ``TagNotOwned`` get a hint that says what to do. ``NameConflict`` and
-``DnsLabelAlreadyChanged`` keep the server's message and get a hint for the
+Policy refusals (``PolicyVersionConflict``, ``PolicyInvalid``), the version
+conflicts of DNS settings, networks, and devices, ``IdempotencyConflict``, and
+``TagNotOwned`` get a hint that says what to do, as do a write still running
+(``ServiceBusy``) and an account still being set up for Mesh. ``NameConflict``
+and ``DnsLabelAlreadyChanged`` keep the server's message and get a hint for the
 Mesh DNS label and record names, and ``RouteNotAllowed`` one for a route that
 overlaps the network's own Mesh addresses.
+
+The API is moving Mesh's errors to their public names. Both are read: a
+validation error as ``ValidationError`` with ``errors[].loc`` or as
+``ValidationFailed`` with ``errors[].location``, a rejected credential as
+``InvalidCredential`` or ``Unauthorized``, and an account not set up yet as
+409 ``PlatformProjectionPending`` or as 503 ``ServiceUnavailable`` with reason
+``platform_projection_pending``. Codes and reasons are open sets: an unknown
+one keeps the server's message.
 """
 
 import functools
@@ -39,12 +49,18 @@ AMBIGUOUS_NETWORK = "AmbiguousNetwork"
 AMBIGUOUS_DEVICE = "AmbiguousDevice"
 NOT_FOUND = code_errors.NOT_FOUND
 LIMIT_EXCEEDED = "LimitExceeded"
+VALIDATION_FAILED = "ValidationFailed"
+# The name Mesh gives a validation error; the API relays it until it uses the public name.
 VALIDATION_ERROR = "ValidationError"
+_VALIDATION_CODES = frozenset({VALIDATION_FAILED, VALIDATION_ERROR})
 ADDRESS_INVALID = "AddressInvalid"
 # Central's reason when the account's Mesh access was turned off, not never granted.
 BETA_ACCESS_REVOKED_REASON = "mesh_beta_access_revoked"
-ACCESS_DENIED = "AccessDenied"
 NAME_CONFLICT = "NameConflict"
+SERVICE_BUSY = "ServiceBusy"
+IDEMPOTENCY_IN_PROGRESS = "idempotency_in_progress"
+PLATFORM_PROJECTION_PENDING = "PlatformProjectionPending"
+PLATFORM_PROJECTION_PENDING_REASON = "platform_projection_pending"
 DNS_LABEL_ALREADY_CHANGED = "DnsLabelAlreadyChanged"
 ROUTE_NOT_ALLOWED = "RouteNotAllowed"
 
@@ -58,13 +74,26 @@ _CODE_HINTS = {
         "Someone changed the network's DNS settings meanwhile; check them with "
         f"`{COMMAND} mesh dns get`, then run the command again."
     ),
+    "NetworkVersionConflict": (
+        f"Someone changed the network meanwhile; check it with `{COMMAND} mesh network get`, "
+        "then run the command again."
+    ),
+    "DeviceVersionConflict": (
+        f"Someone changed the device meanwhile; check it with `{COMMAND} mesh device get`, "
+        "then run the command again."
+    ),
+    "IdempotencyConflict": "Run the command again; each run sends a new idempotency key.",
     "TagNotOwned": "The network's policy (tagOwners) names who may apply these tags.",
 }
+_PROJECTION_PENDING_HINT = "The account is still being set up for Mesh; try again in a minute."
+_BUSY_HINT = (
+    "An earlier attempt of this change is still running; check the result before running "
+    "the command again."
+)
 
 # Mesh's validation (and address) reasons that a command line can fix.
 _REASON_HINTS = {
     "account_required": f"Pass --account, or choose one with `{COMMAND} account switch`.",
-    "account_ref_conflict": "Pass --account only once.",
     "ipv4_pool": "Pass each --ipv4-pool as a CIDR range inside 100.64.0.0/10.",
     "pool_excludes_devices": "Keep every device's address inside the new --ipv4-pool.",
     "dns_override_without_resolvers": (
@@ -110,7 +139,10 @@ def _message(exc: ApiError, fallback: str) -> str:
 
 
 def _problems(details: dict[str, Any] | None) -> list[str]:
-    """``location: type`` for each refused field of a Mesh validation error."""
+    """``location: type`` for each refused field of a Mesh validation error.
+
+    The field is ``location`` (the public name) or ``loc`` (Mesh's own).
+    """
     errors = (details or {}).get("errors")
     if not isinstance(errors, list):
         return []
@@ -118,7 +150,9 @@ def _problems(details: dict[str, Any] | None) -> list[str]:
     for item in errors[:3]:
         if not isinstance(item, dict):
             continue
-        location = [str(part) for part in item.get("loc") or [] if part != "body"]
+        where = item.get("location", item.get("loc"))
+        parts = where if isinstance(where, list) else []
+        location = [str(part) for part in parts if part != "body"]
         kind = item.get("type")
         if location and isinstance(kind, str):
             problems.append(f"{'.'.join(location)}: {kind}")
@@ -162,13 +196,29 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
             suffix = f" ({words}: at most {maximum})" if isinstance(maximum, int) else f" ({words})"
         message = _message(exc, "A Mesh limit was reached.").rstrip(".") + suffix + "."
         return CodeError(message, code=LIMIT_EXCEEDED, **common)
-    if exc.code == VALIDATION_ERROR:
+    if exc.code in _VALIDATION_CODES:
         message = _message(exc, "The request is not valid.")
         problems = _problems(details)
         if problems:
             message = f"{message.rstrip('.')} ({'; '.join(problems)})."
         hint = _REASON_HINTS.get(reason) if isinstance(reason, str) else None
-        return CodeError(message, code=VALIDATION_ERROR, hint=hint or _rule_hint(details), **common)
+        return CodeError(message, code=exc.code, hint=hint or _rule_hint(details), **common)
+    if exc.code == PLATFORM_PROJECTION_PENDING or (
+        exc.status_code == 503 and reason == PLATFORM_PROJECTION_PENDING_REASON
+    ):
+        return CodeError(
+            _message(exc, "The account is still being set up for Mesh."),
+            code=exc.code or PLATFORM_PROJECTION_PENDING,
+            hint=_PROJECTION_PENDING_HINT,
+            **common,
+        )
+    if exc.code == SERVICE_BUSY and reason == IDEMPOTENCY_IN_PROGRESS:
+        return CodeError(
+            _message(exc, "An earlier attempt of this change is still running."),
+            code=SERVICE_BUSY,
+            hint=_BUSY_HINT,
+            **common,
+        )
     if exc.code == ADDRESS_INVALID and isinstance(reason, str) and reason in _REASON_HINTS:
         return CodeError(
             _message(exc, "The address is not available in this network."),
@@ -198,13 +248,6 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
                 "A route may not overlap Mesh's own addresses: the network's IPv4 pool "
                 f"(`{COMMAND} mesh network get`) and Mesh's reserved IPv4 and IPv6 ranges."
             ),
-            **common,
-        )
-    if exc.code == ACCESS_DENIED and reason == "account_mismatch":
-        return CodeError(
-            _message(exc, "You do not have access to this resource."),
-            code=ACCESS_DENIED,
-            hint="The credential acts for another account; check --account or RVS_ACCOUNT_REF.",
             **common,
         )
     if exc.code in _CODE_HINTS:
@@ -255,6 +298,7 @@ __all__ = [
     "NAME_CONFLICT",
     "NOT_FOUND",
     "ROUTE_NOT_ALLOWED",
+    "VALIDATION_FAILED",
     "CodeError",
     "UsageError",
     "from_api_error",

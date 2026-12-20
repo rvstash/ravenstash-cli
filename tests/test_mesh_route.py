@@ -277,7 +277,7 @@ def test_approve_sends_canonical_routes_and_the_exit_node(mesh_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("POST", APPROVE) == {
+    assert mesh_env.write_json("POST", APPROVE) == {
         "routes": ["10.1.0.0/24", "fd00:1::/64"],
         "exit_node": True,
     }
@@ -302,7 +302,7 @@ def test_approve_only_the_exit_node_prints_the_device(mesh_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("POST", APPROVE) == {"routes": [], "exit_node": True}
+    assert mesh_env.write_json("POST", APPROVE) == {"routes": [], "exit_node": True}
     assert json.loads(result.stdout)["exit_node"]["approved"] is True
 
 
@@ -385,7 +385,7 @@ def test_revoke_says_when_the_policy_stays_blocked(mesh_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("POST", REVOKE) == {
+    assert mesh_env.write_json("POST", REVOKE) == {
         "routes": ["10.1.0.0/24", "10.9.0.0/24"],
         "exit_node": True,
     }

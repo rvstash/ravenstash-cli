@@ -23,6 +23,7 @@ from .context import (
     Context,
     account_option,
     context,
+    create_registration_key,
     label,
     network_option,
     network_path,
@@ -136,11 +137,7 @@ def mesh_up(
     program = client_program.client_program()
     mesh = context(profile, account)
     target = resolve_network(mesh, network, fetch=False)
-    minted = mesh.client.post(
-        network_path(target["ref"], "registration-keys", "mint"), json={"ephemeral": ephemeral}
-    ).json()
-    if not isinstance(minted, dict):
-        raise ValueError("the minted registration key is not an object")
+    minted = create_registration_key(mesh, target["ref"], {"ephemeral": ephemeral}, mint=True)
     try:
         secret = minted.get("secret")
         if not isinstance(secret, str) or not secret:

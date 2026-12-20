@@ -189,7 +189,7 @@ def test_set_sends_only_what_changes(mesh_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("PATCH", DNS) == {
+    assert mesh_env.write_json("PATCH", DNS) == {
         "expected_version": 4,
         "label": "quiet-harbor",
         "enabled": True,
@@ -224,7 +224,7 @@ def test_set_clears_lists_and_turns_mesh_dns_off(mesh_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("PATCH", DNS) == {
+    assert mesh_env.write_json("PATCH", DNS) == {
         "expected_version": 9,
         "enabled": False,
         "override_local_dns": False,
@@ -345,7 +345,7 @@ def test_a_change_made_meanwhile_is_refused_with_a_hint(mesh_env) -> None:
     result = mesh_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", root_json=True)
 
     assert result.exit_code == 1
-    assert mesh_env.request_json("PATCH", DNS) == {"expected_version": 7, "enabled": False}
+    assert mesh_env.write_json("PATCH", DNS) == {"expected_version": 7, "enabled": False}
     envelope = _envelope(result)
     assert envelope["code"] == "DnsVersionConflict"
     assert "rvs mesh dns get" in envelope["hint"]

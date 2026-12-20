@@ -17,6 +17,7 @@ from . import client_program, render
 from .context import (
     account_option,
     context,
+    create_registration_key,
     json_option,
     list_keys,
     network_option,
@@ -119,9 +120,9 @@ def key_create(
     }
     if description is not None:
         payload["description"] = description
-    created = mesh.client.post(network_path(network_ref, "registration-keys"), json=payload).json()
-    secret = created.get("secret") if isinstance(created, dict) else None
-    key = created.get("key") if isinstance(created, dict) else None
+    created = create_registration_key(mesh, network_ref, payload)
+    secret = created.get("secret")
+    key = created.get("key")
     if not isinstance(secret, str) or not secret or not isinstance(key, dict):
         raise ValueError("the new registration key has no secret")
     if as_json:

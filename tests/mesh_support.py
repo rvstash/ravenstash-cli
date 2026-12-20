@@ -15,6 +15,7 @@ given and that file's mode, then exits with ``FAKE_MESH_EXIT``.
 
 import json
 import os
+import re
 import stat
 import sys
 from typing import TYPE_CHECKING, Any
@@ -36,6 +37,8 @@ NAMESPACE_REF = "in_abcdefgh"
 # Made up: the registration key prefix and the 34 characters of its alphabet.
 SECRET_PREFIX = "rvs-mesh-key-"
 SECRET = SECRET_PREFIX + "0123456789abcdefghijkmnpqrstuvwxyz"
+# Mesh's grammar of a write's idempotency key.
+IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:-]{16,128}")
 
 __all__ = [
     "API_URL",
@@ -75,6 +78,7 @@ def network(name: str = "corp", *, ref: str = NETWORK_REF, **overrides: Any) -> 
         "device_count": 2,
         "policy_version": 1,
         "revision": 7,
+        "version": 3,
         "registrations_open": True,
         "created_at": "2026-12-01T10:00:00Z",
         "updated_at": "2026-12-02T10:00:00Z",
@@ -110,6 +114,8 @@ def device(
         "approved": True,
         "ephemeral": False,
         "state": "active",
+        "version": 2,
+        "registration_key_ref": None,
     }
     item.update(overrides)
     return item
@@ -173,6 +179,19 @@ class MeshEnv:
 
     def request_json(self, method: str, path: str) -> Any:
         return self.code.request_json(method, path)
+
+    def write_json(self, method: str, path: str) -> Any:
+        """The body of the last write to *path*, without its idempotency key, once checked."""
+        body = self.request_json(method, path)
+        assert IDEMPOTENCY_KEY.fullmatch(body.pop("idempotency_key")), body
+        return body
+
+    def idempotency_keys(self, method: str, path: str) -> list[str]:
+        """The idempotency key of each write to *path*, in order."""
+        return [
+            json.loads(request.content)["idempotency_key"]
+            for request in self.requests(method, path)
+        ]
 
     def interactive(self, enabled: bool = True) -> None:
         self.code.interactive(enabled)

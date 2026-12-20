@@ -28,6 +28,7 @@ from .context import (
     network_path,
     profile_option,
     resolve_network,
+    write,
 )
 from .errors import UsageError, mesh_command
 
@@ -236,7 +237,7 @@ def dns_set(
     if not isinstance(version, int) or isinstance(version, bool):
         raise ValueError("the Mesh DNS settings have no version")
     payload["expected_version"] = version
-    changed = mesh.client.patch(dns_path(target["ref"]), json=payload).json()
+    changed = write(mesh, "PATCH", dns_path(target["ref"]), payload)
     if as_json:
         render.print_json(changed)
         return

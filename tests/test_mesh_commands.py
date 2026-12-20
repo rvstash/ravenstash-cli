@@ -267,7 +267,7 @@ def test_network_create_uses_the_default_namespace(mesh_env) -> None:
         any_params=True,
         json=page([_namespace("other", ref="in_bcdefghi", is_default=False), _namespace()]),
     )
-    mesh_env.add("POST", NETWORKS, status=201, json=network())
+    mesh_env.add("POST", NETWORKS, params={"account_ref": ORG_REF}, status=201, json=network())
 
     result = mesh_env.invoke(
         "network",
@@ -286,10 +286,10 @@ def test_network_create_uses_the_default_namespace(mesh_env) -> None:
     assert mesh_env.requests("GET", "/v0/platform/namespaces")[0].url.params["account_ref"] == (
         PERSONAL_REF
     )
-    assert mesh_env.request_json("POST", NETWORKS) == {
+    # The namespace's account acts, named in the query, never in the body.
+    assert mesh_env.write_json("POST", NETWORKS) == {
         "name": "corp",
         "namespace_ref": NAMESPACE_REF,
-        "account_ref": ORG_REF,
         "device_approval": False,
         "key_expiry_days": 30,
         "ipv4_pool": ["100.100.0.0/16", "100.101.0.0/16"],
@@ -311,12 +311,12 @@ def test_network_create_takes_a_namespace_by_name(mesh_env) -> None:
             ]
         ),
     )
-    mesh_env.add("POST", NETWORKS, status=201, json=network())
+    mesh_env.add("POST", NETWORKS, any_params=True, status=201, json=network())
 
     result = mesh_env.invoke("network", "create", "corp", "--namespace", "other", "--json")
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("POST", NETWORKS)["namespace_ref"] == "in_bcdefghi"
+    assert mesh_env.write_json("POST", NETWORKS)["namespace_ref"] == "in_bcdefghi"
     assert json.loads(result.stdout) == network()
 
 
@@ -325,6 +325,7 @@ def test_network_create_without_beta_access_says_so(mesh_env) -> None:
     mesh_env.add(
         "POST",
         NETWORKS,
+        any_params=True,
         status=403,
         json=error(
             "MeshBetaAccessRequired",
@@ -392,6 +393,7 @@ def test_limit_refusal_names_the_limit(mesh_env) -> None:
     mesh_env.add(
         "POST",
         NETWORKS,
+        any_params=True,
         status=409,
         json=error(
             "LimitExceeded",
@@ -413,6 +415,7 @@ def test_validation_errors_name_the_fields_and_the_fix(mesh_env) -> None:
     mesh_env.add(
         "POST",
         NETWORKS,
+        any_params=True,
         status=422,
         json=error(
             "ValidationError",
@@ -460,7 +463,7 @@ def test_network_set_sends_only_the_changes(mesh_env) -> None:
     result = mesh_env.invoke("network", "set", NETWORK_REF, "--name", "office", "--device-approval")
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("PATCH", NETWORK) == {"name": "office", "device_approval": True}
+    assert mesh_env.write_json("PATCH", NETWORK) == {"name": "office", "device_approval": True}
     assert "Changed Mesh network office" in result.stdout
 
 
@@ -608,9 +611,7 @@ def test_device_rename(mesh_env) -> None:
     result = mesh_env.invoke("device", "rename", "laptop", "work-laptop", "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("PATCH", f"{DEVICES}/{DEVICE_REF}") == {
-        "given_name": "work-laptop"
-    }
+    assert mesh_env.write_json("PATCH", f"{DEVICES}/{DEVICE_REF}") == {"given_name": "work-laptop"}
     assert "Renamed device laptop to work-laptop" in result.stdout
 
 
@@ -708,7 +709,7 @@ def test_key_create_prints_only_the_secret_on_stdout(mesh_env) -> None:
     # Without a control server in the answer, the command names none.
     assert "rvs-mesh up --auth-key=file:KEY_FILE" in result.stderr
     assert "--login-server" not in result.stderr
-    assert mesh_env.request_json("POST", KEYS) == {
+    assert mesh_env.write_json("POST", KEYS) == {
         "reusable": True,
         "ephemeral": True,
         "pre_approved": False,

@@ -34,6 +34,7 @@ from .context import (
     profile_option,
     resolve_device,
     resolve_network,
+    write,
 )
 from .errors import UsageError, mesh_command
 
@@ -160,10 +161,12 @@ def _change(
     mesh = context(profile, account)
     network_ref = resolve_network(mesh, network, fetch=False)["ref"]
     found = resolve_device(mesh, network_ref, device)
-    changed = mesh.client.post(
+    changed = write(
+        mesh,
+        "POST",
         network_path(network_ref, "devices", found["ref"], "routes", verb),
-        json={"routes": prefixes, "exit_node": exit_node},
-    ).json()
+        {"routes": prefixes, "exit_node": exit_node},
+    )
     if as_json:
         render.print_json(changed)
         return

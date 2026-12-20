@@ -9,10 +9,12 @@ from typing import Any
 import typer
 
 from .. import output
+from ..client import ApiError
 from ..code.cli import CodeTyper, confirm_typed_name, yes_option
 from ..identity import COMMAND
 from . import render
 from .context import (
+    account_not_found,
     account_option,
     context,
     json_option,
@@ -22,6 +24,7 @@ from .context import (
     profile_option,
     resolve_namespace,
     resolve_network,
+    write,
 )
 from .errors import UsageError, mesh_command
 
@@ -145,11 +148,17 @@ def network_create(
     mesh = context(profile, account)
     target = resolve_namespace(mesh, namespace)
     payload: dict[str, Any] = {"name": name, "namespace_ref": target["ref"]}
-    account_ref = (target.get("account") or {}).get("ref")
-    if account_ref:
-        payload["account_ref"] = account_ref
     payload.update(_settings(device_approval, key_expiry_days, ipv4_pool))
-    created = mesh.client.post(networks_path(), json=payload).json()
+    # The namespace's account acts; without one known, the server takes the
+    # namespace's owner (a CLI sign-in) or the token's own account.
+    account_ref = (target.get("account") or {}).get("ref") or mesh.account_ref
+    params = {"account_ref": account_ref} if account_ref else None
+    try:
+        created = write(mesh, "POST", networks_path(), payload, params=params)
+    except ApiError as exc:
+        if exc.status_code != 404 or not account_ref:
+            raise
+        raise account_not_found(exc, account_ref) from None
     if as_json:
         render.print_json(created)
         return
@@ -182,7 +191,7 @@ def network_set(
     as_json = render.use_json(json_output)
     mesh = context(profile, account)
     target = resolve_network(mesh, network, fetch=False)
-    changed = mesh.client.patch(network_path(target["ref"]), json=payload).json()
+    changed = write(mesh, "PATCH", network_path(target["ref"]), payload)
     if as_json:
         render.print_json(changed)
         return

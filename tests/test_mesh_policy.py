@@ -241,7 +241,7 @@ def test_apply_previews_asks_and_saves_from_the_previewed_version(mesh_env, tmp_
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("PUT", POLICY) == {
+    assert mesh_env.write_json("PUT", POLICY) == {
         "text": TEXT,
         "expected_version": 3,
         "message": "Lock down CI",

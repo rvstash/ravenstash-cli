@@ -6,16 +6,23 @@ Names are looked up in the acting account: ``--account`` first; an access
 token or CI workload then acts for its own account; otherwise
 ``RVS_ACCOUNT_REF``, the shell session, or the account chosen with
 `rvs account switch`; without any of them, the server's default account of
-the sign-in. Calls on an existing network send no account: the server acts
-for the network's account.
+the sign-in. The account travels only as the ``account_ref`` query parameter.
+Calls on an existing network send no account: the server acts for the
+network's account. An account the credential cannot act for answers 404, as a
+missing network does.
 
 Mesh's listings are collections (``{items, next_cursor}``); the commands read
 every page.
+
+Every write carries an ``idempotency_key``, new for each command run and the
+same in every retry of its request, so a retry replays the first answer
+instead of changing anything twice (:func:`write`).
 """
 
 import ipaddress
 import os
 import re
+import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -112,6 +119,38 @@ def selected_account_ref(profile_name: str, account: str | None = None) -> str |
     return profile.active_account_ref if profile is not None else None
 
 
+def new_idempotency_key() -> str:
+    """A new idempotency key: a hyphenated UUID4, inside Mesh's 16-128 character grammar."""
+    return str(uuid.uuid4())
+
+
+def write(
+    ctx: Context,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    params: dict[str, Any] | None = None,
+) -> Any:
+    """Send one Mesh write with a new idempotency key and return its JSON answer.
+
+    The client retries the request on connection errors and on ``429`` and
+    ``503`` with the same body, and so the same key: Mesh then replays the first
+    answer (``replayed: true``) instead of running the write again.
+    """
+    payload = {**(body or {}), "idempotency_key": new_idempotency_key()}
+    client = ctx.client
+    if method == "POST":
+        response = client.post(path, json=payload, params=params, idempotent=True)
+    elif method == "PATCH":
+        response = client.patch(path, json=payload, params=params, idempotent=True)
+    elif method == "PUT":
+        response = client.put(path, json=payload, params=params, idempotent=True)
+    else:
+        raise ValueError(f"not a Mesh write method: {method}")
+    return response.json()
+
+
 def networks_path() -> str:
     return mesh_path("networks")
 
@@ -134,7 +173,25 @@ def list_all(ctx: Context, path: str, params: dict[str, Any] | None = None) -> l
 
 def list_networks(ctx: Context) -> list[dict[str, Any]]:
     params = {"account_ref": ctx.account_ref} if ctx.account_ref else None
-    return list_all(ctx, networks_path(), params)
+    try:
+        return list_all(ctx, networks_path(), params)
+    except ApiError as exc:
+        if exc.status_code != 404 or not ctx.account_ref:
+            raise
+        raise account_not_found(exc, ctx.account_ref) from None
+
+
+def account_not_found(exc: ApiError, account_ref: str) -> CodeError:
+    """The 404 Mesh answers for an account the credential cannot act for."""
+    return CodeError(
+        f"This sign-in or token cannot use Mesh for account {account_ref}.",
+        code=NOT_FOUND,
+        hint=(
+            "Check --account and RVS_ACCOUNT_REF; an access token or CI workload acts only "
+            f"for its own account. Run `{COMMAND} account list` to see your accounts."
+        ),
+        http_status=exc.status_code,
+    )
 
 
 def label(item: dict[str, Any]) -> str:
@@ -285,6 +342,38 @@ def resolve_key(ctx: Context, network_ref: str, selector: str) -> dict[str, Any]
     return found
 
 
+def create_registration_key(
+    ctx: Context, network_ref: str, body: dict[str, Any], *, mint: bool = False
+) -> dict[str, Any]:
+    """Create (or, with *mint*, mint) a registration key and return the answer with its secret.
+
+    A replayed answer (``replayed: true``: a retry after the first answer was
+    lost) holds no secret, because Mesh never stores one. That key is revoked,
+    so no key whose secret nobody holds stays usable, and one more is created
+    under a new idempotency key.
+    """
+    parts = ("registration-keys", "mint") if mint else ("registration-keys",)
+    created = write(ctx, "POST", network_path(network_ref, *parts), body)
+    if isinstance(created, dict) and created.get("replayed") is True and not created.get("secret"):
+        _revoke_unheld_key(ctx, network_ref, created)
+        created = write(ctx, "POST", network_path(network_ref, *parts), body)
+    if not isinstance(created, dict):
+        raise ValueError("the new registration key is not an object")
+    return created
+
+
+def _revoke_unheld_key(ctx: Context, network_ref: str, created: dict[str, Any]) -> None:
+    key = created.get("key")
+    ref = key.get("ref") if isinstance(key, dict) else None
+    if not isinstance(ref, str) or KEY_REF_RE.match(ref) is None:
+        raise ValueError("the replayed registration key has no reference")
+    try:
+        ctx.client.delete(network_path(network_ref, "registration-keys", ref))
+    except ApiError as exc:
+        if exc.status_code != 404:
+            raise
+
+
 # ── Namespaces ───────────────────────────────────────────────────────────────
 
 
@@ -344,8 +433,10 @@ def resolve_namespace(ctx: Context, selector: str | None) -> dict[str, Any]:
 
 __all__ = [
     "Context",
+    "account_not_found",
     "account_option",
     "context",
+    "create_registration_key",
     "json_option",
     "label",
     "list_all",
@@ -356,10 +447,12 @@ __all__ = [
     "network_option",
     "network_path",
     "networks_path",
+    "new_idempotency_key",
     "profile_option",
     "resolve_device",
     "resolve_key",
     "resolve_namespace",
     "resolve_network",
     "selected_account_ref",
+    "write",
 ]

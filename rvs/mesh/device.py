@@ -23,6 +23,7 @@ from .context import (
     profile_option,
     resolve_device,
     resolve_network,
+    write,
 )
 from .errors import mesh_command
 
@@ -107,9 +108,9 @@ def device_rename(
     """Rename a device; its name in the network changes for every peer."""
     as_json = render.use_json(json_output)
     mesh, network_ref, found = _target(network, device, account, profile)
-    changed = mesh.client.patch(
-        network_path(network_ref, "devices", found["ref"]), json={"given_name": new_name}
-    ).json()
+    changed = write(
+        mesh, "PATCH", network_path(network_ref, "devices", found["ref"]), {"given_name": new_name}
+    )
     _done(
         changed,
         f"Renamed device {found.get('given_name')} to {changed.get('given_name')} "
@@ -130,9 +131,7 @@ def device_approve(
     """Approve a device that waits for a Mesh Admin, so it can connect."""
     as_json = render.use_json(json_output)
     mesh, network_ref, found = _target(network, device, account, profile)
-    approved = mesh.client.post(
-        network_path(network_ref, "devices", found["ref"], "approve")
-    ).json()
+    approved = write(mesh, "POST", network_path(network_ref, "devices", found["ref"], "approve"))
     _done(approved, f"Approved device {label(approved)}.", as_json=as_json)
 
 
@@ -154,7 +153,7 @@ def device_expire(
         yes=yes,
         what="Expiring a device key",
     )
-    expired = mesh.client.post(network_path(network_ref, "devices", found["ref"], "expire")).json()
+    expired = write(mesh, "POST", network_path(network_ref, "devices", found["ref"], "expire"))
     _done(expired, f"Expired the key of device {label(expired)}.", as_json=as_json)
 
 
