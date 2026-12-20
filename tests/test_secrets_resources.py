@@ -144,7 +144,7 @@ def test_status_with_flags_resolves_the_selection(token: FakeSecretsApi) -> None
         "ref": PROJECT_REF,
         "name": "payments-api",
         "namespace": dict(NAMESPACE),
-        "account": {"name": "acme", "kind": "organization"},
+        "account": {"ref": "ac_acme2345", "handle": "acme", "type": "organization"},
         "from": "flag",
     }
     assert shown["environment"] == {
@@ -683,13 +683,12 @@ def test_project_list_text(projects: FakeSecretsApi) -> None:
 @pytest.mark.parametrize(
     "account",
     [
-        {"ref": "ac_acme2345", "name": "acme", "kind": "organization"},
+        {"ref": "ac_acme2345", "handle": "acme", "type": "organization"},
         {"ref": "ac_acme2345", "handle": "acme", "type": "organization", "later": 1},
-        {"ref": "ac_acme2345", "handle": "acme", "type": "organization", "name": "x", "kind": "y"},
     ],
-    ids=["name-kind", "handle-type", "both"],
+    ids=["handle-type", "later-field"],
 )
-def test_the_project_s_account_is_read_by_handle_and_type_or_name_and_kind(
+def test_the_project_s_account_is_read_by_handle_and_type(
     monkeypatch, token: FakeSecretsApi, account: dict
 ) -> None:
     import secrets_fakes
@@ -700,7 +699,11 @@ def test_the_project_s_account_is_read_by_handle_and_type_or_name_and_kind(
     shown = invoke("project", "show", "--project", PROJECT_REF)
 
     assert status.exit_code == 0, status.output
-    assert stdout_json(status)["project"]["account"] == {"name": "acme", "kind": "organization"}
+    assert stdout_json(status)["project"]["account"] == {
+        "ref": "ac_acme2345",
+        "handle": "acme",
+        "type": "organization",
+    }
     assert shown.exit_code == 0, shown.output
     assert "acme (organization)" in one_line(shown.stdout)
 

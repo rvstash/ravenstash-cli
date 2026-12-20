@@ -86,13 +86,13 @@ def _first_text(item: dict[str, Any], *fields: str) -> str | None:
 
 
 def account_handle(account: dict[str, Any]) -> str | None:
-    """A project's account as the server names it: ``handle``, else the older ``name``."""
-    return _first_text(account, "handle", "name")
+    """A project's account handle (the server's ``{ref, handle, type}``)."""
+    return _first_text(account, "handle")
 
 
 def account_type(account: dict[str, Any]) -> str | None:
-    """A project's account type: ``type``, else the older ``kind``."""
-    return _first_text(account, "type", "kind")
+    """A project's account type: ``personal`` or ``organization``, or a later one."""
+    return _first_text(account, "type")
 
 
 def project_label(resolved: dict) -> str:

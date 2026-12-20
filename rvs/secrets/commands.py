@@ -2768,7 +2768,11 @@ def status(
                 "ref": found.get("ref"),
                 "name": found.get("name"),
                 "namespace": {"ref": namespace.get("ref"), "name": namespace.get("name")},
-                "account": {"name": account_handle(owner), "kind": account_type(owner)},
+                "account": {
+                    "ref": owner.get("ref"),
+                    "handle": account_handle(owner),
+                    "type": account_type(owner),
+                },
                 "from": project_from,
             }
             result["environment"] = {
@@ -2807,7 +2811,7 @@ def status(
             shown_project = result["project"]
             shown_environment = result["environment"]
             owner = shown_project["account"]
-            rows["Account"] = f"{owner['name'] or '?'} ({owner['kind'] or '?'})"
+            rows["Account"] = f"{owner['handle'] or '?'} ({owner['type'] or '?'})"
             rows["Project"] = (
                 f"{shown_project['namespace']['name'] or '?'}/{shown_project['name'] or '?'} "
                 f"({shown_project['ref']}), from {project_from}"

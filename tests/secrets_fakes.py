@@ -30,7 +30,7 @@ PERSONAL_PAT = "rvs_ust" + "A" * 43
 ORG_PAT = "rvs_uot" + "B" * 42 + "A"
 AUTOMATION_TOKEN = "rvs_oat" + "C" * 42 + "A"
 SESSION_TOKEN = "session-access-token"
-ACCOUNT = {"ref": "ac_acme2345", "name": "acme", "kind": "organization"}
+ACCOUNT = {"ref": "ac_acme2345", "handle": "acme", "type": "organization"}
 OTHER_ACCOUNT_REF = "ac_bcde2345"
 WORKLOAD = "wk_23456789"
 # The last character of a token ends on whole bytes (canonical base64).
