@@ -526,6 +526,48 @@ def release_upload(
     )
 
 
+_ARCHIVE_ROUTES = {"tar.gz": "tarball", "zip": "zipball"}
+
+
+def _download_archive(
+    context: RepoContext,
+    release: dict[str, Any],
+    archive: str,
+    *,
+    directory: str | None,
+    output_file: str | None,
+    clobber: bool,
+    skip_existing: bool,
+) -> None:
+    """gh's ``--archive``: the source of the release's tag, as `repo download` gets it."""
+    tag_name = str(release["tag_name"])
+    link = context.client.get(context.ref_path(_ARCHIVE_ROUTES[archive], ref=tag_name)).json()
+    label = f"the {archive} archive of {tag_name}"
+    if output_file == "-":
+        release_files.save(str(link["url"]), None, label=label)
+        return
+    if output_file:
+        destination = Path(output_file)
+    else:
+        folder = Path(directory or ".")
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = folder / release_files.safe_name(str(link.get("filename")))
+    if destination.exists():
+        if skip_existing:
+            return
+        if not clobber:
+            raise CodeError(
+                f"{destination} already exists.",
+                code="FileExists",
+                hint="Pass --clobber to overwrite it, or --skip-existing.",
+            )
+    release_files.save(str(link["url"]), destination, label=destination.name)
+    if output.is_json():
+        fields.print_json({"files": [str(destination)]})
+        return
+    output.success(f"Downloaded {destination}")
+
+
 @app.command("download")
 @code_command
 def release_download(
@@ -545,12 +587,32 @@ def release_download(
     skip_existing: bool = typer.Option(
         False, "--skip-existing", help="Skip downloading when files of the same name exist."
     ),
+    archive: str | None = typer.Option(
+        None,
+        "--archive",
+        "-A",
+        metavar="FORMAT",
+        help="Download the source of the release's tag as an archive: zip or tar.gz.",
+    ),
+    allow_escape_sequences: bool = typer.Option(
+        False,
+        "--allow-escape-sequences",
+        help="With --output -, print terminal escape sequences of a file as they are.",
+    ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Download the files of a release (the latest one without a tag)."""
-    if tag is None and not patterns:
+    """Download the files of a release (the latest one without a tag).
+
+    With --output - on a terminal, escape sequences in a file are neutralized
+    unless --allow-escape-sequences.
+    """
+    if archive is not None:
+        choice(archive, "--archive", tuple(_ARCHIVE_ROUTES))
+        if patterns:
+            raise UsageError("Pass either --archive or --pattern, not both.")
+    elif tag is None and not patterns:
         raise UsageError("Pass --pattern to download from the latest release, or name its tag.")
     if clobber and skip_existing:
         raise UsageError("Pass either --clobber or --skip-existing, not both.")
@@ -558,6 +620,17 @@ def release_download(
         raise UsageError("Pass either --dir or --output, not both.")
     context = select_repository(repo, account=account, profile=profile, feature=FEATURE)
     release = find_release(context, tag)
+    if archive is not None:
+        _download_archive(
+            context,
+            release,
+            archive,
+            directory=directory,
+            output_file=output_file,
+            clobber=clobber,
+            skip_existing=skip_existing,
+        )
+        return
     assets = [
         asset
         for asset in release.get("assets") or []
@@ -582,7 +655,9 @@ def release_download(
     for asset in assets:
         name = release_files.safe_name(str(asset.get("name")))
         if output_file == "-":
-            release_files.download(context, release, asset, None)
+            release_files.download(
+                context, release, asset, None, allow_escape_sequences=allow_escape_sequences
+            )
             continue
         destination = Path(output_file) if output_file else folder / name
         if destination.exists():

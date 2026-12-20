@@ -117,10 +117,20 @@ def _commit(value: str) -> str:
 
 
 def browse_url(
-    ctx: RepoContext, target: str | None, *, branch: str | None, commit: str | None
+    ctx: RepoContext,
+    target: str | None,
+    *,
+    branch: str | None,
+    commit: str | None,
+    blame: bool = False,
 ) -> str:
-    """The web address of *target* (a path, ``path:line``, or full commit SHA)."""
+    """The web address of *target* (a path, ``path:line``, or full commit SHA).
+
+    With *blame*, *target* is a file and the address is its blame view.
+    """
     base = web_address(ctx.repository)
+    if blame:
+        return _blame_url(ctx, base, target, branch=branch, commit=commit)
     if target is not None and gitlocal.is_object_id(target) and commit is None and branch is None:
         return f"{base}/commit/{target.lower()}"
     revision = _commit(commit) if commit is not None else None
@@ -147,6 +157,31 @@ def browse_url(
     return f"{base}/{kind}/{_segments(ref)}/{_segments(path)}"
 
 
+def _blame_url(
+    ctx: RepoContext, base: str, target: str | None, *, branch: str | None, commit: str | None
+) -> str:
+    """The blame view of the file *target* (``path`` or ``path:line``)."""
+    if target is None:
+        raise UsageError("--blame needs a file: PATH or PATH:LINE.")
+    path, line = target, None
+    match = _LINE_RE.match(target)
+    if match is not None:
+        path, line = match.group("path"), int(match.group("line"))
+    path = _checkout_relative(path)
+    if not path:
+        raise UsageError("--blame needs a file: PATH or PATH:LINE.")
+    revision = _commit(commit) if commit is not None else None
+    ref = revision or branch or str(ctx.repository.get("default_branch") or "main")
+    if _path_kind(ctx, path, ref) != "blob":
+        raise UsageError(f"--blame needs a file; {path} is a folder.")
+    url = f"{base}/blame/{_segments(ref)}/{_segments(path)}"
+    return f"{url}#L{line}" if line is not None else url
+
+
+# gh's page options: the page of the Git repository each one opens.
+_PAGES = {"--releases": "releases", "--settings": "settings"}
+
+
 @code_command
 def browse(
     target: str | None = typer.Argument(
@@ -163,6 +198,9 @@ def browse(
         metavar="[SHA]",
         help="Show this commit (default: the checkout's last commit).",
     ),
+    blame: bool = typer.Option(False, "--blame", help="Open the blame view of a file."),
+    releases: bool = typer.Option(False, "--releases", "-r", help="Open the releases."),
+    settings: bool = typer.Option(False, "--settings", "-s", help="Open the settings."),
     no_browser: bool = typer.Option(
         False, "--no-browser", "-n", help="Print the address without opening a browser."
     ),
@@ -176,5 +214,15 @@ def browse(
     """
     if branch is not None and commit is not None:
         raise UsageError("Pass either --branch or --commit, not both.")
+    pages = [name for name, given in (("--releases", releases), ("--settings", settings)) if given]
+    cli.only_one(*((name, True) for name in pages), ("--blame", blame))
+    if pages and (target is not None or branch is not None or commit is not None):
+        raise UsageError(f"{pages[0]} takes no path, commit, --branch, or --commit.")
+    if blame and target is None:
+        raise UsageError("--blame needs a file: PATH or PATH:LINE.")
     ctx = select_repository(repo, account=account, profile=profile)
-    show_web(browse_url(ctx, target, branch=branch, commit=commit), no_browser=no_browser)
+    if pages:
+        show_web(web_address(ctx.repository, _PAGES[pages[0]]), no_browser=no_browser)
+        return
+    url = browse_url(ctx, target, branch=branch, commit=commit, blame=blame)
+    show_web(url, no_browser=no_browser)

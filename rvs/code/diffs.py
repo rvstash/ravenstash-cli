@@ -5,10 +5,16 @@ A pull request's files, a commit's, and a comparison's share one shape: a
 unified ``patch`` (``null`` for a binary file or past Code's size limit).
 """
 
+import fnmatch
+import re
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .. import output
+
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 def _header(item: dict[str, Any]) -> str:
@@ -23,6 +29,23 @@ def _header(item: dict[str, Any]) -> str:
     left = "/dev/null" if status == "added" else f"a/{old}"
     right = "/dev/null" if status == "deleted" else f"b/{new}"
     return header + f"--- {left}\n+++ {right}\n"
+
+
+def path_excluded(path: str, patterns: Sequence[str]) -> bool:
+    """gh's ``--exclude``: a glob matches the path (with ``/``) or the file's name."""
+    name = path.rsplit("/", 1)[-1]
+    return any(
+        fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(name, pattern)
+        for pattern in patterns
+    )
+
+
+def excluded(item: dict[str, Any], patterns: Sequence[str]) -> bool:
+    """Whether a changed file (new path, or old path of a rename) matches a pattern."""
+    if not patterns:
+        return False
+    paths = [str(item.get(key)) for key in ("path", "old_path") if item.get(key)]
+    return any(path_excluded(path, patterns) for path in paths)
 
 
 def remote_diff(files: list[dict[str, Any]], *, name_only: bool, color: bool) -> str:
@@ -66,13 +89,25 @@ def stdout_is_terminal() -> bool:
     return bool(getattr(sys.stdout, "isatty", lambda: False)())
 
 
-def write_text(text: str) -> None:
+# Select Graphic Rendition: the color sequences git and :func:`colorize` write.
+_SGR = re.compile(r"(\x1b\[[0-9;]*m)")
+
+
+def neutralize(text: str) -> str:
+    """*text* with every terminal control made harmless except colors (SGR sequences).
+
+    Repository content can hold escape sequences that move the cursor, set the
+    title, or write to the clipboard; gh neutralizes them too.
+    """
+    return "".join(
+        part if _SGR.fullmatch(part) else output.plain(part) for part in _SGR.split(text)
+    )
+
+
+def write_text(text: str, *, allow_escape_sequences: bool = False) -> None:
+    """Write *text*; on a terminal, its escape sequences other than colors are neutralized."""
     stream = sys.stdout
-    if getattr(stream, "isatty", lambda: False)():
-        # Repository content can hold terminal controls; a terminal gets them made harmless.
-        text = "".join(
-            output.plain(line) if "\x1b[" not in line else line
-            for line in text.splitlines(keepends=True)
-        )
+    if not allow_escape_sequences and getattr(stream, "isatty", lambda: False)():
+        text = neutralize(text)
     stream.write(text)
     stream.flush()

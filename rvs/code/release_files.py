@@ -249,22 +249,49 @@ def _check(asset: dict[str, Any], size: int, sha256: str) -> None:
         )
 
 
+class _TerminalSafe:
+    """A binary stream that neutralizes terminal controls (tab, CR, and LF pass).
+
+    gh does this when it writes a release file to a terminal. Each control
+    byte becomes ``?``; UTF-8 text keeps its other bytes.
+    """
+
+    _TABLE = bytes(
+        (ord("?") if (byte < 0x20 and byte not in (0x09, 0x0A, 0x0D)) or byte == 0x7F else byte)
+        for byte in range(256)
+    )
+
+    def __init__(self, target: BinaryIO) -> None:
+        self._target = target
+
+    def write(self, chunk: bytes) -> int:
+        self._target.write(chunk.translate(self._TABLE))
+        return len(chunk)
+
+    def flush(self) -> None:
+        self._target.flush()
+
+
 def save(
     url: str,
     destination: Path | None,
     *,
     label: str,
     check: Callable[[int, str], None] | None = None,
+    allow_escape_sequences: bool = False,
 ) -> None:
     """Fetch the signed address *url* into *destination*, or to stdout for ``None``.
 
     A file appears only complete: the bytes go to a hidden partial file first,
     which *check* (given the size and SHA-256) can refuse. Errors never name
-    *url*.
+    *url*. On a terminal, stdout gets terminal controls neutralized unless
+    *allow_escape_sequences*; the check still sees the bytes as sent.
     """
     try:
         if destination is None:
-            stdout = sys.stdout.buffer
+            stdout: Any = sys.stdout.buffer
+            if not allow_escape_sequences and getattr(sys.stdout, "isatty", lambda: False)():
+                stdout = _TerminalSafe(stdout)
             size, sha256 = _fetch(url, stdout)
             stdout.flush()
             if check is not None:
@@ -292,6 +319,8 @@ def download(
     release: dict[str, Any],
     asset: dict[str, Any],
     destination: Path | None,
+    *,
+    allow_escape_sequences: bool = False,
 ) -> None:
     """Save one ready release file at *destination*, or write it to stdout for ``None``."""
     save(
@@ -299,4 +328,5 @@ def download(
         destination,
         label=str(asset.get("name")),
         check=lambda size, sha256: _check(asset, size, sha256),
+        allow_escape_sequences=allow_escape_sequences,
     )

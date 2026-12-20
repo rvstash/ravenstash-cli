@@ -14,12 +14,13 @@ from typing import TYPE_CHECKING, Any
 
 from .. import output
 from ..identity import COMMAND
-from . import gitlocal
+from . import diffs, gitlocal
 from .errors import CodeError, UsageError
 from .selectors import RepoSelector, remote_selectors, stable_path
 
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from .meta import GitHosts
@@ -221,9 +222,19 @@ def checkout(
     detach: bool,
     force: bool,
     submodules: bool,
+    worktree: str | None = None,
     cwd: str | Path | None = None,
 ) -> None:
-    """Fetch the head and switch to it; a failing git ends rvs with git's own status."""
+    """Fetch the head and switch to it; a failing git ends rvs with git's own status.
+
+    With *worktree*, the head is checked out in a new worktree at that path and
+    the current one is left as it is.
+    """
+    if worktree is not None:
+        _checkout_worktree(
+            plan, worktree, detach=detach, force=force, submodules=submodules, cwd=cwd
+        )
+        return
     run = gitlocal.run_git_or_exit
     if plan.remote_branch is not None:
         tracking = f"refs/remotes/{plan.source}/{plan.remote_branch}"
@@ -265,6 +276,43 @@ def checkout(
         run(["submodule", "update", "--init", "--recursive"], cwd=cwd)
 
 
+def _checkout_worktree(
+    plan: CheckoutPlan,
+    path: str,
+    *,
+    detach: bool,
+    force: bool,
+    submodules: bool,
+    cwd: str | Path | None = None,
+) -> None:
+    """gh's ``--worktree``: the local branch is set to the head without a checkout, then
+    ``git worktree add`` checks it out at *path*."""
+    run = gitlocal.run_git_or_exit
+    prefix = "+" if force else ""
+    if plan.remote_branch is not None:
+        start = f"refs/remotes/{plan.source}/{plan.remote_branch}"
+        run(["fetch", plan.source, f"+{plan.ref}:{start}"], cwd=cwd)
+    elif detach:
+        run(["fetch", plan.source, plan.ref], cwd=cwd)
+        start = "FETCH_HEAD"
+    else:
+        # Only a fast-forward without --force; git refuses a branch checked out elsewhere.
+        run(["fetch", plan.source, f"{prefix}{plan.ref}:refs/heads/{plan.branch}"], cwd=cwd)
+        start = f"refs/heads/{plan.branch}"
+    if detach:
+        run(["worktree", "add", "--detach", path, start], cwd=cwd)
+    else:
+        if plan.remote_branch is not None:
+            # The same rule for an existing branch: fast-forward, or reset with --force.
+            run(["fetch", ".", f"{prefix}{start}:refs/heads/{plan.branch}"], cwd=cwd)
+        run(["worktree", "add", path, plan.branch], cwd=cwd)
+        gitlocal.run_git(["config", f"branch.{plan.branch}.remote", plan.source], cwd=cwd)
+        gitlocal.run_git(["config", f"branch.{plan.branch}.merge", plan.merge_ref], cwd=cwd)
+    if submodules:
+        run(["submodule", "sync", "--recursive"], cwd=path)
+        run(["submodule", "update", "--init", "--recursive"], cwd=path)
+
+
 # ── pr diff ──────────────────────────────────────────────────────────────────
 
 
@@ -280,15 +328,26 @@ def local_diff(
     name_only: bool,
     patch: bool,
     color: str,
+    exclude: Sequence[str] = (),
     cwd: str | Path | None = None,
 ) -> str:
-    """The pull request's changes from local commits, as git prints them."""
+    """The pull request's changes from local commits, as git prints them.
+
+    Files matching an *exclude* pattern (see :func:`diffs.excluded`) are left out.
+    """
     if patch:
         args = ["format-patch", "--stdout", f"--color={color}", f"{base_oid}..{head_oid}"]
     elif name_only:
         args = ["diff", "--name-only", base_oid, head_oid]
     else:
         args = ["diff", f"--color={color}", base_oid, head_oid]
+    if exclude:
+        changed = gitlocal.run_git(
+            ["diff", "--name-only", "-z", base_oid, head_oid], cwd=cwd
+        ).stdout.split("\0")
+        left_out = [path for path in changed if path and diffs.path_excluded(path, exclude)]
+        if left_out:
+            args += ["--", ".", *(f":(exclude,literal){path}" for path in left_out)]
     return gitlocal.run_git(args, cwd=cwd).stdout
 
 

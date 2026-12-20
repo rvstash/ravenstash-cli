@@ -928,6 +928,7 @@ def setup_git(
     json_output: bool = typer.Option(
         False, "--json", help="Print the hosts, helper, and git config file as JSON."
     ),
+    force: bool = typer.Option(False, "--force", "-f", hidden=True),
 ) -> None:
     """Configure git to get Git tokens for Ravenstash Code from rvs.
 
@@ -941,6 +942,13 @@ def setup_git(
     """
     if json_output:
         output.set_json(True)
+    if force:
+        # gh's --force configures a host gh does not know; rvs knows its Git hosts.
+        from ..code import gh_flags
+        from ..code.cli import refused_flag
+
+        refusal = gh_flags.REFUSED[("auth", "setup-git")]["--force"]
+        raise refused_flag("--force", refusal)
     from ..code import setup_git as setup_git_mod
 
     setup_git_mod.report(setup_git_mod.setup_git(hosts or [], unset=unset, profile=profile))

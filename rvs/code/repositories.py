@@ -143,7 +143,7 @@ def clone(
     stable: bool = False,
     directory: str | None = None,
     git_flags: list[str] | None = None,
-    upstream_name: str = "upstream",
+    upstream_name: str | None = "upstream",
     parent: dict[str, Any] | None = None,
     profile: str | None = None,
 ) -> Path:
@@ -151,6 +151,7 @@ def clone(
 
     When git fails, rvs exits with git's status. *parent* is the fork's parent
     object when the caller already has it; otherwise it is read when readable.
+    With *upstream_name* ``None`` no upstream remote is added (gh's ``--no-upstream``).
     """
     gitlocal.git_executable()
     warn_old_git(profile)
@@ -161,6 +162,8 @@ def clone(
     target = directory or str(repository["name"])
     gitlocal.run_git_or_exit(["clone", *(git_flags or []), url, target])
     checkout = Path(target)
+    if upstream_name is None:
+        return checkout
     if parent is None:
         parent = readable_parent(client, repository)
     if parent is not None:

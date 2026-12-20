@@ -14,6 +14,7 @@ from ..identity import COMMAND
 from . import deploy_key, errors, gitlocal, release_files, repositories
 from .browse import show_web
 from .cli import (
+    REPO_METAVAR,
     CodeTyper,
     PassthroughCommand,
     account_option,
@@ -114,6 +115,47 @@ def _settings_url(repository: str | None, account: str | None, profile: str | No
     return f"{web.rstrip('/')}/settings" if isinstance(web, str) and web else None
 
 
+# ── settings ─────────────────────────────────────────────────────────────────
+
+
+def _issues_hint(repository: dict[str, Any]) -> str:
+    web = repository.get("html_url")
+    where = f": {str(web).rstrip('/')}/settings" if isinstance(web, str) and web else ""
+    return f"Turn issues on or off in the Git repository's settings in the browser{where}"
+
+
+def _patch_settings(
+    client: Any, path: str, repository: dict[str, Any], body: dict[str, Any]
+) -> Any:
+    """PATCH *body*; a server without ``issues_enabled`` gets a hint to the settings page."""
+    try:
+        return client.patch(path, json=body).json()
+    except ApiError as exc:
+        if (
+            "issues_enabled" in body
+            and exc.status_code == 422
+            and "issues_enabled" in str(exc.detail)
+        ):
+            raise CodeError(
+                "This Ravenstash server cannot turn issues on or off through the API yet.",
+                code=errors.FEATURE_NOT_ENABLED,
+                hint=_issues_hint(repository),
+            ) from exc
+        raise
+
+
+def _apply_settings(
+    client: Any, repository: dict[str, Any], settings: dict[str, Any]
+) -> dict[str, Any]:
+    """The settings `repo create` takes and Code's create does not: set right after it."""
+    body = {**settings, "expected_revision": repository.get("revision")}
+    try:
+        return _patch_settings(client, repository_path(str(repository["ref"])), repository, body)
+    except CodeError as exc:
+        exc.message = f"Created {full_name(repository)}, but not its settings: {exc.message}"
+        raise
+
+
 # ── create ───────────────────────────────────────────────────────────────────
 
 
@@ -206,6 +248,10 @@ def create(
     description: str | None = typer.Option(
         None, "--description", "-d", help="Description of the Git repository."
     ),
+    homepage: str | None = typer.Option(
+        None, "--homepage", help="Website of the project (an https address)."
+    ),
+    disable_issues: bool = typer.Option(False, "--disable-issues", help="Turn issues off."),
     add_readme: bool = typer.Option(False, "--add-readme", help="Add a README file."),
     gitignore: str | None = typer.Option(
         None, "--gitignore", "-g", help="Start with this .gitignore template."
@@ -333,6 +379,13 @@ def create(
     created = full_name(repository)
     if not output.is_json():
         output.success(f"Created Git repository {created}")
+    settings: dict[str, Any] = {}
+    if homepage is not None:
+        settings["website"] = homepage
+    if disable_issues:
+        settings["issues_enabled"] = False
+    if settings:
+        repository = _apply_settings(client, repository, settings)
     if import_from is not None:
         if not wait:
             if output.is_json():
@@ -647,20 +700,28 @@ def clone(
     stable: bool = typer.Option(
         False, "--stable", help="Clone by the stable in/cr_... path, which never changes."
     ),
-    upstream_remote_name: str = typer.Option(
-        "upstream",
+    upstream_remote_name: str | None = typer.Option(
+        None,
         "--upstream-remote-name",
         "-u",
-        help="Remote name of a fork's parent Git repository.",
+        help='Remote name of a fork\'s parent Git repository (default "upstream").',
+    ),
+    no_upstream: bool = typer.Option(
+        False, "--no-upstream", help="Do not add an upstream remote when cloning a fork."
     ),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
     """Clone a Git repository; arguments after -- go to git clone.
 
-    A fork's clone also gets its parent as the upstream remote. The clone URL
-    follows --https/--ssh, else `rvs code config get git_protocol`.
+    A fork's clone also gets its parent as the upstream remote, unless
+    --no-upstream. The clone URL follows --https/--ssh, else
+    `rvs code config get git_protocol`.
     """
+    only_one(
+        ("--upstream-remote-name", upstream_remote_name is not None),
+        ("--no-upstream", no_upstream),
+    )
     protocol = gitlocal.effective_git_protocol(https=https, ssh=ssh)
     selected = select_repository(repository, account=account, profile=profile)
     repositories.clone(
@@ -670,7 +731,7 @@ def clone(
         stable=stable,
         directory=directory,
         git_flags=passthrough(ctx),
-        upstream_name=upstream_remote_name,
+        upstream_name=None if no_upstream else upstream_remote_name or "upstream",
         profile=selected.profile,
     )
 
@@ -711,6 +772,9 @@ def edit(
     enable_fast_forward: str | None = flag_option(
         "--enable-fast-forward", "Allow fast-forward merges (=false to forbid)."
     ),
+    enable_issues: str | None = flag_option(
+        "--enable-issues", "Turn issues on (=false to turn them off)."
+    ),
     visibility: str | None = typer.Option(
         None,
         "--visibility",
@@ -745,6 +809,9 @@ def edit(
     }
     added, removed = _topics(add_topic), _topics(remove_topic)
     body: dict[str, Any] = {name: value for name, value in merges.items() if value is not None}
+    issues = flag(enable_issues, "--enable-issues")
+    if issues is not None:
+        body["issues_enabled"] = issues
     if description is not None:
         body["description"] = description
     if homepage is not None:
@@ -763,7 +830,7 @@ def edit(
         topics += [topic for topic in dict.fromkeys(added) if topic not in topics]
         body["topics"] = topics
     body["expected_revision"] = current.get("revision")
-    updated = ctx.client.patch(ctx.path(), json=body).json()
+    updated = _patch_settings(ctx.client, ctx.path(), current, body)
     _done(f"Edited Git repository {ctx.full_name}", updated)
 
 
@@ -868,10 +935,16 @@ def unarchive(
 def delete(
     repository: str | None = _repository_argument(),
     yes: bool = yes_option("Skip typing the Git repository's name to confirm."),
+    accept_fork_deletion: bool = typer.Option(
+        False,
+        "--accept-cascading-deletion-of-private-forks",
+        help="Accepted for gh's scripts; changes nothing: forks are copies and stay.",
+    ),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Delete a Git repository; it can be restored for a while."""
+    """Delete a Git repository; it can be restored for a while. Its forks stay."""
+    del accept_fork_deletion  # gh's flag; a Code fork survives its parent.
     ctx = select_repository(repository, account=account, profile=profile)
     confirm_typed_name(ctx.full_name, action="delete", yes=yes)
     params: dict[str, Any] = {"confirm_name": ctx.full_name}
@@ -1076,6 +1149,29 @@ def fork(
         JsonSelection(REPOSITORY_FIELDS).emit(forked)
 
 
+def _check_sync_source(
+    ctx: RepoContext, source: str, *, account: str | None, profile: str | None
+) -> None:
+    """gh's ``--source``: Code syncs a fork from its parent, so it must name the parent."""
+    detail = ctx.client.get(ctx.path()).json()
+    parent = detail.get("parent") if isinstance(detail, dict) else None
+    parent_ref = parent.get("ref") if isinstance(parent, dict) else None
+    named = select_repository(source, account=account, profile=profile)
+    if parent_ref and named.repository.get("ref") == parent_ref:
+        return
+    parent_name = (
+        f"{parent.get('namespace_name')}/{parent.get('name')}"
+        if isinstance(parent, dict) and parent.get("name")
+        else None
+    )
+    raise UsageError(
+        f"--source {source} is not the parent of {ctx.full_name}: "
+        "a Code fork syncs only from its parent.",
+        hint=f"Its parent is {parent_name}." if parent_name else "Drop --source.",
+        details={"option": "--source"},
+    )
+
+
 @app.command("sync")
 @code_command
 def sync(
@@ -1086,6 +1182,13 @@ def sync(
     force: bool = typer.Option(
         False, "--force", help="Discard the fork's own commits on the branch."
     ),
+    source: str | None = typer.Option(
+        None,
+        "--source",
+        "-s",
+        metavar=REPO_METAVAR,
+        help="The source Git repository: a fork syncs only from its parent.",
+    ),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
@@ -1093,6 +1196,8 @@ def sync(
     ctx = select_repository(repository, account=account, profile=profile, feature=FEATURE_FORKS)
     if not ctx.repository.get("is_fork"):
         raise UsageError(f"{ctx.full_name} is not a fork.")
+    if source is not None:
+        _check_sync_source(ctx, source, account=account, profile=profile)
     status = ctx.client.get(
         ctx.path("fork-sync"), params={"branch": branch} if branch else None
     ).json()

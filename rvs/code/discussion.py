@@ -275,6 +275,21 @@ def login(person: object) -> str:
     return str(found["login"]) if found is not None and found["login"] else "ghost"
 
 
+# ── Editor ───────────────────────────────────────────────────────────────────
+
+
+def edit_title_and_body(title: str | None, body: str | None, *, filename: str) -> tuple[str, str]:
+    """gh's ``--editor`` for a new issue or pull request: the first line is the title.
+
+    The editor starts from *title* and *body*; the text after the first line,
+    without the blank lines that open it, is the body.
+    """
+    initial = f"{title or ''}\n\n{body}" if body else f"{title or ''}\n"
+    text = gitlocal.edit_text(initial, filename=filename)
+    first, _, rest = text.lstrip("\n").partition("\n")
+    return first.strip(), rest.lstrip("\n").rstrip()
+
+
 # ── Comments ─────────────────────────────────────────────────────────────────
 
 
@@ -286,8 +301,11 @@ def check_comment_options(
     web: bool,
     edit_last: bool,
     delete_last: bool,
+    create_if_none: bool = False,
 ) -> None:
     """gh's rules for ``issue comment`` and ``pr comment``, checked before any request."""
+    if create_if_none and not edit_last:
+        raise UsageError("--create-if-none works only with --edit-last.")
     only_one(
         ("--body", body is not None),
         ("--body-file", body_file is not None),
@@ -310,14 +328,22 @@ def write_comment(
     body_file: str | None,
     edit_last: bool,
     filename: str,
+    create_if_none: bool = False,
 ) -> dict[str, Any]:
     """Add a comment to the listing at *path*, or replace your last one (``--edit-last``).
 
     Without ``--body`` or ``--body-file``, the text is written in the editor,
-    starting from the comment it replaces.
+    starting from the comment it replaces. With *create_if_none*, ``--edit-last``
+    adds a comment when you have none.
     """
     text = body_text(body, body_file)
-    existing = last_own_comment(context, path, People(context), what=what) if edit_last else None
+    existing = None
+    if edit_last:
+        try:
+            existing = last_own_comment(context, path, People(context), what=what)
+        except CodeError as exc:
+            if not (create_if_none and exc.code == errors.NOT_FOUND):
+                raise
     if text is None:
         initial = str(existing.get("body") or "") if existing else ""
         text = gitlocal.edit_text(initial, filename=filename)

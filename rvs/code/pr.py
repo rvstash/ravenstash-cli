@@ -8,6 +8,7 @@ acts on the current branch's pull request. Human output follows gh's; root
 import sys
 import time
 from typing import Any
+from urllib.parse import urlencode
 
 import typer
 
@@ -32,6 +33,7 @@ from .discussion import (
     body_text,
     check_comment_options,
     delete_last_comment,
+    edit_title_and_body,
     find_milestone,
     login,
     mentions_note,
@@ -223,6 +225,18 @@ def _template_body(context: RepoContext, name: str | None, *, choose: bool) -> s
     return None
 
 
+def _template_file_name(context: RepoContext, name: str) -> str:
+    """The file name of the template ``-T`` names (by file name or path)."""
+    templates = _templates(context)
+    for item in templates:
+        if name in {item.get("file_name"), item.get("path")}:
+            return str(item.get("file_name"))
+    known = ", ".join(str(item.get("file_name")) for item in templates) or "none"
+    raise UsageError(
+        f"No pull request template {name} in {context.full_name}.", hint=f"Templates: {known}."
+    )
+
+
 def _create_payload_lines(payload: dict[str, Any], extras: dict[str, str]) -> list[str]:
     lines = [
         "Would have created a pull request with:",
@@ -234,6 +248,38 @@ def _create_payload_lines(payload: dict[str, Any], extras: dict[str, str]) -> li
     lines += [f"{name}: {value}" for name, value in extras.items() if name != "base" and value]
     lines += ["Body:", payload.get("body") or ""]
     return lines
+
+
+def _refuse_with_web(**given: object) -> None:
+    """``pr create --web`` takes only --base, --head, and --template, as the page does."""
+    names = {
+        "title": "--title",
+        "body": "--body",
+        "body_file": "--body-file",
+        "fill": "--fill",
+        "labels": "--label",
+        "assignees": "--assignee",
+        "reviewers": "--reviewer",
+        "milestone": "--milestone",
+        "draft": "--draft",
+        "no_maintainer_edit": "--no-maintainer-edit",
+        "dry_run": "--dry-run",
+    }
+    passed = [names[key] for key, value in given.items() if value]
+    if passed:
+        raise UsageError(
+            f"--web opens the new pull request page, which takes no {', '.join(passed)}.",
+            hint="Pass them without --web to create the pull request here.",
+        )
+
+
+def _open_new_pull(context: RepoContext, base: str, head: str, template: str | None) -> None:
+    """Open the new pull request page with its base, head, and template chosen."""
+    query = {"base": base, "head": head}
+    if template is not None:
+        query["template"] = _template_file_name(context, template)
+    url = web_address(context.repository, "pulls", "new")
+    show_web(f"{url}?{urlencode({key: value for key, value in query.items() if value})}")
 
 
 @app.command("create")
@@ -285,18 +331,48 @@ def create(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Print what would be created instead of creating it."
     ),
+    editor: bool = typer.Option(
+        False,
+        "--editor",
+        "-e",
+        help="Skip prompts and write the title (first line) and body in your text editor.",
+    ),
+    web: bool = typer.Option(
+        False, "--web", "-w", help="Open the new pull request page in the browser."
+    ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
     """Create a pull request from a pushed branch; rvs never pushes."""
+    only_one(("--editor", editor), ("--web", web))
+    if web:
+        _refuse_with_web(
+            title=title,
+            body=body,
+            body_file=body_file,
+            fill=fill or fill_first or fill_verbose,
+            labels=labels,
+            assignees=assignees,
+            reviewers=reviewers,
+            milestone=milestone,
+            draft=draft,
+            no_maintainer_edit=no_maintainer_edit,
+            dry_run=dry_run,
+        )
     text = body_text(body, body_file)
     only_one(("--fill", fill), ("--fill-first", fill_first), ("--fill-verbose", fill_verbose))
     filling = fill or fill_first or fill_verbose
     if template is not None and text is not None:
         raise UsageError("--template cannot be combined with --body or --body-file.")
-    prompting = interactive()
-    if not prompting and not filling and (title is None or (text is None and template is None)):
+    prompting = interactive() and not editor
+    if (
+        not prompting
+        and not filling
+        and not editor
+        and not web
+        and (title is None or (text is None and template is None))
+    ):
         raise UsageError(
             "Without a terminal, pass --title and --body (or --body-file), or --fill, "
             "--fill-first, or --fill-verbose."
@@ -326,9 +402,12 @@ def create(
         branch = current
         head_value = _pushed_head(context, origin, remotes, branch)
     base_name = base or str(context.repository.get("default_branch") or "")
+    if web:
+        _open_new_pull(context, base_name, head_value, template)
+        return
 
     commits: list[pr_git.Commit] | None = None
-    if in_checkout and (filling or prompting):
+    if in_checkout and (filling or prompting or editor):
         base_oid = pr_git.base_commit(base_name, remotes) if base_name else None
         tip = "HEAD" if head is None else (pr_git.ref_oid(f"refs/heads/{branch}") or branch)
         if base_oid is not None and pr_git.ref_oid(tip) is not None:
@@ -347,6 +426,11 @@ def create(
         text = text if text is not None else fill_body
     elif template is not None and not prompting:
         text = _template_body(context, template, choose=False) or ""
+    if editor:
+        default = pr_git.fill_text(commits, branch)[0] if commits is not None else ""
+        title, text = edit_title_and_body(
+            title if title is not None else default, text, filename="PULL_REQUEST_EDITMSG.md"
+        )
     if title is None:
         default = pr_git.fill_text(commits, branch)[0] if commits is not None else ""
         title = typer.prompt("Title", default=default or None, err=True)
@@ -438,6 +522,14 @@ def _details(context: RepoContext, items: list[dict[str, Any]], names: tuple[str
     ]
 
 
+def _assigned(item: dict[str, Any], principal: str) -> bool:
+    """Whether the pull request summary *item* has *principal* among its assignees."""
+    return any(
+        isinstance(person, dict) and person.get("principal_id") == principal
+        for person in item.get("assignees") or []
+    )
+
+
 @app.command("list")
 @code_command
 def list_pulls(
@@ -453,7 +545,11 @@ def list_pulls(
         None, "--label", "-l", help="Filter by label; every one must match."
     ),
     draft: bool = typer.Option(False, "--draft", "-d", help="Only draft pull requests."),
+    assignee: str | None = typer.Option(
+        None, "--assignee", "-a", help='Filter by assignee handle ("@me" for yourself).'
+    ),
     limit: int = limit_option(noun="pull requests"),
+    web: bool = typer.Option(False, "--web", "-w", help="List pull requests in the web browser."),
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
@@ -462,24 +558,43 @@ def list_pulls(
     """List pull requests of a Git repository, newest first."""
     choice(state, "--state", _STATES)
     selection = fields.selection(json_fields, PULL_FIELDS)
-    context = select_repository(repo, feature=FEATURE_PULLS, account=account, profile=profile)
     label_names = split_values(labels)
+    filtered = bool(base or head or author or assignee or label_names or draft)
+    if web and (filtered or state != "open"):
+        raise UsageError("--web opens the pull requests page without filters.")
+    context = select_repository(repo, feature=FEATURE_PULLS, account=account, profile=profile)
+    if web:
+        show_web(web_address(context.repository, "pulls"))
+        return
+    people = People(context)
+    assignee_id = people.principal(assignee) if assignee else None
     params = {
         "state": state,
         "base": base,
         "head": head,
-        "author": People(context).principal(author) if author else None,
+        "author": people.principal(author) if author else None,
+        "assignee": assignee_id,
         "labels": ",".join(label_names) or None,
         "draft": "true" if draft else None,
     }
-    items = list_items(context.client, context.path("pulls"), params, limit=limit)
+    if assignee_id is None:
+        items = list_items(context.client, context.path("pulls"), params, limit=limit)
+    else:
+        # Older servers ignore the assignee filter; the summaries name the assignees.
+        items = filtered_items(
+            context.client,
+            context.path("pulls"),
+            params,
+            limit=limit,
+            keep=lambda item: _assigned(item, assignee_id),
+        )
     if selection.active:
         names = selection.fields or tuple(PULL_FIELDS.names())
         found = _details(context, items, names)
         selection.emit_list([decorate(item, context) for item in found])
         return
     if not items:
-        if base or head or author or label_names or draft:
+        if filtered:
             output.note(f"No pull requests match your search in {context.full_name}")
         else:
             noun = "" if state == "all" else f"{state} "
@@ -682,6 +797,12 @@ def checkout(
     recurse_submodules: bool = typer.Option(
         False, "--recurse-submodules", help="Update all submodules after the checkout."
     ),
+    worktree: str | None = typer.Option(
+        None,
+        "--worktree",
+        metavar="PATH",
+        help="Check out the pull request in a new worktree at PATH.",
+    ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
@@ -700,7 +821,9 @@ def checkout(
         ):
             local = f"{fork.get('namespace_name') or 'fork'}/{local}"
     plan = _checkout_plan(target, local)
-    pr_git.checkout(plan, detach=detach, force=force, submodules=recurse_submodules)
+    pr_git.checkout(
+        plan, detach=detach, force=force, submodules=recurse_submodules, worktree=worktree
+    )
 
 
 # ── diff ─────────────────────────────────────────────────────────────────────
@@ -717,17 +840,41 @@ def diff(
         False, "--name-only", help="Show only the changed files' names."
     ),
     patch: bool = typer.Option(False, "--patch", help="Show the commits in patch format."),
+    exclude: list[str] | None = typer.Option(
+        None,
+        "--exclude",
+        "-e",
+        metavar="PATTERN",
+        help="Leave out files whose path or name matches this glob (repeatable).",
+    ),
+    allow_escape_sequences: bool = typer.Option(
+        False,
+        "--allow-escape-sequences",
+        help="Print terminal escape sequences from the changes as they are.",
+    ),
+    web: bool = typer.Option(
+        False, "--web", "-w", help="Open the pull request's changed files in the browser."
+    ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Show a pull request's changes, from local commits when git has them."""
+    """Show a pull request's changes, from local commits when git has them.
+
+    Escape sequences in the changes are neutralized on a terminal, unless
+    --allow-escape-sequences.
+    """
     choice(color, "--color", ("always", "never", "auto"))
     only_one(("--name-only", name_only), ("--patch", patch))
+    patterns = [pattern for pattern in exclude or [] if pattern]
     target = _target(value, repo, account, profile)
     pull = target.pull
+    if web:
+        show_web(web_address(pull, "files", what=f"pull request {target.label}"))
+        return
     if output.is_json():
         files = list_items(target.context.client, target.path("files"), limit=None)
+        files = [item for item in files if not diffs.excluded(item, patterns)]
         fields.JsonSelection(FILE_FIELDS).emit_list(files)
         return
     use_color = color == "always" or (
@@ -748,6 +895,7 @@ def diff(
             name_only=name_only,
             patch=patch,
             color="always" if use_color else "never",
+            exclude=patterns,
         )
     elif patch:
         raise CodeError(
@@ -757,8 +905,9 @@ def diff(
         )
     else:
         files = list_items(target.context.client, target.path("files"), limit=None)
+        files = [item for item in files if not diffs.excluded(item, patterns)]
         text = diffs.remote_diff(files, name_only=name_only, color=use_color)
-    diffs.write_text(text)
+    diffs.write_text(text, allow_escape_sequences=allow_escape_sequences)
 
 
 # ── review ───────────────────────────────────────────────────────────────────
@@ -1208,6 +1357,9 @@ def comment(
     edit_last: bool = typer.Option(
         False, "--edit-last", help="Edit your last comment instead of adding one."
     ),
+    create_if_none: bool = typer.Option(
+        False, "--create-if-none", help="With --edit-last: add a comment when you have none."
+    ),
     delete_last: bool = typer.Option(
         False, "--delete-last", help="Delete your last comment on the pull request."
     ),
@@ -1228,6 +1380,7 @@ def comment(
         web=web,
         edit_last=edit_last,
         delete_last=delete_last,
+        create_if_none=create_if_none,
     )
     target = _target(value, repo, account, profile)
     what = f"pull request {target.label}"
@@ -1244,6 +1397,7 @@ def comment(
         body=body,
         body_file=body_file,
         edit_last=edit_last,
+        create_if_none=create_if_none,
         filename="PULL_REQUEST_COMMENT.md",
     )
     if output.is_json():
@@ -1402,6 +1556,9 @@ def checks(
         False, "--fail-fast", help="Stop watching at the first failing check."
     ),
     required: bool = typer.Option(False, "--required", help="Only show required checks."),
+    web: bool = typer.Option(
+        False, "--web", "-w", help="Open the pull request, which shows its checks, in the browser."
+    ),
     json_fields: str | None = fields.json_option(),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
@@ -1412,8 +1569,13 @@ def checks(
         raise UsageError("--fail-fast works only with --watch.")
     if interval is not None and not watch:
         raise UsageError("--interval works only with --watch.")
+    if web and (watch or required):
+        raise UsageError("--web cannot be combined with --watch or --required.")
     selection = fields.selection(json_fields, CHECK_FIELDS)
     target = _target(value, repo, account, profile)
+    if web:
+        show_web(web_address(target.pull, what=f"pull request {target.label}"))
+        return
     delay = interval or 10
     if watch and not selection.active:
         output.note(f"Refreshing checks status every {delay} seconds. Press Ctrl+C to quit.")

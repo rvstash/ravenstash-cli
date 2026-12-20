@@ -16,6 +16,7 @@ from .cli import (
     choice,
     interactive,
     invalid_choice,
+    only_one,
     profile_option,
     repo_option,
     yes_option,
@@ -255,16 +256,24 @@ def issue_create(
         None, "--template", "-T", help="Template name to use as starting body text."
     ),
     web: bool = typer.Option(False, "--web", "-w", help="Open the browser to create an issue."),
+    editor: bool = typer.Option(
+        False,
+        "--editor",
+        "-e",
+        help="Skip prompts and write the title (first line) and body in your text editor.",
+    ),
     repo: str | None = repo_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
     """Create a new issue.
 
-    Without a terminal, --title and --body or --body-file are required. In a
-    terminal, missing values are prompted for and the body is written in your
-    editor, starting from an issue template when the Git repository has one.
+    Without a terminal, --title and --body or --body-file are required (or
+    --editor). In a terminal, missing values are prompted for and the body is
+    written in your editor, starting from an issue template when the Git
+    repository has one.
     """
+    only_one(("--editor", editor), ("--web", web))
     if web:
         if any(value for value in (title, body, body_file, labels, assignees, milestone)):
             raise UsageError(
@@ -283,6 +292,18 @@ def issue_create(
         return
     selection = fields.JsonSelection(ISSUE_FIELDS)
     chosen = _find_template(_templates(context), template) if template else None
+    if editor:
+        if chosen is not None and chosen.get("kind") == "form":
+            raise CodeError(
+                f"The {chosen.get('name')} template is an issue form, which is filled in on the web.",
+                code="IssueFormNotSupported",
+                hint=f"Run `{COMMAND} code issue create --web --template {template}`.",
+            )
+        start_title = title if title is not None else str((chosen or {}).get("title") or "")
+        start_body = text if text is not None else str((chosen or {}).get("body") or "")
+        title, text = discussion.edit_title_and_body(
+            start_title, start_body, filename="ISSUE_EDITMSG.md"
+        )
     if title is None or text is None:
         if not interactive():
             raise UsageError(
@@ -499,6 +520,9 @@ def issue_comment(
     edit_last: bool = typer.Option(
         False, "--edit-last", help="Edit your last comment on the issue."
     ),
+    create_if_none: bool = typer.Option(
+        False, "--create-if-none", help="With --edit-last: add a comment when you have none."
+    ),
     delete_last: bool = typer.Option(
         False, "--delete-last", help="Delete your last comment on the issue."
     ),
@@ -521,6 +545,7 @@ def issue_comment(
         web=web,
         edit_last=edit_last,
         delete_last=delete_last,
+        create_if_none=create_if_none,
     )
     ref, context = _select(issue, repo, account, profile)
     item = _get(context, ref.number)
@@ -539,6 +564,7 @@ def issue_comment(
         body=body,
         body_file=body_file,
         edit_last=edit_last,
+        create_if_none=create_if_none,
         filename="ISSUE_COMMENT.md",
     )
     if output.is_json():

@@ -13,12 +13,13 @@ import sys
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import typer
+from typer._click.exceptions import NoSuchOption
 from typer.core import TyperCommand
 
 from .. import output
 from ..groups import CONFIRMATION_REQUIRED, ProductGroup
 from ..identity import COMMAND
-from . import jqfilter
+from . import gh_flags, jqfilter
 from .errors import CodeError, UsageError, report
 
 
@@ -136,6 +137,16 @@ def invalid_choice(value: str, option: str, values: Sequence[str]) -> NoReturn:
     )
 
 
+def refused_flag(option: str, refusal: gh_flags.Refusal) -> UsageError:
+    """The usage error (exit 2) for a gh flag that `rvs code` refuses on purpose."""
+    name = option.split("=", 1)[0]
+    return UsageError(
+        f"{name} is not supported: {refusal.reason}.",
+        hint=refusal.hint,
+        details={"option": name},
+    )
+
+
 def only_one(*options: tuple[str, bool]) -> None:
     """Refuse more than one of the given ``(option, given)`` pairs (exit 2)."""
     given = [name for name, present in options if present]
@@ -165,7 +176,13 @@ class CodeCommand(TyperCommand):
         names = _implicit_values(self)
         if names:
             args = implicit_value_arguments(args, names)
-        return super().parse_args(ctx, args)
+        try:
+            return super().parse_args(ctx, args)
+        except NoSuchOption as exc:
+            refused = gh_flags.refusal(ctx.command_path, exc.option_name)
+            if refused is None:
+                raise
+            report(refused_flag(exc.option_name, refused))
 
     def invoke(self, ctx: typer.Context) -> Any:
         expression = ctx.meta.get(jqfilter.META_KEY)
