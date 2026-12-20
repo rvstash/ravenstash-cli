@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -293,6 +294,408 @@ def test_up_help_is_rvs_help(mesh_env) -> None:
     assert result.exit_code == 0
     assert "one-use registration key" in result.stdout
     assert not mesh_env.requests()
+
+
+# ── rvs mesh up on a device that is signed in already ───────────────────────
+
+META = "/v0/mesh/meta"
+NETWORK = f"{NETWORKS}/{NETWORK_REF}"
+DOMAIN = network()["dns_domain"]
+QUERIES = [list(client_program.STATUS_QUERY), list(client_program.PREFS_QUERY)]
+
+
+def _status(state: str = "Running", domain: str = DOMAIN, **fields) -> dict:
+    """``rvs-mesh status --json --peers=false`` of a device signed in to *domain*."""
+    answer = {
+        "Version": "1.106.7",
+        "BackendState": state,
+        "HaveNodeKey": True,
+        "TailscaleIPs": ["100.112.0.9"],
+        "Self": {
+            "ID": "n1",
+            "DNSName": f"box.{domain}.",
+            "KeyExpiry": "2999-01-01T00:00:00.123456789Z",
+        },
+        "CurrentTailnet": {"Name": domain, "MagicDNSSuffix": domain, "MagicDNSEnabled": True},
+        "Health": [],
+    }
+    answer.update(fields)
+    return answer
+
+
+def _prefs(control: str = CONTROL, **fields) -> dict:
+    """``rvs-mesh debug prefs`` of a device signed in to *control*."""
+    return {"ControlURL": control, "WantRunning": True, "LoggedOut": False, **fields}
+
+
+def _meta(control: object = CONTROL) -> dict:
+    return {"features": [], "limits": {}, "control_url": control}
+
+
+def _signed_in(mesh_env, status=None, prefs=None) -> None:
+    mesh_env.fake_client()
+    mesh_env.daemon(_status() if status is None else status, _prefs() if prefs is None else prefs)
+
+
+@POSIX
+def test_up_on_a_device_signed_in_to_the_network_mints_no_key(mesh_env) -> None:
+    _signed_in(mesh_env)
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+    mesh_env.add("GET", META, json=_meta())
+
+    result = mesh_env.invoke("up", "--hostname", "box", "--ssh")
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.queries() == QUERIES
+    # rvs-mesh up runs without a key, and keeps the control server it has.
+    assert mesh_env.runs() == [
+        {"arguments": ["up", f"--login-server={CONTROL}", "--hostname", "box", "--ssh"]}
+    ]
+    assert not mesh_env.requests("POST")
+    assert not mesh_env.requests("DELETE")
+    assert f"signed in to Mesh network corp ({NETWORK_REF}) already" in result.stderr
+    assert "Pass --force-reauth to register it again." in result.stderr
+    assert "one-use registration key" not in result.stderr
+
+
+@POSIX
+@pytest.mark.parametrize("state", ["Running", "Starting", "Stopped"])
+def test_up_reads_the_network_of_a_reference_to_compare_it(mesh_env, state) -> None:
+    _signed_in(mesh_env, status=_status(state))
+    mesh_env.add("GET", NETWORK, json=network())
+    mesh_env.add("GET", META, json=_meta())
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.runs() == [{"arguments": ["up", f"--login-server={CONTROL}"]}]
+    assert not mesh_env.requests("POST")
+
+
+@POSIX
+def test_up_keeps_the_control_server_as_the_device_holds_it(mesh_env) -> None:
+    # Another spelling of the same origin: rvs-mesh up must not see a new server.
+    _signed_in(mesh_env, prefs=_prefs("HTTPS://Control.Mesh.Example/"))
+    mesh_env.add("GET", NETWORK, json=network(dns_domain=DOMAIN.upper() + "."))
+    mesh_env.add("GET", META, json=_meta())
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.runs() == [
+        {"arguments": ["up", "--login-server=HTTPS://Control.Mesh.Example/"]}
+    ]
+
+
+@POSIX
+@pytest.mark.parametrize(
+    "given",
+    [["--login-server", CONTROL], [f"--login-server={CONTROL}"], ["-login-server", CONTROL]],
+)
+def test_up_compares_a_login_server_of_ones_own_without_asking_mesh(mesh_env, given) -> None:
+    _signed_in(mesh_env)
+    mesh_env.add("GET", NETWORK, json=network())
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF, *given)
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.runs() == [{"arguments": ["up", *given]}]
+    assert not mesh_env.requests("GET", META)
+    assert not mesh_env.requests("POST")
+
+
+@POSIX
+def test_a_signed_in_up_that_fails_ends_like_rvs_mesh_with_nothing_to_revoke(mesh_env) -> None:
+    _signed_in(mesh_env)
+    mesh_env.monkeypatch.setenv("FAKE_MESH_EXIT", "4")
+    mesh_env.add("GET", NETWORK, json=network())
+    mesh_env.add("GET", META, json=_meta())
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 4
+    assert not mesh_env.requests("POST")
+    assert not mesh_env.requests("DELETE")
+
+
+def _assert_minted(mesh_env, result, *, queries=QUERIES) -> None:
+    """``up`` minted a key and gave it to rvs-mesh up, as for a device not signed in."""
+    assert result.exit_code == 0, result.output
+    assert mesh_env.queries() == queries
+    assert len(mesh_env.requests("POST", MINT)) == 1
+    (run,) = mesh_env.runs()
+    assert run["key"] == SECRET
+    assert "with a one-use registration key" in result.stderr
+    assert "already" not in result.stderr
+
+
+@POSIX
+@pytest.mark.parametrize("state", ["NeedsLogin", "NoState", "NeedsMachineAuth", "Unknown", 3])
+def test_up_mints_a_key_for_a_device_that_needs_a_login(mesh_env, state) -> None:
+    _signed_in(mesh_env, status=_status(state))
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    # The state alone decides: no network or control server lookup.
+    _assert_minted(mesh_env, result, queries=QUERIES[:1])
+    assert not mesh_env.requests("GET")
+
+
+@POSIX
+@pytest.mark.parametrize(
+    "status",
+    [
+        pytest.param(_status(HaveNodeKey=False), id="no-node-key"),
+        pytest.param(_status(Self={"Expired": True}), id="expired"),
+        pytest.param(_status(Self={"KeyExpiry": "2001-01-01T00:00:00Z"}), id="key-expired"),
+        pytest.param(_status(Self={"KeyExpiry": "soon"}), id="unreadable-expiry"),
+        pytest.param(_status(Self={"KeyExpiry": "2999-01-01T00:00:00"}), id="expiry-without-zone"),
+        pytest.param(_status(Self={"KeyExpiry": 7}), id="odd-expiry"),
+        pytest.param(_status(CurrentTailnet=None), id="no-network"),
+        pytest.param(_status(CurrentTailnet={"Name": ""}), id="empty-network"),
+    ],
+)
+def test_up_mints_a_key_when_the_status_shows_no_usable_sign_in(mesh_env, status) -> None:
+    _signed_in(mesh_env, status=status)
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    _assert_minted(mesh_env, result, queries=QUERIES[:1])
+
+
+@POSIX
+@pytest.mark.parametrize(
+    "status",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("not json", id="not-json"),
+        pytest.param([], id="not-an-object"),
+        pytest.param({}, id="no-fields"),
+        pytest.param({k: v for k, v in _status().items() if k != "HaveNodeKey"}, id="no-node-key"),
+        pytest.param({k: v for k, v in _status().items() if k != "Self"}, id="no-self"),
+    ],
+)
+def test_up_mints_a_key_when_the_status_cannot_tell(mesh_env, status) -> None:
+    _signed_in(mesh_env, status=status)
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    _assert_minted(mesh_env, result, queries=QUERIES[:1])
+
+
+@POSIX
+@pytest.mark.parametrize(
+    "prefs",
+    [
+        pytest.param(_prefs(LoggedOut=True), id="logged-out"),
+        pytest.param({"ControlURL": CONTROL}, id="no-logged-out"),
+        pytest.param(_prefs(""), id="empty-control"),
+        pytest.param(_prefs(None), id="no-control"),
+        pytest.param("[]", id="not-an-object"),
+    ],
+)
+def test_up_mints_a_key_when_the_preferences_show_no_usable_sign_in(mesh_env, prefs) -> None:
+    _signed_in(mesh_env, prefs=prefs)
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    _assert_minted(mesh_env, result)
+    assert not mesh_env.requests("GET", META)
+
+
+@POSIX
+def test_up_mints_a_key_when_the_preferences_cannot_be_read(mesh_env) -> None:
+    mesh_env.fake_client()
+    mesh_env.daemon(_status(), None)
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    _assert_minted(mesh_env, result)
+
+
+@POSIX
+def test_up_mints_a_key_for_another_network(mesh_env) -> None:
+    _signed_in(mesh_env, status=_status(domain="lab-3456789a.mesh.example"))
+    mesh_env.add("GET", NETWORK, json=network())
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    _assert_minted(mesh_env, result)
+    # Another network needs no control server lookup.
+    assert not mesh_env.requests("GET", META)
+
+
+@POSIX
+def test_up_mints_a_key_for_a_network_without_a_dns_domain(mesh_env) -> None:
+    _signed_in(mesh_env)
+    answer = network()
+    del answer["dns_domain"]
+    mesh_env.add("GET", NETWORK, json=answer)
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    _assert_minted(mesh_env, result)
+
+
+@POSIX
+def test_up_mints_a_key_for_another_control_server(mesh_env) -> None:
+    _signed_in(mesh_env, prefs=_prefs("https://elsewhere.example"))
+    mesh_env.add("GET", NETWORK, json=network())
+    mesh_env.add("GET", META, json=_meta())
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    _assert_minted(mesh_env, result)
+    assert mesh_env.runs()[0]["arguments"][2:] == [f"--login-server={CONTROL}"]
+
+
+@POSIX
+def test_up_mints_a_key_for_a_login_server_of_ones_own_that_differs(mesh_env) -> None:
+    _signed_in(mesh_env)
+    mesh_env.add("GET", NETWORK, json=network())
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF, "--login-server=https://mine")
+
+    _assert_minted(mesh_env, result)
+    assert not mesh_env.requests("GET", META)
+    assert mesh_env.runs()[0]["arguments"][2:] == ["--login-server=https://mine"]
+
+
+@POSIX
+@pytest.mark.parametrize(
+    "meta",
+    [
+        pytest.param({"status": 404, "json": error("NotFound", "Not found.")}, id="not-found"),
+        pytest.param({"json": _meta("https://x/path")}, id="odd-control"),
+        pytest.param({"json": _meta(None)}, id="no-control"),
+        pytest.param({"json": ["https://control.mesh.example"]}, id="not-an-object"),
+    ],
+)
+def test_up_mints_a_key_when_mesh_does_not_name_its_control_server(mesh_env, meta) -> None:
+    _signed_in(mesh_env)
+    mesh_env.add("GET", NETWORK, json=network())
+    mesh_env.add("GET", META, **meta)
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    _assert_minted(mesh_env, result)
+
+
+@POSIX
+@pytest.mark.parametrize(
+    "arguments",
+    [["--force-reauth"], ["-force-reauth"], ["--force-reauth=true"], ["--ephemeral"]],
+)
+def test_up_always_mints_a_key_when_asked_to_register_again(mesh_env, arguments) -> None:
+    _signed_in(mesh_env)
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF, *arguments)
+
+    # Without asking the Mesh service anything.
+    _assert_minted(mesh_env, result, queries=[])
+    assert not mesh_env.requests("GET")
+
+
+@POSIX
+def test_up_without_its_service_mints_a_key_as_before(mesh_env) -> None:
+    # rvs-mesh status fails while rvs-meshd is not running: rvs-mesh up says so
+    # itself, and the key it was given is revoked.
+    mesh_env.fake_client(exit_code=1)
+    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+    mesh_env.add("DELETE", MINTED_KEY, status=204)
+
+    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 1
+    assert mesh_env.queries() == QUERIES[:1]
+    assert len(mesh_env.requests("POST", MINT)) == 1
+    assert len(mesh_env.requests("DELETE", MINTED_KEY)) == 1
+
+
+@pytest.mark.parametrize(
+    ("arguments", "forced"),
+    [
+        ([], False),
+        (["--force-reauth"], True),
+        (["-force-reauth"], True),
+        (["--force-reauth=1"], True),
+        (["--force-reauth=false"], False),
+        (["--force-reauth=0"], False),
+        (["--force-reauth", "--force-reauth=f"], False),
+        (["--force-reauth=false", "--force-reauth"], True),
+        (["--", "--force-reauth"], False),
+        (["--force-reauthx"], False),
+    ],
+)
+def test_force_reauth_is_read_as_rvs_mesh_reads_it(arguments, forced) -> None:
+    assert client_program.forces_reauth(["--ssh", *arguments]) is forced
+
+
+@pytest.mark.parametrize(
+    ("arguments", "server"),
+    [
+        ([], None),
+        (["--login-server", "https://a"], "https://a"),
+        (["--login-server=https://a"], "https://a"),
+        (["-login-server", "https://a", "--login-server=https://b"], "https://b"),
+        (["--login-server"], None),
+        (["--", "--login-server=https://a"], None),
+    ],
+)
+def test_a_login_server_of_ones_own_is_read(arguments, server) -> None:
+    assert client_program.given_login_server(["--ssh", *arguments]) == server
+
+
+def test_a_query_that_cannot_start_reads_as_no_sign_in(tmp_path) -> None:
+    assert client_program.current_sign_in(str(tmp_path / "missing")) is None
+
+
+def test_a_query_that_hangs_reads_as_no_sign_in(monkeypatch) -> None:
+    def hang(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired("rvs-mesh", 15)
+
+    monkeypatch.setattr(client_program.subprocess, "run", hang)
+
+    assert client_program.current_sign_in("rvs-mesh") is None
+
+
+def test_a_key_expiry_is_compared_with_now(monkeypatch) -> None:
+    answers = {
+        client_program.STATUS_QUERY: _status(Self={"KeyExpiry": "2027-01-01T00:00:00+07:00"}),
+        client_program.PREFS_QUERY: _prefs(),
+    }
+    monkeypatch.setattr(client_program, "_query", lambda _program, query: answers[query])
+
+    before = datetime(2026, 12, 31, 16, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 31, 17, 0, tzinfo=UTC)
+    assert client_program.current_sign_in("rvs-mesh", now=before) == client_program.SignIn(
+        domain=DOMAIN, control_url=CONTROL
+    )
+    assert client_program.current_sign_in("rvs-mesh", now=after) is None
+
+
+def test_a_key_that_never_expires_stays_usable(monkeypatch) -> None:
+    # A tagged device's key has no expiry: the status leaves KeyExpiry out.
+    answers = {
+        client_program.STATUS_QUERY: _status(Self={"ID": "n1", "DNSName": f"ci.{DOMAIN}."}),
+        client_program.PREFS_QUERY: _prefs(),
+    }
+    monkeypatch.setattr(client_program, "_query", lambda _program, query: answers[query])
+
+    assert client_program.current_sign_in("rvs-mesh") == client_program.SignIn(
+        domain=DOMAIN, control_url=CONTROL
+    )
 
 
 # ── Forwarded commands ───────────────────────────────────────────────────────

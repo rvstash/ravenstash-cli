@@ -2,7 +2,9 @@
 
 ``install`` installs the Mesh client on Linux (:mod:`.install`).
 ``up`` mints a one-use registration key and runs ``rvs-mesh up`` with it; when
-``rvs-mesh up`` fails or is interrupted, it revokes that key.
+``rvs-mesh up`` fails or is interrupted, it revokes that key. A device that the
+Mesh service reports signed in to the network already, on the same control
+server, gets no new key: ``up`` runs ``rvs-mesh up`` without one.
 ``down``, ``status``, ``ping``, ``netcheck``, ``ip``, and ``logout`` run the
 ``rvs-mesh`` command of the same name with every argument unchanged, ``--help``
 included. ``network``, ``device``, ``key``, ``policy``, ``dns``, and ``route``
@@ -15,6 +17,8 @@ import typer
 from typer.core import TyperCommand
 
 from .. import output
+from ..api import mesh_path
+from ..client import ApiError
 from ..code.cli import CodeTyper
 from ..identity import COMMAND
 from . import client_program, device, dns, install, key, network, policy, route
@@ -118,15 +122,19 @@ def mesh_up(
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Join this device to a Mesh network.
+    """Join this device to a Mesh network, or bring it up again.
 
     Mints a short-lived, one-use registration key with your sign-in and runs
-    `rvs-mesh up` with it; the device belongs to you. Every other option goes to
-    `rvs-mesh up` unchanged, such as --hostname NAME, --ssh, --accept-routes, or
-    --force-reauth to sign in again. The key never appears on a command line:
-    `rvs-mesh up` reads it from a file only you can read, removed when it ends.
-    The network's control server goes to `rvs-mesh up` as --login-server, unless
-    you pass one. When `rvs-mesh up` fails or is interrupted, the key is revoked.
+    `rvs-mesh up` with it; the device belongs to you. When `rvs-mesh status`
+    shows this device signed in to the network already, on the same control
+    server and with a key that has not expired, it runs `rvs-mesh up` without a
+    new key. --force-reauth, which also goes to `rvs-mesh up`, and --ephemeral
+    always mint one. Every other option goes to `rvs-mesh up` unchanged, such as
+    --hostname NAME, --ssh, or --accept-routes. The key never appears on a
+    command line: `rvs-mesh up` reads it from a file only you can read, removed
+    when it ends. The network's control server goes to `rvs-mesh up` as
+    --login-server, unless you pass one. When `rvs-mesh up` fails or is
+    interrupted, the minted key is revoked.
     """
     arguments = forwarded(ctx)
     if client_program.passes_a_key(arguments):
@@ -136,7 +144,21 @@ def mesh_up(
         )
     program = client_program.client_program()
     mesh = context(profile, account)
-    target = resolve_network(mesh, network, fetch=False)
+    sign_in = None
+    if not ephemeral and not client_program.forces_reauth(arguments):
+        sign_in = client_program.current_sign_in(program)
+    # The network's DNS domain tells whether the device is signed in to it.
+    target = resolve_network(mesh, network, fetch=sign_in is not None)
+    if sign_in is not None and _signed_in_to(mesh, target, sign_in, arguments):
+        output.note(
+            f"This device is signed in to Mesh network {label(target)} already; bringing it up "
+            "without a new registration key. Pass --force-reauth to register it again."
+        )
+        if not client_program.passes_a_login_server(arguments):
+            # The server it is signed in to, as it holds it: rvs-mesh up keeps it unchanged.
+            arguments = [f"--login-server={sign_in.control_url}", *arguments]
+        client_program.run(program, ["up", *arguments])
+        return
     minted = create_registration_key(mesh, target["ref"], {"ephemeral": ephemeral}, mint=True)
     try:
         secret = minted.get("secret")
@@ -151,6 +173,37 @@ def mesh_up(
         # rvs-mesh up failed, was interrupted, or never ran: the key must not stay usable.
         revoke_minted_key(mesh, target["ref"], minted)
         raise
+
+
+def _signed_in_to(
+    mesh: Context, target: dict[str, Any], sign_in: client_program.SignIn, arguments: list[str]
+) -> bool:
+    """Whether *sign_in* is to the network *target* on the control server ``up`` would use.
+
+    That server is the one the arguments name, else the one Mesh names
+    (``GET /meta``). When either side is unknown, the answer is no.
+    """
+    if client_program.dns_domain(target.get("dns_domain")) != sign_in.domain:
+        return False
+    if client_program.passes_a_login_server(arguments):
+        wanted = client_program.given_login_server(arguments)
+    else:
+        wanted = _control_server(mesh)
+    return wanted is not None and client_program.same_control_server(wanted, sign_in.control_url)
+
+
+def _control_server(mesh: Context) -> str | None:
+    """The control server Mesh's devices sign in to, or ``None`` when Mesh does not say."""
+    try:
+        answer = mesh.client.get(mesh_path("meta")).json()
+    except ApiError, ValueError:
+        return None
+    if not isinstance(answer, dict):
+        return None
+    try:
+        return client_program.control_url(answer)
+    except ValueError:
+        return None
 
 
 def revoke_minted_key(mesh: Context, network_ref: str, minted: dict[str, Any]) -> None:

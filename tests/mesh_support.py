@@ -10,7 +10,10 @@ Use the ``mesh_env`` fixture (from ``conftest.py``)::
 It is ``code_env``'s isolated profile and fake API (a real
 :class:`rvs.client.ApiClient` behind ``httpx2_mock``). ``fake_client`` puts an
 ``rvs-mesh`` on ``PATH`` that logs its arguments, the registration key it was
-given and that file's mode, then exits with ``FAKE_MESH_EXIT``.
+given and that file's mode, then exits with ``FAKE_MESH_EXIT``. It answers the
+two read-only queries of ``rvs mesh up`` (``status --json --peers=false`` and
+``debug prefs``) with what ``daemon`` set, logged apart in ``queries``; without
+an answer, it fails as when its service is not running.
 """
 
 import json
@@ -147,6 +150,17 @@ FAKE_CLIENT = """\
 import json, os, stat, sys
 
 arguments = sys.argv[1:]
+query = {"status --json --peers=false": "FAKE_MESH_STATUS", "debug prefs": "FAKE_MESH_PREFS"}.get(
+    " ".join(arguments)
+)
+if query is not None:
+    with open(os.environ["FAKE_MESH_LOG"] + ".queries", "a", encoding="utf-8") as log:
+        log.write(json.dumps(arguments) + "\\n")
+    if query not in os.environ:
+        print("failed to connect to the local Mesh service", file=sys.stderr)
+        sys.exit(1)
+    print(os.environ[query])
+    sys.exit(0)
 record = {"arguments": arguments}
 for argument in arguments:
     if argument.startswith("--auth-key=file:"):
@@ -218,6 +232,26 @@ class MeshEnv:
         self.monkeypatch.setenv("FAKE_MESH_LOG", str(self.log))
         self.monkeypatch.setenv("FAKE_MESH_EXIT", str(exit_code))
         return directory
+
+    def daemon(self, status: Any = None, prefs: Any = None) -> None:
+        """What the fake ``rvs-mesh`` prints for ``status --json`` and ``debug prefs``.
+
+        An object is printed as JSON and a string as it is; ``None`` makes the
+        query fail, as when the service is not running.
+        """
+        for name, answer in (("FAKE_MESH_STATUS", status), ("FAKE_MESH_PREFS", prefs)):
+            if answer is None:
+                self.monkeypatch.delenv(name, raising=False)
+            else:
+                text = answer if isinstance(answer, str) else json.dumps(answer)
+                self.monkeypatch.setenv(name, text)
+
+    def queries(self) -> list[list[str]]:
+        """The read-only queries the fake ``rvs-mesh`` answered or refused, in order."""
+        path = self.log.with_name(self.log.name + ".queries")
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
     def no_client(self) -> None:
         empty = self.tmp_path / "empty-bin"

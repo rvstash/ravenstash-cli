@@ -12,18 +12,28 @@ credentials ``rvs`` signs in with.
 local users could read it, nor in the environment. The file is readable by its
 owner only, and is removed when ``rvs-mesh`` ends, also when a signal stops it.
 
+Before it mints a key, ``rvs mesh up`` asks the Mesh service what this device
+is signed in to (:func:`current_sign_in`): ``rvs-mesh status --json`` for its
+state, network, and node key, and ``rvs-mesh debug prefs`` for its control
+server. Both only read; an answer that is missing, unreadable, or incomplete
+means that a new key is needed, as before.
+
 When ``rvs-mesh`` is missing, the hint says how to install the client on this
 operating system: ``rvs mesh install`` on Linux once this build pins the Mesh
 keys, else the client package installed by hand; the portable client on
 Windows. macOS has no client yet.
 """
 
+import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -65,8 +75,17 @@ MACOS_HINT = "The Ravenstash Mesh client is not available for macOS yet."
 # The options of `rvs-mesh up` that carry a registration key, and the control server.
 _KEY_OPTIONS = frozenset({"-auth-key", "--auth-key", "-authkey", "--authkey"})
 _LOGIN_SERVER_OPTIONS = frozenset({"-login-server", "--login-server"})
+_REAUTH_OPTIONS = frozenset({"-force-reauth", "--force-reauth"})
+# The values that turn off a boolean option of `rvs-mesh` (Go's strconv.ParseBool).
+_FALSE_VALUES = frozenset({"0", "f", "F", "false", "FALSE", "False"})
 # An http(s) origin without a path, as the server names its control server.
 _CONTROL_URL_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?", re.ASCII)
+# What `rvs mesh up` reads from the Mesh service before it mints a key.
+STATUS_QUERY = ("status", "--json", "--peers=false")
+PREFS_QUERY = ("debug", "prefs")
+_QUERY_TIMEOUT_SECONDS = 15.0
+# The states of a device that is signed in: connected, connecting, or down.
+_SIGNED_IN_STATES = frozenset({"Running", "Starting", "Stopped"})
 
 
 def _installer_works() -> bool:
@@ -140,6 +159,128 @@ def passes_a_login_server(arguments: Sequence[str]) -> bool:
     return _passes(arguments, _LOGIN_SERVER_OPTIONS)
 
 
+def given_login_server(arguments: Sequence[str]) -> str | None:
+    """The control server *arguments* give ``rvs-mesh up``, the last one when several do."""
+    value = None
+    index = 0
+    while index < len(arguments) and arguments[index] != "--":
+        name, separator, given = arguments[index].partition("=")
+        if name in _LOGIN_SERVER_OPTIONS:
+            if separator:
+                value = given
+            elif index + 1 < len(arguments):
+                index += 1
+                value = arguments[index]
+            else:
+                value = None
+        index += 1
+    return value
+
+
+def forces_reauth(arguments: Sequence[str]) -> bool:
+    """Whether *arguments* make ``rvs-mesh up`` sign in again (``--force-reauth``).
+
+    As in ``rvs-mesh``, ``--force-reauth=false`` turns it off and the last one counts.
+    """
+    forced = False
+    for argument in arguments:
+        if argument == "--":
+            break
+        name, separator, value = argument.partition("=")
+        if name in _REAUTH_OPTIONS:
+            forced = not separator or value not in _FALSE_VALUES
+    return forced
+
+
+def same_control_server(first: str, second: str) -> bool:
+    """Whether two control server origins name the same server."""
+    return first.strip().rstrip("/").casefold() == second.strip().rstrip("/").casefold()
+
+
+def dns_domain(value: object) -> str | None:
+    """A DNS domain in one form for comparing: lower case, without a final dot."""
+    if not isinstance(value, str):
+        return None
+    return value.strip().rstrip(".").casefold() or None
+
+
+@dataclass(frozen=True)
+class SignIn:
+    """What the Mesh service reports about this device's sign-in."""
+
+    # The DNS domain of the network the device is signed in to (see dns_domain).
+    domain: str
+    # The control server, exactly as the service holds it.
+    control_url: str
+
+
+def _query(program: str, arguments: Sequence[str]) -> Any:
+    """The JSON that *program* prints for *arguments*; ``None`` when it fails or prints none."""
+    try:
+        completed = subprocess.run(
+            [program, *arguments],
+            check=False,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_QUERY_TIMEOUT_SECONDS,
+            env=child_environment(),
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        return json.loads(completed.stdout)
+    except ValueError:
+        return None
+
+
+def _key_expired(self_status: dict[str, Any], now: datetime) -> bool:
+    """Whether the device's node key expired; an unreadable expiry counts as expired."""
+    if self_status.get("Expired", False) is not False:
+        return True
+    expiry = self_status.get("KeyExpiry")
+    if expiry is None:
+        # A key that never expires.
+        return False
+    if not isinstance(expiry, str):
+        return True
+    try:
+        moment = datetime.fromisoformat(expiry)
+    except ValueError:
+        return True
+    return moment.tzinfo is None or moment <= now
+
+
+def current_sign_in(program: str, *, now: datetime | None = None) -> SignIn | None:
+    """This device's sign-in, when the Mesh service reports one it can use as it is.
+
+    ``None`` whenever a new registration key is needed or the answers cannot
+    tell: the service is not running or answers something else; the device
+    needs a login (``NeedsLogin``, ``NoState``, ``NeedsMachineAuth``), has no
+    node key, its key expired, or it is logged out; or a field is missing.
+    """
+    status = _query(program, STATUS_QUERY)
+    if not isinstance(status, dict) or status.get("BackendState") not in _SIGNED_IN_STATES:
+        return None
+    self_status = status.get("Self")
+    if status.get("HaveNodeKey") is not True or not isinstance(self_status, dict):
+        return None
+    if _key_expired(self_status, now or datetime.now(UTC)):
+        return None
+    tailnet = status.get("CurrentTailnet")
+    domain = dns_domain(tailnet.get("Name")) if isinstance(tailnet, dict) else None
+    if domain is None:
+        return None
+    prefs = _query(program, PREFS_QUERY)
+    if not isinstance(prefs, dict) or prefs.get("LoggedOut") is not False:
+        return None
+    control = prefs.get("ControlURL")
+    if not isinstance(control, str) or not control.strip():
+        return None
+    return SignIn(domain=domain, control_url=control)
+
+
 def run(program: str, arguments: Sequence[str]) -> None:
     """Run *program* with *arguments*; return when it succeeds, else end like it."""
     status = spawn_and_wait([program, *arguments], child_environment())
@@ -177,13 +318,21 @@ def run_up(
 __all__ = [
     "CLIENT_PROGRAM",
     "CLIENT_SERVICE",
+    "PREFS_QUERY",
+    "STATUS_QUERY",
+    "SignIn",
     "auth_key_command",
     "client_program",
     "control_url",
+    "current_sign_in",
+    "dns_domain",
+    "forces_reauth",
+    "given_login_server",
     "install_hint",
     "key_file",
     "passes_a_key",
     "passes_a_login_server",
     "run",
     "run_up",
+    "same_control_server",
 ]
