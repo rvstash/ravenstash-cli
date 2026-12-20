@@ -164,6 +164,7 @@ def test_a_fork_checkout_finds_the_pull_request_in_its_parent(code_env: CodeEnv)
             "html_url": f"{WEB_HOST}/code/in/upstream/widget",
             "name": "widget",
             "namespace_name": "upstream",
+            "readable": True,
             "realm": "internal",
             "ref": PARENT_REF,
         },
@@ -194,6 +195,26 @@ def test_a_fork_checkout_finds_the_pull_request_in_its_parent(code_env: CodeEnv)
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {"number": 4}
+
+
+@pytest.mark.parametrize("parent", [{"readable": False}, {"readable": True, "deleted": True}])
+def test_a_fork_whose_parent_is_gone_looks_only_in_the_fork(
+    code_env: CodeEnv, parent: dict[str, Any]
+) -> None:
+    code_env.checkout({"origin": ORIGIN})
+    _git(code_env, "checkout", "-q", "-b", "feature")
+    fork = git_repository(is_fork=True, parent={"ref": PARENT_REF, "realm": "internal", **parent})
+    code_env.resolve("acme/widget", repository=fork, params={"realm": "internal"})
+    code_env.detail(fork)
+    for state in ("open", "all"):
+        code_env.add(
+            "GET", PULLS, params={"head": "feature", "state": state, "limit": 1}, json=page([])
+        )
+
+    result = code_env.invoke("pr", "view", "--json", "number")
+
+    assert result.exit_code == 1
+    assert 'No pull requests found for branch "feature" in acme/widget.' in result.stderr
 
 
 def test_a_missing_pull_request_is_not_found_with_a_hint(code_env: CodeEnv) -> None:
@@ -1092,7 +1113,13 @@ def test_create_in_a_fork_goes_to_the_parent(code_env: CodeEnv) -> None:
     fork = git_repository(
         namespace="lunar",
         is_fork=True,
-        parent={"name": "widget", "namespace_name": "acme", "realm": "internal", "ref": PARENT_REF},
+        parent={
+            "name": "widget",
+            "namespace_name": "acme",
+            "readable": True,
+            "realm": "internal",
+            "ref": PARENT_REF,
+        },
     )
     code_env.resolve("lunar/widget", repository=fork, params={"realm": "internal"})
     # resolve sends no parent: it is read from the fork itself.

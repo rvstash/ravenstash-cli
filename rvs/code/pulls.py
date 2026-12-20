@@ -21,12 +21,11 @@ import typer
 from ..client import ApiError
 from ..identity import COMMAND
 from . import errors, fields, gitlocal
-from .client import repository_path
 from .errors import CodeError, UsageError
 from .fields import key, person, upper
 from .meta import FEATURE_PULLS
 from .paging import list_items
-from .repositories import add_fork_details
+from .repositories import readable_parent
 from .selectors import RepoContext, ResolvedRepository, select_repository
 
 
@@ -400,14 +399,11 @@ def fetch_pull(context: RepoContext, number: int) -> dict[str, Any]:
 
 
 def parent_context(context: RepoContext) -> RepoContext | None:
-    """The fork's parent, when the selected Git repository is a fork."""
-    parent = add_fork_details(context.client, context.repository).get("parent")
-    if not context.repository.get("is_fork") or not isinstance(parent, dict):
+    """The fork's parent, when the selected Git repository is a fork whose parent still
+    exists and the caller can read."""
+    repository = readable_parent(context.client, context.repository)
+    if repository is None:
         return None
-    ref = parent.get("ref")
-    if not isinstance(ref, str):
-        return None
-    repository = context.client.get(repository_path(ref)).json()
     resolved = ResolvedRepository(
         repository=repository,
         selector=context.resolved.selector,
