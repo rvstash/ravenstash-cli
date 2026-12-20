@@ -42,6 +42,37 @@ def _on_off(value: Any) -> str:
     return "on" if value else "off"
 
 
+def _object(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def person_name(person: Any) -> str:
+    """A person's name as the server gives it: their handle, else their display label.
+
+    Every person the server names (a device's owner, a policy version's author,
+    a route's approver) is one object, ``{type, principal_id, handle,
+    display_label}``. Ravenstash support (``operator``) is never named.
+    """
+    found = _object(person)
+    if found.get("type") == "operator":
+        return ""
+    return _text(found.get("handle") or found.get("display_label"))
+
+
+def namespace_label(network: dict[str, Any]) -> str:
+    """``name (in_...)`` of a network's namespace, or whichever of the two the server sent."""
+    namespace = _object(network.get("namespace"))
+    name, ref = _text(namespace.get("name")), _text(namespace.get("ref"))
+    return f"{name} ({ref})" if name and ref else name or ref
+
+
+def account_label(network: dict[str, Any]) -> str:
+    """``handle (ac_...)`` of the account that owns a network."""
+    account = _object(network.get("account"))
+    handle, ref = _text(account.get("handle")), _text(account.get("ref"))
+    return f"{handle} ({ref})" if handle and ref else handle or ref
+
+
 # ── Networks ─────────────────────────────────────────────────────────────────
 
 
@@ -52,7 +83,10 @@ def network_table(networks: list[dict[str, Any]]) -> None:
             [
                 _text(item.get("name")),
                 _text(item.get("ref")),
-                _text(item.get("namespace_name") or item.get("namespace_ref")),
+                _text(
+                    _object(item.get("namespace")).get("name")
+                    or _object(item.get("namespace")).get("ref")
+                ),
                 _text(item.get("role")),
                 _text(item.get("device_count")),
                 _on_off((item.get("settings") or {}).get("device_approval")),
@@ -69,18 +103,14 @@ def network_view(network: dict[str, Any]) -> None:
     state = _text(network.get("state"))
     if network.get("state_reason"):
         state = f"{state} ({network['state_reason']})"
-    namespace = network.get("namespace_name")
     output.kv(
         {
             "Name": _text(network.get("name")),
             "ID": _text(network.get("ref")),
             "DNS label": _text(network.get("dns_label")),
             "DNS domain": _text(network.get("dns_domain")),
-            "Namespace": (
-                f"{namespace} ({network.get('namespace_ref')})"
-                if namespace
-                else _text(network.get("namespace_ref"))
-            ),
+            "Account": account_label(network),
+            "Namespace": namespace_label(network),
             "Your role": _text(network.get("role")),
             "State": state,
             "Device approval": _on_off(settings.get("device_approval")),
@@ -102,8 +132,8 @@ def device_owner(device: dict[str, Any]) -> str:
     tags = device.get("tags") or []
     if tags:
         return ", ".join(str(tag) for tag in tags)
-    owner = device.get("owner") or {}
-    return _text(owner.get("handle") or owner.get("display_label") or owner.get("user_id"))
+    owner = _object(device.get("owner"))
+    return person_name(owner) or _text(owner.get("principal_id"))
 
 
 def device_status(device: dict[str, Any]) -> str:
@@ -118,9 +148,9 @@ def device_status(device: dict[str, Any]) -> str:
 
 
 def _key_expiry(device: dict[str, Any]) -> str:
-    if device.get("key_expiry_disabled") or not device.get("key_expiry"):
+    if device.get("key_expiry_disabled") or not device.get("key_expires_at"):
         return "never"
-    return _when(device.get("key_expiry"))
+    return _when(device.get("key_expires_at"))
 
 
 def device_table(devices: list[dict[str, Any]]) -> None:
@@ -327,22 +357,21 @@ _APPROVERS = {
 
 
 def _approver_name(approval: dict[str, Any]) -> str:
-    """The approver's name (``by_name``, a person's handle); never one for Ravenstash support."""
-    if approval.get("by_type") == "operator":
-        return ""
-    return _text(approval.get("by_name"))
+    """The approver's name (``by``, a person object); never one for Ravenstash support."""
+    return person_name(approval.get("by"))
 
 
 def approved_by(item: dict[str, Any]) -> str:
     """Who approved a route: ``NAME (person)``, ``automation``, ``policy vN``, ...; else empty.
 
-    The server names a person who approved (``by_name``, their handle); an
-    operator's approval is ``Ravenstash support``, with no name.
+    The server names who approved as a person object (``by``): its ``type`` is
+    the kind of approver, and a person carries their handle; an operator's
+    approval is ``Ravenstash support``, with no name.
     """
     approval = item.get("approval")
     if not isinstance(approval, dict):
         return ""
-    kind = _text(approval.get("by_type"))
+    kind = _text(_object(approval.get("by")).get("type"))
     if kind == "policy":
         version = approval.get("policy_version")
         return f"policy v{version}" if isinstance(version, int) else "policy"

@@ -195,7 +195,26 @@ def test_network_get_by_reference_reads_it(mesh_env) -> None:
     assert result.exit_code == 0, result.output
     assert "Device approval" in result.stdout
     assert "corp-23456789" in result.stdout
+    # The network embeds its account and namespace.
+    assert f"acme ({ORG_REF})" in result.stdout
+    assert f"acme ({NAMESPACE_REF})" in result.stdout
     assert not mesh_env.requests("GET", NETWORKS)
+
+
+def test_device_get_shows_the_owner_and_key_expiry(mesh_env) -> None:
+    owner = {"type": "user", "principal_id": "u-2", "handle": None, "display_label": "Grace"}
+    mesh_env.add(
+        "GET",
+        f"{NETWORK}/devices/{DEVICE_REF}",
+        json=device(owner=owner, key_expires_at="2027-07-01T10:00:00Z", future_field=1),
+    )
+
+    result = mesh_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    # A person without a handle shows their display label; unknown fields are ignored.
+    assert "Grace" in result.stdout
+    assert "2027-07-01" in result.stdout
 
 
 def test_network_get_defaults_to_the_only_network(mesh_env) -> None:
@@ -290,8 +309,7 @@ def test_network_create_uses_the_default_namespace(mesh_env) -> None:
     assert mesh_env.write_json("POST", NETWORKS) == {
         "name": "corp",
         "namespace_ref": NAMESPACE_REF,
-        "device_approval": False,
-        "key_expiry_days": 30,
+        "settings": {"device_approval": False, "key_expiry_days": 30},
         "ipv4_pool": ["100.100.0.0/16", "100.101.0.0/16"],
     }
     assert "Created Mesh network corp" in result.stdout
@@ -463,7 +481,10 @@ def test_network_set_sends_only_the_changes(mesh_env) -> None:
     result = mesh_env.invoke("network", "set", NETWORK_REF, "--name", "office", "--device-approval")
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.write_json("PATCH", NETWORK) == {"name": "office", "device_approval": True}
+    assert mesh_env.write_json("PATCH", NETWORK) == {
+        "name": "office",
+        "settings": {"device_approval": True},
+    }
     assert "Changed Mesh network office" in result.stdout
 
 
@@ -771,6 +792,33 @@ def test_key_revoke(mesh_env) -> None:
     assert f"Revoked registration key {KEY_REF} (ci runners)" in result.stdout
     # One read of the key, not the listing.
     assert not mesh_env.requests("GET", KEYS)
+
+
+def test_key_revoke_json_prints_the_revoked_key(mesh_env) -> None:
+    revoked = registration_key(state="revoked", revoked_at="2026-12-04T10:00:00Z")
+    mesh_env.add("GET", f"{KEYS}/{KEY_REF}", json=registration_key())
+    mesh_env.add("DELETE", f"{KEYS}/{KEY_REF}", status=204)
+    mesh_env.add("GET", f"{KEYS}/{KEY_REF}", json=revoked)
+
+    result = mesh_env.invoke("key", "revoke", KEY_REF, "--network", NETWORK_REF, "--yes", "--json")
+
+    assert result.exit_code == 0, result.output
+    # A revoked key stays readable: the output is the key as the server now shows it.
+    assert json.loads(result.stdout) == revoked
+
+
+def test_an_already_revoked_key_is_left_alone(mesh_env) -> None:
+    mesh_env.add(
+        "GET",
+        f"{KEYS}/{KEY_REF}",
+        json=registration_key(state="revoked", revoked_at="2026-12-04T10:00:00Z"),
+    )
+
+    result = mesh_env.invoke("key", "revoke", KEY_REF, "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert f"Registration key {KEY_REF} (ci runners) is already revoked." in result.stderr
+    assert not mesh_env.requests("DELETE")
 
 
 def test_unknown_key_is_not_found(mesh_env) -> None:

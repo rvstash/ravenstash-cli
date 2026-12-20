@@ -69,14 +69,19 @@ def _ipv4_pool_option() -> Any:
 def _settings(
     device_approval: bool | None, key_expiry_days: int | None, ipv4_pool: list[str] | None
 ) -> dict[str, Any]:
+    """The body fields of a create or change: ``settings`` holds only the settings given,
+    in the shape the network answers; the IPv4 pool stays beside it."""
+    body: dict[str, Any] = {}
     settings: dict[str, Any] = {}
     if device_approval is not None:
         settings["device_approval"] = device_approval
     if key_expiry_days is not None:
         settings["key_expiry_days"] = key_expiry_days
+    if settings:
+        body["settings"] = settings
     if ipv4_pool:
-        settings["ipv4_pool"] = ipv4_pool
-    return settings
+        body["ipv4_pool"] = ipv4_pool
+    return body
 
 
 @app.command("list")

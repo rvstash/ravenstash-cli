@@ -11,10 +11,12 @@ from typing import Any
 import typer
 
 from .. import output
+from ..client import ApiError
 from ..code.cli import CodeTyper, confirm, yes_option
 from ..identity import COMMAND
 from . import client_program, render
 from .context import (
+    Context,
     account_option,
     context,
     create_registration_key,
@@ -172,9 +174,26 @@ def key_revoke(
     network_ref = resolve_network(mesh, network, fetch=False)["ref"]
     found = resolve_key(mesh, network_ref, key)
     described = f" ({found['description']})" if found.get("description") else ""
+    path = network_path(network_ref, "registration-keys", found["ref"])
+    # A revoked key stays readable, as ``revoked``, until Mesh deletes it.
+    if found.get("state") == "revoked":
+        if as_json:
+            render.print_json(found)
+            return
+        output.note(f"Registration key {found['ref']}{described} is already revoked.")
+        return
     confirm(f"Revoke registration key {found['ref']}{described}?", yes=yes, what="Revoking a key")
-    mesh.client.delete(network_path(network_ref, "registration-keys", found["ref"]))
+    mesh.client.delete(path)
     if as_json:
-        render.print_json(found)
+        render.print_json(_revoked(mesh, path, found))
         return
     output.success(f"Revoked registration key {found['ref']}{described}.")
+
+
+def _revoked(mesh: Context, path: str, found: dict[str, Any]) -> dict[str, Any]:
+    """The key as the server shows it after the revocation; *found* when it cannot be read."""
+    try:
+        shown = mesh.client.get(path).json()
+    except ApiError:
+        return found
+    return shown if isinstance(shown, dict) else found

@@ -26,11 +26,16 @@ REVOKE = f"{DEVICES}/{DEVICE_REF}/routes/revoke"
 def approval(
     by_type: str = "user", *, policy_version: int | None = None, by_name: str | None = None
 ) -> dict:
+    # Who approved is one person object; the server never names an operator, which
+    # the "support-jo" fixture checks `rvs` would not show either.
     return {
         "approved_at": "2026-12-18T10:00:00Z",
-        "by_type": by_type,
-        "by": None if by_type == "policy" else "someone",
-        "by_name": by_name,
+        "by": {
+            "type": by_type,
+            "principal_id": None if by_type in {"policy", "operator"} else "someone",
+            "handle": by_name,
+            "display_label": None,
+        },
         "policy_version": policy_version,
     }
 

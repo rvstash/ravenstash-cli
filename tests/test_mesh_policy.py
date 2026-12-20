@@ -17,9 +17,7 @@ def _policy(version: int = 3, **overrides) -> dict:
         "text": TEXT,
         "sha256": "ab" * 32,
         "compiled_sha256": "cd" * 32,
-        "author_type": "user",
-        "author": "u-1",
-        "author_label": "Ada",
+        "author": {"type": "user", "principal_id": "u-1", "handle": "ada", "display_label": "Ada"},
         "message": "Lock down CI",
         "rollback_of": None,
         "created_at": "2026-12-03T10:00:00Z",
@@ -89,7 +87,7 @@ def test_get_prints_only_the_text_on_stdout(mesh_env) -> None:
 
     assert result.exit_code == 0, result.output
     assert result.stdout == TEXT
-    assert "Policy version 3: Lock down CI" in result.stderr
+    assert "Policy version 3 by ada: Lock down CI" in result.stderr
 
 
 def test_get_a_version_into_a_file(mesh_env, tmp_path) -> None:

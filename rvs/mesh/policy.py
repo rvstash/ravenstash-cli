@@ -197,6 +197,9 @@ def policy_get(
         render.print_json(policy)
         return
     summary = f"Policy version {policy.get('version')}"
+    author = render.person_name(policy.get("author"))
+    if author:
+        summary += f" by {author}"
     if policy.get("message"):
         summary += f": {policy['message']}"
     if output_file is not None:
