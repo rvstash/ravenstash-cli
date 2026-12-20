@@ -2916,7 +2916,7 @@ def _listing_json(
     return {
         "project": selection.project,
         "environment": {
-            "ref": environment.get("ref") or environment.get("environment_ref"),
+            "ref": environment.get("ref"),
             "slug": environment.get("slug"),
         },
         "path": answer.get("path") or selection.paths[0],

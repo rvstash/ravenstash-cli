@@ -31,11 +31,11 @@ if TYPE_CHECKING:
     from .selection import Selection
 
 
-# Credential kinds as secrets management names them, from the token prefix.
+# Credential kinds as secrets management answers name them, from the token prefix.
 TOKEN_KINDS = (
     ("rvs_ust", "personal_pat"),
     ("rvs_uot", "org_pat"),
-    ("rvs_oat", "workload"),
+    ("rvs_oat", "organization_workload"),
 )
 CLI_SESSION = "cli_session"
 # What rvs says it is in the audit record of a change set or a bundle read.

@@ -216,7 +216,7 @@ def public_item(item: dict[str, Any]) -> dict[str, Any]:
         problem: dict[str, Any] = {
             "code": item.get("code")
             or {"case_conflict": "KeyCaseConflict", "missing": "NotFound"}.get(
-                result, "ValidationError"
+                result, "ValidationFailed"
             )
         }
         if result == "missing":

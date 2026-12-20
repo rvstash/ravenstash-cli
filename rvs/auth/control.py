@@ -107,6 +107,9 @@ FEDERATION_CONFIG_EXIT_CODE = 78
 FEDERATION_TEMPORARY_EXIT_CODE = 75
 
 WORKLOAD_SESSION_EXPIRED = "WorkloadSessionExpired"
+# The API checked the credential before the latest change to its account,
+# organization, or role reached it. A workload session is exchanged again.
+CREDENTIAL_STALE = "CredentialStale"
 
 _WORKLOAD_REF = re.compile(r"wk_[23456789abcdefghijkmnpqrstuvwxyz]{8}")
 _SESSION_FORMAT = re.compile(r"rvs_wis[A-Za-z0-9_-]{43}")
@@ -701,7 +704,7 @@ def current_session(profile: str | None, session: str) -> str:
     new session shortly before the old one expires, so no request is refused
     first. For Kubernetes the exchange reads the rotated token file again. A
     session this process no longer holds is left as it is: when the API reports
-    it expired, the client exchanges again (:func:`reexchange`).
+    it expired or stale, the client exchanges again (:func:`reexchange`).
     """
     held = next((item for item in _sessions.values() if item.session == session), None)
     if held is None or not held.expires_soon():
@@ -710,7 +713,7 @@ def current_session(profile: str | None, session: str) -> str:
 
 
 def reexchange(profile: str | None, stale_session: str) -> WorkloadSession:
-    """Replace a session the API reported expired, unless another call already did."""
+    """Replace a session the API reported expired or stale, unless another call already did."""
     from .. import config as cfg_mod
 
     cfg = cfg_mod.load()

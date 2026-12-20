@@ -402,7 +402,7 @@ def test_an_api_error_document_is_readable(token: FakeSecretsApi) -> None:
     [
         ({"RVS_TOKEN": PERSONAL_PAT}, "token", "personal_pat"),
         ({"RVS_TOKEN": ORG_PAT}, "token", "org_pat"),
-        ({"RVS_TOKEN": AUTOMATION_TOKEN}, "token", "workload"),
+        ({"RVS_TOKEN": AUTOMATION_TOKEN}, "token", "organization_workload"),
         ({"RVS_TOKEN": "something-else"}, "token", None),
         ({"RVS_WORKLOAD": "wk_23456789"}, "oidc", None),
         ({}, "session", "cli_session"),

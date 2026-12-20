@@ -153,7 +153,7 @@ def test_a_ci_workload_session_can_write_a_link(
 ) -> None:
     monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
     monkeypatch.setenv("RVS_OIDC_TOKEN", assertion())
-    fake_api.credential_kind = "workload"
+    fake_api.credential_kind = "organization_workload"
 
     result = init("--project", PROJECT_REF, "--env", "dev")
 
@@ -164,12 +164,13 @@ def test_a_ci_workload_session_can_write_a_link(
     assert "account_ref" not in dict(request.url.params)
 
 
-def test_an_expired_workload_session_is_exchanged_again_once(
-    monkeypatch, fake_api: FakeSecretsApi, secrets_home: Path
+@pytest.mark.parametrize("code", ["WorkloadSessionExpired", "CredentialStale"])
+def test_an_expired_or_stale_workload_session_is_exchanged_again_once(
+    monkeypatch, fake_api: FakeSecretsApi, secrets_home: Path, code: str
 ) -> None:
     monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
     monkeypatch.setenv("RVS_OIDC_TOKEN", assertion())
-    fake_api.replies = [api_error(401, "WorkloadSessionExpired")]
+    fake_api.replies = [api_error(401, code)]
 
     result = init("--project", PROJECT_REF, "--env", "dev")
 
@@ -178,6 +179,26 @@ def test_an_expired_workload_session_is_exchanged_again_once(
     first, second = resolve_calls(fake_api)
     assert first.headers["X-Request-Id"] == second.headers["X-Request-Id"]
     assert second.headers["Authorization"] == f"Bearer {WORKLOAD_SESSIONS[1]}"
+
+
+def test_a_workload_session_still_stale_after_one_exchange_points_at_the_workload(
+    monkeypatch, fake_api: FakeSecretsApi, secrets_home: Path
+) -> None:
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+    monkeypatch.setenv("RVS_OIDC_TOKEN", assertion())
+    fake_api.replies = [api_error(401, "CredentialStale")] * 2
+
+    result = init("--project", PROJECT_REF, "--env", "dev", json_output=True)
+
+    assert result.exit_code == 1, result.output
+    assert len(fake_api.exchanges()) == 2
+    assert len(resolve_calls(fake_api)) == 2
+    error = stderr_json(result)
+    assert error["code"] == "CredentialStale"
+    assert error["message"].startswith("The CI workload's access changed")
+    assert "Run the job again" in error["message"]
+    assert "auth login" not in error["message"]
+    assert "RVS_TOKEN" not in error["message"]
 
 
 def test_a_conflicting_ci_configuration_keeps_its_exit_code(

@@ -51,8 +51,6 @@ KEY_INCLUDED = "KeyIncluded"
 REQUEST_TOO_LARGE = "RequestTooLarge"
 # The code of an item rvs refuses without a server code of its own.
 VALIDATION_FAILED = "ValidationFailed"
-# A refused dry-run item still names Secrets' own validation code.
-VALIDATION_CODES = frozenset({VALIDATION_FAILED, "ValidationError"})
 
 # Server codes with their own copy. Codes, reasons and hints are open sets:
 # one rvs does not know is shown with the server's message.
@@ -220,8 +218,20 @@ def _unreadable(exc: ApiError) -> str:
     )
 
 
+def _kubernetes() -> bool:
+    """Whether the workload session comes from this pod's service-account token."""
+    from ..auth.control import ASSERTION_FROM_KUBERNETES, assertion_source
+
+    return assertion_source() == ASSERTION_FROM_KUBERNETES
+
+
 def _sign_in_invalid(context: ErrorContext) -> str:
     if context.credential_source == "oidc":
+        if _kubernetes():
+            return (
+                "The Kubernetes workload session is no longer valid. Check the workload and "
+                "its Kubernetes trust in the Ravenstash web app."
+            )
         return (
             "The CI workload session is no longer valid. Check the workload and its trust "
             "in the Ravenstash web app."
@@ -230,6 +240,36 @@ def _sign_in_invalid(context: ErrorContext) -> str:
         "Your sign-in is no longer valid, or the token in RVS_TOKEN expired or was revoked. "
         f"Run {COMMAND} auth login, or replace the token."
     )
+
+
+def _credential_stale(context: ErrorContext) -> str:
+    """401 ``CredentialStale``: the access changed after the credential was checked.
+
+    The client has already refreshed a session, or exchanged a workload session
+    again, and sent the request once more; the next step depends on the source.
+    """
+    if context.credential_source == "oidc":
+        if _kubernetes():
+            return (
+                "The Kubernetes workload's access changed after its session was checked "
+                "(account, organization or role), also after a new exchange. Retry later; if it "
+                "repeats, check the workload, its Kubernetes trust, and its grant in the "
+                "Ravenstash web app."
+            )
+        return (
+            "The CI workload's access changed after its session was checked (account, "
+            "organization or role), also after a new exchange. Run the job again; if it "
+            "repeats, check the workload, its trust, and its grant in the Ravenstash web app."
+        )
+    changed = (
+        "Your access changed after this credential was checked (account, organization or role)."
+    )
+    if context.credential_source == "token":
+        return (
+            f"{changed} Run the command again; if it repeats, check the grant of the token in "
+            "RVS_TOKEN."
+        )
+    return f"{changed} Run the command again; if it repeats, run {COMMAND} auth login."
 
 
 def _beta_access(context: ErrorContext, details: dict[str, Any]) -> str:
@@ -580,9 +620,9 @@ def composition_message(
         return _include_invalid(context, details, reading=reading)
     if code == "LimitExceeded":
         return _composition_limit(details)
-    if code in VALIDATION_CODES and details.get("reason") == COMPOSITION_DISABLED_REASON:
+    if code == VALIDATION_FAILED and details.get("reason") == COMPOSITION_DISABLED_REASON:
         return COMPOSITION_NOT_ENABLED_MESSAGE
-    if code in VALIDATION_CODES and details.get("reason") == "kind_requires_value":
+    if code == VALIDATION_FAILED and details.get("reason") == "kind_requires_value":
         return "Changing whether a secret is a template needs its value; send the value again."
     return None
 
@@ -693,11 +733,7 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
         return str(exc)
     if status == 401:
         if code == "CredentialStale":
-            return (
-                "Your access changed after this credential was checked (account, organization "
-                f"or role). Run the command again; if it repeats, run {COMMAND} auth login, or "
-                "check the grant of the token in RVS_TOKEN."
-            )
+            return _credential_stale(context)
         return _sign_in_invalid(context)
     if exc.unreadable:
         return _unreadable(exc)
@@ -763,14 +799,14 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
         return _TOO_LARGE
     if code == "LimitExceeded":
         return _limit_exceeded(details)
-    if code in VALIDATION_CODES:
+    if code == VALIDATION_FAILED:
         return _validation(details)
     if code == INVALID_CURSOR:
         return (
             f"The service refused a page cursor {COMMAND} sent; run the command again "
             f"({_request_id_clause(exc)})."
         )
-    if code in {"IdempotencyConflict", "IdempotencyKeyReused"}:
+    if code == "IdempotencyConflict":
         return (
             "Internal error: a retry changed its request. Report it with "
             f"{_request_id_clause(exc)}."

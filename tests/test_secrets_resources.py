@@ -13,6 +13,7 @@ from rvs.secrets import link as link_mod
 from rvs.secrets import trust
 from secrets_fakes import (
     ACCOUNT,
+    AUTOMATION_TOKEN,
     DEV_REF,
     NAMESPACE,
     PERSONAL_PAT,
@@ -220,14 +221,29 @@ def test_status_takes_a_workload_kind_from_resolve(
 ) -> None:
     monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
     monkeypatch.setenv("RVS_OIDC_TOKEN", assertion())
-    fake_api.credential_kind = "workload"
+    fake_api.credential_kind = "organization_workload"
 
     result = invoke("status", *SELECT, json_output=True)
 
     assert result.exit_code == 0, result.output
     assert stdout_json(result)["credential"] == {
-        "kind": "workload",
+        "kind": "organization_workload",
         "source": "oidc",
+        "profile": "default",
+    }
+
+
+def test_status_names_an_organization_automation_token_as_the_server_does(
+    monkeypatch, fake_api: FakeSecretsApi
+) -> None:
+    monkeypatch.setenv("RVS_TOKEN", AUTOMATION_TOKEN)
+
+    result = invoke("status", json_output=True)
+
+    assert result.exit_code == 0, result.output
+    assert stdout_json(result)["credential"] == {
+        "kind": "organization_workload",
+        "source": "token",
         "profile": "default",
     }
 

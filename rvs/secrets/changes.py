@@ -32,7 +32,6 @@ from .errors import (
     INPUT_INVALID,
     NOT_FOUND,
     USAGE_INVALID,
-    VALIDATION_CODES,
     VALIDATION_FAILED,
     ErrorContext,
     SecretsError,
@@ -397,7 +396,7 @@ def item_reason(item: dict[str, Any]) -> str:
         _text(found.get("reason")),
         _text(found.get("type")),
     )
-    if code is None or code in VALIDATION_CODES:
+    if code is None or code == VALIDATION_FAILED:
         return reason or kind or code or str(outcome(item) or REJECTED)
     return f"{code} ({reason})" if reason else code
 
@@ -407,9 +406,8 @@ def _problem_code(problems: Sequence[dict[str, Any]]) -> str:
     if status(first) == MISSING:
         return NOT_FOUND
     code = _text(problem(first).get("code"))
-    # Templates and includes name their own code; other refused items fail validation,
-    # which an item problem may name as the service does (ValidationError).
-    return code if code is not None and code not in VALIDATION_CODES else VALIDATION_FAILED
+    # Templates and includes name their own code; other refused items fail validation.
+    return code or VALIDATION_FAILED
 
 
 def problem_lines(problems: Sequence[dict[str, Any]], limit: int = LISTED) -> list[str]:

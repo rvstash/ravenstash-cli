@@ -1015,7 +1015,6 @@ def test_a_refused_import_preview_item_has_its_code_in_json(
 
     assert answer.exit_code == 1, answer.output
     error = stderr_json(answer)
-    # The item's problem names the service's code; rvs reports the public name.
     assert error["code"] == "ValidationFailed"
     assert error["details"]["items"] == [
         {
@@ -1023,7 +1022,7 @@ def test_a_refused_import_preview_item_has_its_code_in_json(
             "key": "A",
             "outcome": "rejected",
             "reason": "value_too_large",
-            "problem": {"code": "ValidationError", "type": "value_too_large"},
+            "problem": {"code": "ValidationFailed", "type": "value_too_large"},
         }
     ]
     assert len(token.secrets_requests()) == 1

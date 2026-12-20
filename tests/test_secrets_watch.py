@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2 as httpx
 import pytest
+from rvs.auth.control import FEDERATION_TEMPORARY_EXIT_CODE, FederationError
+from rvs.auth.stores import StoreUnreachableError
 from rvs.cli import app
 from rvs.client import ApiError
 from rvs.secrets import commands as commands_mod
@@ -320,6 +322,53 @@ def test_a_read_that_fails_for_a_passing_reason_is_tried_again(capsys) -> None:
     assert err.count("reading them failed") == 1
     assert "rvs tries again in 10 seconds" in err
     assert "Read the changed secrets." in err
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        FederationError(
+            "Ravenstash could not exchange the token; retry later.",
+            code="WorkloadIssuerUnavailable",
+            exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
+        ),
+        StoreUnreachableError("The OS keyring did not answer."),
+    ],
+    ids=["temporary-exchange", "store"],
+)
+def test_a_temporary_sign_in_failure_does_not_skip_the_change(failure: Exception, capsys) -> None:
+    checks = Checks(
+        StubApi([listing(dev=8), listing(dev=8)]),
+        reads=[failure, bundle({DEV_REF: 8}, ("TOKEN", "two"))],
+    )
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+    # The revision is not marked as seen: the next check reads the change again.
+    assert watch.revisions.baseline == {DEV_REF: 7}
+    child = watch.check()
+
+    assert child is not None and child.variables == {"TOKEN": "two"}
+    assert checks.read_count == 2
+    err = flat(capsys.readouterr().err)
+    assert str(failure) in err
+    assert "rvs tries again in 10 seconds" in err
+    assert "until the next change" not in err
+
+
+def test_a_refused_exchange_waits_for_the_next_change(capsys) -> None:
+    refused = FederationError(
+        "Ravenstash refused this job's OIDC token.", code="WorkloadTrustDenied"
+    )
+    checks = Checks(StubApi([listing(dev=8), listing(dev=8)]), reads=[refused])
+    watch = checks.watch(("TOKEN", "one"))
+
+    assert watch.check() is None
+    assert watch.check() is None
+
+    assert checks.read_count == 1
+    assert watch.revisions.baseline == {DEV_REF: 8}
+    assert "The program keeps its values until the next change." in flat(capsys.readouterr().err)
 
 
 def test_failing_checks_back_off_up_to_five_minutes() -> None:

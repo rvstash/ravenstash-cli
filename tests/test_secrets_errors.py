@@ -55,10 +55,42 @@ def test_an_invalid_ci_workload_session_points_at_the_workload() -> None:
     assert message.startswith("The CI workload session is no longer valid.")
 
 
-def test_a_stale_credential_asks_to_run_again() -> None:
-    assert describe(error(401, "CredentialStale")).startswith(
-        "Your access changed after this credential was checked"
+def test_a_stale_session_asks_to_run_again_then_sign_in() -> None:
+    assert describe(error(401, "CredentialStale")) == (
+        "Your access changed after this credential was checked (account, organization or "
+        "role). Run the command again; if it repeats, run rvs auth login."
     )
+
+
+def test_a_stale_token_points_at_its_grant() -> None:
+    assert describe(error(401, "CredentialStale"), credential_source="token") == (
+        "Your access changed after this credential was checked (account, organization or "
+        "role). Run the command again; if it repeats, check the grant of the token in RVS_TOKEN."
+    )
+
+
+def test_a_stale_ci_workload_session_points_at_the_workload() -> None:
+    message = describe(error(401, "CredentialStale"), credential_source="oidc")
+
+    assert message.startswith("The CI workload's access changed after its session was checked")
+    assert "also after a new exchange. Run the job again" in message
+    assert "check the workload, its trust, and its grant" in message
+    assert "auth login" not in message and "RVS_TOKEN" not in message
+
+
+def test_a_stale_kubernetes_workload_session_points_at_its_trust(monkeypatch) -> None:
+    monkeypatch.setenv("RVS_AUTH", "kubernetes")
+
+    message = describe(error(401, "CredentialStale"), credential_source="oidc")
+
+    assert message.startswith(
+        "The Kubernetes workload's access changed after its session was checked"
+    )
+    assert "Retry later" in message
+    assert "its Kubernetes trust" in message
+    assert "job" not in message and "auth login" not in message and "RVS_TOKEN" not in message
+    invalid = describe(error(401, "Unauthorized"), credential_source="oidc")
+    assert invalid.startswith("The Kubernetes workload session is no longer valid.")
 
 
 def test_a_device_session_on_a_restricted_environment_gets_the_browser_link() -> None:
@@ -421,17 +453,13 @@ def test_limits_validation_and_reused_keys() -> None:
         "The server rejected the request: body.paths.0 (string_pattern_mismatch); "
         "body.key (missing)."
     )
-    # The service's own name and field, before the API renames them.
-    older = error(422, "ValidationError", errors=[{"loc": ["query", "x"], "type": "extra"}])
-    assert describe(older) == "The server rejected the request: query.x (extra)."
     assert describe(error(422, "ValidationFailed")) == "The server rejected the request."
     assert describe(error(422, "ValidationFailed", reason="expand_old_version")) == (
         "The server rejected the request (expand_old_version)."
     )
-    for code in ("IdempotencyConflict", "IdempotencyKeyReused"):
-        assert describe(error(409, code)) == (
-            "Internal error: a retry changed its request. Report it with request ID rvs-req-1."
-        )
+    assert describe(error(409, "IdempotencyConflict")) == (
+        "Internal error: a retry changed its request. Report it with request ID rvs-req-1."
+    )
     assert describe(error(400, "InvalidCursor")) == (
         "The service refused a page cursor rvs sent; run the command again (request ID rvs-req-1)."
     )

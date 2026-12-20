@@ -20,7 +20,8 @@ next read succeeds.
 
 The program keeps its values when a read fails or the new values would be
 refused. A read that fails for a reason that passes, such as a network error,
-a rate limit or a server error, is tried again at the next check; any other
+a rate limit, a server error, a temporary sign-in failure, or a credential
+store that is locked or does not answer, is tried again at the next check; any other
 failure waits for the next revision change. While checks fail, they come less
 often, up to every five minutes. A stop request (Ctrl-C, SIGTERM, a hangup)
 ends the watch, and rvs exits with the program's status.
@@ -173,13 +174,22 @@ class Revisions:
 
 
 def _passes(exc: Exception) -> bool:
-    """Whether a failure may pass by itself: the network, a rate limit, or the server."""
+    """Whether a failure may pass by itself.
+
+    These are the network, a rate limit, the server, a temporary sign-in failure
+    (a workload exchange that would exit with status 75), and a credential store
+    that does not answer or is locked.
+    """
     import httpx2 as httpx
 
+    from ..auth.control import FederationError
+    from ..auth.stores import StoreError
     from ..client import ApiError
 
-    if isinstance(exc, httpx.TransportError):
+    if isinstance(exc, (httpx.TransportError, StoreError)):
         return True
+    if isinstance(exc, FederationError):
+        return exc.retryable
     return isinstance(exc, ApiError) and (exc.status_code in {408, 429} or exc.status_code >= 500)
 
 

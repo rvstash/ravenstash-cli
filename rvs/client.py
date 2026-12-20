@@ -449,7 +449,7 @@ class ApiClient:
         self._allow_refresh = allow_refresh
         self._refresh_before_request = refresh_before_request
         # A workload session is never refreshed; it is exchanged again shortly
-        # before it expires, and again if the API reports it expired.
+        # before it expires, and again if the API reports it expired or stale.
         self._workload = workload
 
     @classmethod
@@ -587,10 +587,19 @@ class ApiClient:
         return True
 
     def _reexchange(self, response: httpx.Response | None) -> bool:
-        """Exchange again after the API reported the workload session expired."""
-        from .auth.control import WORKLOAD_SESSION_EXPIRED, response_error_code
+        """Exchange again after the API reported the workload session expired or stale.
 
-        if response is None or response_error_code(response) != WORKLOAD_SESSION_EXPIRED:
+        ``CredentialStale`` means the API checked the session before the latest
+        change to the workload's account, organization, or role reached it; a
+        new exchange carries the current access. The callers allow one
+        re-exchange per logical request.
+        """
+        from .auth.control import CREDENTIAL_STALE, WORKLOAD_SESSION_EXPIRED, response_error_code
+
+        if response is None or response_error_code(response) not in {
+            WORKLOAD_SESSION_EXPIRED,
+            CREDENTIAL_STALE,
+        }:
             return False
         self._token = auth_mod.reexchange(self._profile, self._token).session
         return True
@@ -636,7 +645,8 @@ class ApiClient:
 
         A read, or a write that carries an idempotency key (*idempotent*), is
         retried on connection errors and rate limits; the same body then replays
-        the first answer. A 401 refreshes the session once. Any request is
+        the first answer. A 401 refreshes the session once; a workload session
+        is exchanged again at most once per logical request. Any request is
         resent once while the account is still being set up
         (:func:`projection_pending_wait`), unless *repeat* is false. *headers*
         are added to (or replace) rvs's own, except the credential.
@@ -650,6 +660,16 @@ class ApiClient:
         transport_attempts = 3 if idempotent_read else 1
         kwargs.setdefault("timeout", self._timeout)
         hx = http_client()
+        reexchanged = False
+
+        def refresh(response: httpx.Response) -> bool:
+            nonlocal reexchanged
+            if not retry or (self._workload and reexchanged):
+                return False
+            if not self._refresh(hx, response):
+                return False
+            reexchanged = self._workload
+            return True
 
         def send() -> httpx.Response:
             for attempt in range(transport_attempts):
@@ -671,16 +691,14 @@ class ApiClient:
                 raise ApiError(401, "Could not refresh the expired CLI session")
             self._refresh_before_request = False
         resp = send()
-        if resp.status_code == 401 and retry and self._refresh(hx, resp):
+        if resp.status_code == 401 and refresh(resp):
             resp = send()
         if idempotent_read:
-            resp = retry_rate_limited(
-                resp, send, lambda response: retry and self._refresh(hx, response)
-            )
+            resp = retry_rate_limited(resp, send, refresh)
         if repeat and (wait := projection_pending_wait(resp)) is not None:
             time.sleep(wait)
             resp = send()
-            if resp.status_code == 401 and retry and self._refresh(hx, resp):
+            if resp.status_code == 401 and refresh(resp):
                 resp = send()
         return resp
 

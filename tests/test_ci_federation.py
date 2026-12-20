@@ -533,6 +533,51 @@ def test_a_second_expiry_is_fatal(oidc) -> None:
     assert oidc.exchanges()[0].content == oidc.exchanges()[1].content
 
 
+def test_a_stale_session_is_exchanged_again_once(oidc) -> None:
+    """The workload's access changed after the session was checked: a new exchange has it."""
+    oidc.api_replies = [error(401, "CredentialStale", "Your access changed.")]
+
+    assert ApiClient.from_profile().get("/v0/platform/me").json()["principal_type"] == "automation"
+
+    assert len(oidc.exchanges()) == 2
+    assert [r.headers["Authorization"] for r in oidc.api()] == [
+        f"Bearer {SESSIONS[0]}",
+        f"Bearer {SESSIONS[1]}",
+    ]
+
+
+def test_a_second_stale_answer_is_final(oidc) -> None:
+    oidc.api_replies = [error(401, "CredentialStale")] * 2
+    with pytest.raises(ApiError) as raised:
+        ApiClient.from_profile().get("/v0/platform/me")
+    assert (raised.value.status_code, raised.value.code) == (401, "CredentialStale")
+    assert len(oidc.exchanges()) == 2
+
+
+def test_one_logical_request_exchanges_again_at_most_once(oidc) -> None:
+    """A read retried after a 503 does not exchange a second time for the same request."""
+    oidc.api_replies = [
+        error(401, "CredentialStale"),
+        error(503, "ServiceBusy"),
+        error(401, "WorkloadSessionExpired"),
+    ]
+    with pytest.raises(ApiError) as raised:
+        ApiClient.from_profile().get("/v0/platform/me")
+    assert raised.value.code == "WorkloadSessionExpired"
+    assert len(oidc.exchanges()) == 2
+    assert len(oidc.api()) == 3
+
+
+def test_a_stale_token_is_not_refreshed(monkeypatch, server) -> None:
+    """An access token cannot be exchanged: CredentialStale reaches the caller at once."""
+    monkeypatch.setenv("RVS_TOKEN", ACCOUNT_TOKEN)
+    server.api_replies = [error(401, "CredentialStale")]
+    with pytest.raises(ApiError):
+        ApiClient.from_profile().get("/v0/platform/me")
+    assert server.exchanges() == []
+    assert len(server.api()) == 1
+
+
 def test_another_401_is_not_exchanged_again(oidc) -> None:
     oidc.api_replies = [error(401, "Unauthorized")]
     with pytest.raises(ApiError):
@@ -1275,6 +1320,17 @@ def test_an_expired_session_reads_the_rotated_file(server, token_file) -> None:
     client.get("/v0/platform/me")
 
     assert _exchanged_assertions(server) == [kubernetes_token(), kubernetes_token(serial="2")]
+
+
+def test_a_stale_session_reads_the_rotated_file(server, token_file) -> None:
+    server.api_replies = [error(401, "CredentialStale")]
+    client = ApiClient.from_profile()
+    token_file.write_text(kubernetes_token(serial="2"), encoding="ascii")
+
+    client.get("/v0/platform/me")
+
+    assert _exchanged_assertions(server) == [kubernetes_token(), kubernetes_token(serial="2")]
+    assert server.api()[-1].headers["Authorization"] == f"Bearer {SESSIONS[1]}"
 
 
 def test_the_variable_overrides_the_default_path(monkeypatch, server, token_file, tmp_path) -> None:
