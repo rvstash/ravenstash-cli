@@ -225,21 +225,35 @@ _ASSERTION_SOURCES = {
 }
 
 
+def _assertion_label(source: str | None) -> str:
+    """Name where the assertion comes from; the Kubernetes token by its file."""
+    if source == control.ASSERTION_FROM_KUBERNETES:
+        return f"Kubernetes service-account token ({control.kubernetes_token_file()})"
+    return _ASSERTION_SOURCES.get(source or "", "none available")
+
+
 def _federation_status(
     profile_name: str, *, check: bool
 ) -> tuple[dict[str, str | None], dict[str, object], auth_mod.FederationError | None]:
-    """Describe CI federation for status output; exchange only with *check*.
+    """Describe workload federation for status output; exchange only with *check*.
 
-    Never shows the OIDC token or the workload session.
+    Never shows the OIDC token or the workload session. Without *check*, a
+    Kubernetes token file is read to report a missing, unreadable, or legacy
+    token, but nothing is sent.
     """
     profile = cfg_mod.load().active_profile(profile_name)
     audience = control.audience(profile.api_url)
     source = control.assertion_source()
     workload = control.workload_ref()
+    kubernetes = source == control.ASSERTION_FROM_KUBERNETES
     pairs: dict[str, str | None] = {
-        "Credential source": "CI federation (RVS_WORKLOAD)",
+        "Credential source": (
+            "Kubernetes workload sign-in (RVS_WORKLOAD)"
+            if kubernetes
+            else "CI federation (RVS_WORKLOAD)"
+        ),
         "Workload": workload,
-        "OIDC token": _ASSERTION_SOURCES.get(source or "", "none available"),
+        "OIDC token": _assertion_label(source),
         "Audience": audience,
         "Ravenstash API": profile.api_url,
     }
@@ -250,7 +264,14 @@ def _federation_status(
         "audience": audience,
         "api_url": profile.api_url,
     }
+    if kubernetes:
+        values["token_file"] = control.kubernetes_token_file()
     error = None if source is not None else control.missing_assertion_error(audience)
+    if kubernetes and not check:
+        try:
+            control.read_kubernetes_token(audience)
+        except auth_mod.FederationError as exc:
+            error = exc
     if check and error is None:
         try:
             session = auth_mod.workload_session(profile_name)
@@ -936,8 +957,9 @@ def ci_check(
 ) -> None:
     """Exchange this job's OIDC token once and show what the workload may do.
 
+    In a Kubernetes pod, the pod's service-account token is exchanged instead.
     Shows the account, workload, trust, provider, access ceiling, and
-    authorization expiry. Never prints the OIDC token or the workload session.
+    authorization expiry. Never prints the token or the workload session.
     """
     if json_output:
         output.set_json(True)
@@ -966,10 +988,14 @@ def ci_check(
             "Session expires at": session.expires_at.isoformat(),
             "Authorization expires at": session.authorization_expires_at.isoformat(),
             "Audience": session.audience,
-            "OIDC token": _ASSERTION_SOURCES.get(session.assertion_source),
+            "OIDC token": _assertion_label(session.assertion_source),
             "Ravenstash API": session.api_origin,
         },
-        title="CI federation",
+        title=(
+            "Kubernetes workload sign-in"
+            if session.assertion_source == control.ASSERTION_FROM_KUBERNETES
+            else "CI federation"
+        ),
     )
 
 

@@ -288,8 +288,14 @@ def _main(monkeypatch, *arguments: str) -> int:
         ("oidc", None, None, "RVS_WORKLOAD is required"),
         ("oidc", "", None, "RVS_WORKLOAD is required"),
         ("OIDC", None, WORKLOAD, "oidc"),
-        ("session", None, None, "RVS_AUTH must be `token` or `oidc`"),
-        ("bogus", ACCOUNT_TOKEN, None, "RVS_AUTH must be `token` or `oidc`"),
+        # Kubernetes sign-in is workload federation with the pod's token file.
+        ("kubernetes", None, WORKLOAD, "oidc"),
+        ("Kubernetes", "", WORKLOAD, "oidc"),
+        ("kubernetes", ACCOUNT_TOKEN, WORKLOAD, "(RVS_AUTH=kubernetes); remove RVS_TOKEN"),
+        ("kubernetes", None, None, "RVS_WORKLOAD is required"),
+        ("kubernetes", None, "wk_not-a-ref", "RVS_WORKLOAD must be a workload reference"),
+        ("session", None, None, "RVS_AUTH must be `token`, `oidc`, or `kubernetes`"),
+        ("bogus", ACCOUNT_TOKEN, None, "RVS_AUTH must be `token`, `oidc`, or `kubernetes`"),
         (None, None, "wk_not-a-ref", "RVS_WORKLOAD must be a workload reference"),
         ("oidc", None, "WK_23456789", "RVS_WORKLOAD must be a workload reference"),
     ],
@@ -1136,3 +1142,526 @@ def test_the_agent_session_probe_reports_ci_federation(oidc) -> None:
 
     assert session.probe() == session.SessionProbe("ci_federation")
     assert oidc.requests == []
+
+
+# ── Kubernetes: the pod's projected service-account token ────────────────────
+
+CLUSTER_ISSUER = "https://oidc.cluster.example.test/id/cluster-1"
+
+
+def kubernetes_token(
+    audience: str = API,
+    *,
+    kid: str = "key-1",
+    namespace: str = "build",
+    account: str = "release",
+    lifetime: int | None = 3600,
+    issuer: str = CLUSTER_ISSUER,
+    serial: str = "1",
+) -> str:
+    """A projected token's shape; the fake never verifies it. *serial* tells rotations apart."""
+
+    def encode(value: object) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+    now = int(datetime.now(UTC).timestamp())
+    claims: dict[str, object] = {
+        "aud": [audience],
+        "iss": issuer,
+        "sub": f"system:serviceaccount:{namespace}:{account}",
+        "iat": now,
+        "kubernetes.io": {
+            "namespace": namespace,
+            "serviceaccount": {"name": account, "uid": "4f1c2a7e-0000-4000-8000-00000000000a"},
+        },
+        "jti": serial,
+    }
+    if lifetime is not None:
+        claims["exp"] = now + lifetime
+    return f"{encode({'alg': 'RS256', 'kid': kid})}.{encode(claims)}.c2lnbmF0dXJl{serial}"
+
+
+def legacy_token() -> str:
+    """A secret-based service-account token: the legacy issuer, no audience, no expiry."""
+
+    def encode(value: object) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+    claims = {
+        "iss": control.LEGACY_SERVICE_ACCOUNT_ISSUER,
+        "sub": "system:serviceaccount:build:release",
+        "kubernetes.io/serviceaccount/namespace": "build",
+    }
+    return f"{encode({'alg': 'RS256', 'kid': 'key-1'})}.{encode(claims)}.c2lnbmF0dXJl"
+
+
+def _exchanged_assertions(fake: FakeRavenstash) -> list[str]:
+    return [json.loads(request.content)["assertion"] for request in fake.exchanges()]
+
+
+@pytest.fixture
+def token_file(monkeypatch, server: FakeRavenstash, tmp_path: Path) -> Path:
+    """A pod pinned to Kubernetes sign-in, its projected token mounted where the variable says."""
+    path = tmp_path / "projected" / "token"
+    path.parent.mkdir()
+    path.write_text(kubernetes_token(), encoding="ascii")
+    monkeypatch.setenv("RVS_AUTH", "kubernetes")
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+    monkeypatch.setenv("RVS_KUBERNETES_TOKEN_FILE", str(path))
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+    return path
+
+
+def test_the_pod_token_is_read_from_its_file_and_exchanged(server, token_file) -> None:
+    result = runner.invoke(app, ["auth", "ci", "check", "--json"])
+
+    assert result.exit_code == 0, result.output
+    summary = json.loads(result.stdout)
+    assert summary["assertion_source"] == "kubernetes"
+    assert summary["audience"] == API
+    assert _exchanged_assertions(server) == [token_file.read_text()]
+    assert token_file.read_text() not in result.output
+    assert "rvs_wis" not in result.output
+
+
+def test_the_token_file_is_read_again_for_every_exchange(server, token_file) -> None:
+    """The kubelet rotates the file; a re-exchange sends the token it holds now."""
+    first = control.workload_session()
+    token_file.write_text(kubernetes_token(serial="2"), encoding="ascii")
+    control._sessions[(API, WORKLOAD)] = control.WorkloadSession(
+        **{
+            **{name: getattr(first, name) for name in first.__dataclass_fields__},
+            "local_expires_at": datetime.now(UTC) + timedelta(seconds=10),
+        }
+    )
+
+    assert control.workload_session().session == SESSIONS[1]
+    assert _exchanged_assertions(server) == [kubernetes_token(), kubernetes_token(serial="2")]
+
+
+def test_a_long_lived_client_re_exchanges_before_the_session_expires(server, token_file) -> None:
+    """A watch keeps one client; its next request gets a new session, never a 401 first."""
+    payload = server.session_payload(API)
+    payload["expires_in"] = 20
+    server.exchange_replies = [httpx.Response(200, json=payload)]
+    client = ApiClient.from_profile()
+    token_file.write_text(kubernetes_token(serial="2"), encoding="ascii")
+
+    client.get("/v0/platform/me")
+    client.get("/v0/platform/me")
+
+    assert _exchanged_assertions(server) == [kubernetes_token(), kubernetes_token(serial="2")]
+    assert [r.headers["Authorization"] for r in server.api()] == [
+        f"Bearer {SESSIONS[1]}",
+        f"Bearer {SESSIONS[1]}",
+    ]
+
+
+def test_an_expired_session_reads_the_rotated_file(server, token_file) -> None:
+    server.api_replies = [error(401, "WorkloadSessionExpired", "expired")]
+    client = ApiClient.from_profile()
+    token_file.write_text(kubernetes_token(serial="2"), encoding="ascii")
+
+    client.get("/v0/platform/me")
+
+    assert _exchanged_assertions(server) == [kubernetes_token(), kubernetes_token(serial="2")]
+
+
+def test_the_variable_overrides_the_default_path(monkeypatch, server, token_file, tmp_path) -> None:
+    default = tmp_path / "default-token"
+    default.write_text(kubernetes_token(serial="default"), encoding="ascii")
+    monkeypatch.setattr(control, "DEFAULT_KUBERNETES_TOKEN_FILE", str(default))
+
+    control.workload_session()
+
+    assert _exchanged_assertions(server) == [token_file.read_text()]
+
+
+def test_the_default_path_is_used_without_the_variable(monkeypatch, server, tmp_path) -> None:
+    default = tmp_path / "default-token"
+    default.write_text(f"{kubernetes_token()}\n", encoding="ascii")
+    monkeypatch.setattr(control, "DEFAULT_KUBERNETES_TOKEN_FILE", str(default))
+    monkeypatch.setenv("RVS_AUTH", "kubernetes")
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+
+    control.workload_session()
+
+    # The trailing newline a mounted file may have is not part of the token.
+    assert _exchanged_assertions(server) == [kubernetes_token()]
+
+
+def test_a_workload_and_a_readable_default_file_select_kubernetes(
+    monkeypatch, server, tmp_path
+) -> None:
+    default = tmp_path / "default-token"
+    default.write_text(kubernetes_token(), encoding="ascii")
+    monkeypatch.setattr(control, "DEFAULT_KUBERNETES_TOKEN_FILE", str(default))
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+
+    assert control.credential_source() == "oidc"
+    assert control.assertion_source() == "kubernetes"
+    control.workload_session()
+    assert _exchanged_assertions(server) == [kubernetes_token()]
+
+
+def test_the_variable_alone_selects_the_kubernetes_file(monkeypatch, server, token_file) -> None:
+    monkeypatch.delenv("RVS_AUTH")
+    assert control.assertion_source() == "kubernetes"
+
+
+def test_a_ci_provider_token_comes_before_an_unpinned_token_file(
+    monkeypatch, server, token_file
+) -> None:
+    monkeypatch.delenv("RVS_AUTH")
+    monkeypatch.setenv("RVS_OIDC_TOKEN", assertion())
+    assert control.assertion_source() == "RVS_OIDC_TOKEN"
+    # Pinned, only the file counts.
+    monkeypatch.setenv("RVS_AUTH", "kubernetes")
+    assert control.assertion_source() == "kubernetes"
+
+
+def test_a_workload_without_a_token_file_or_ci_token_is_not_kubernetes(monkeypatch, home) -> None:
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+    assert control.assertion_source() is None
+
+
+def test_a_missing_token_file_is_explained_before_any_network_call(server, token_file) -> None:
+    token_file.unlink()
+
+    result = runner.invoke(app, ["auth", "ci", "check", "--json"])
+
+    assert result.exit_code == 78
+    failure = _stderr_json(result)
+    assert failure["code"] == "KubernetesTokenMissing"
+    assert failure["details"] == {"token_file": str(token_file)}
+    assert f"there is none at {token_file}" in failure["message"]
+    assert f"`audience: {API}`" in failure["message"]
+    assert "RVS_KUBERNETES_TOKEN_FILE" in failure["message"]
+    assert server.requests == []
+
+
+def test_a_pod_without_any_token_is_told_to_mount_one(monkeypatch, server) -> None:
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+
+    assert raised.value.code == "KubernetesTokenMissing"
+    assert f"there is none at {control.DEFAULT_KUBERNETES_TOKEN_FILE}" in str(raised.value)
+    assert server.requests == []
+
+
+def test_a_directory_instead_of_the_token_file_is_unreadable(
+    monkeypatch, server, token_file
+) -> None:
+    monkeypatch.setenv("RVS_KUBERNETES_TOKEN_FILE", str(token_file.parent))
+
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+
+    assert raised.value.code == "KubernetesTokenUnreadable"
+    assert raised.value.exit_code == 78
+    assert f"at {token_file.parent} (" in str(raised.value)
+    assert server.requests == []
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs file permissions")
+def test_a_token_file_without_read_access_is_unreadable(server, token_file) -> None:
+    token_file.chmod(0)
+    try:
+        with pytest.raises(control.FederationError) as raised:
+            control.workload_session()
+    finally:
+        token_file.chmod(0o600)
+
+    assert raised.value.code == "KubernetesTokenUnreadable"
+    assert "(permission denied)" in str(raised.value)
+    assert "defaultMode" in str(raised.value)
+    assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        ("", "is empty"),
+        ("\n", "is empty"),
+        ("not a token", "is not a service-account token"),
+        # Shaped like a token, but its payload is not a JSON object.
+        ("a.b.c", "is not a service-account token"),
+        ("a" * 20_000, "is not a service-account token"),
+    ],
+)
+def test_a_file_that_holds_no_token_is_refused(server, token_file, content, problem) -> None:
+    token_file.write_text(content, encoding="ascii")
+
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+
+    assert raised.value.code == "KubernetesTokenInvalid"
+    assert problem in str(raised.value)
+    assert server.requests == []
+
+
+def test_a_legacy_token_is_refused_and_never_sent(server, token_file) -> None:
+    token_file.write_text(legacy_token(), encoding="ascii")
+
+    result = runner.invoke(app, ["auth", "ci", "check", "--json"])
+
+    assert result.exit_code == 78
+    failure = _stderr_json(result)
+    assert failure["code"] == "KubernetesTokenLegacy"
+    assert "never expires" in failure["message"]
+    assert "projected" in failure["message"]
+    assert legacy_token() not in result.output
+    assert server.requests == []
+
+
+def test_a_pod_token_for_another_audience_is_never_sent(server, token_file) -> None:
+    token_file.write_text(kubernetes_token("https://kubernetes.default.svc"), encoding="ascii")
+
+    result = runner.invoke(app, ["auth", "ci", "check", "--json"])
+
+    assert result.exit_code == 78
+    failure = _stderr_json(result)
+    assert failure["code"] == "OidcAudienceMismatch"
+    assert failure["details"]["received_audience"] == "https://kubernetes.default.svc"
+    assert "rvs did not send this pod's service-account token" in failure["message"]
+    assert f"Set the `audience` of the projected token volume to {API}" in failure["message"]
+    assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "exit_code", "message", "details"),
+    [
+        (
+            refusal(401, "WorkloadAssertionInvalid", reason="signing_key_unknown"),
+            78,
+            "set does not contain, as after a key rotation. Its key ID is key-1. An "
+            "administrator of the account can check the cluster's keys in Ravenstash and "
+            "replace them with the cluster's current key set (`kubectl get --raw "
+            "/openid/v1/jwks`).",
+            {"reason": "signing_key_unknown", "key_id": "key-1"},
+        ),
+        (
+            refusal(403, "WorkloadUnavailable", reason="cluster_disabled"),
+            78,
+            f"Workload {WORKLOAD} cannot sign in: the Kubernetes cluster its trust names is "
+            "disabled. An administrator of the account can enable it again",
+            {"reason": "cluster_disabled"},
+        ),
+        (
+            refusal(401, "WorkloadAssertionInvalid", reason="audience_mismatch"),
+            78,
+            "Ravenstash refused this pod's service-account token: its audience does not match "
+            f"the workload's trust (audience_mismatch). The token's audience is {API}; rvs "
+            f"expects {API}. Set the `audience` of the projected token volume to {API}.",
+            {"reason": "audience_mismatch", "expected_audience": API, "received_audience": API},
+        ),
+        (
+            refusal(401, "WorkloadAssertionInvalid", reason="expired"),
+            78,
+            "a file mounted with `subPath` never receives the new token",
+            {"reason": "expired"},
+        ),
+        (
+            refusal(401, "WorkloadAssertionInvalid", reason="not_yet_valid"),
+            78,
+            "Check the clocks of the cluster's nodes and control plane",
+            {"reason": "not_yet_valid"},
+        ),
+        (
+            refusal(401, "WorkloadAssertionInvalid", reason="lifetime"),
+            78,
+            "Set the projected volume's `expirationSeconds` to 3600 (at most 86400)",
+            {"reason": "lifetime"},
+        ),
+        (
+            # A legacy token's issuer, or a cluster no trust of the workload names.
+            refusal(401, "WorkloadAssertionInvalid", reason="issuer_not_trusted"),
+            78,
+            f"names a cluster with the token's issuer, {CLUSTER_ISSUER}. Check RVS_WORKLOAD",
+            {"reason": "issuer_not_trusted"},
+        ),
+        (
+            refusal(401, "WorkloadAssertionInvalid", reason="malformed"),
+            78,
+            "does not name one service account consistently",
+            {"reason": "malformed"},
+        ),
+        (
+            refusal(401, "WorkloadAssertionInvalid", reason="signature"),
+            78,
+            "(signature): it does not verify with the keys registered for its cluster",
+            {"reason": "signature"},
+        ),
+        (
+            refusal(401, "WorkloadAssertionInvalid", reason="algorithm"),
+            78,
+            "signed with RS256 or ES256 only",
+            {"reason": "algorithm"},
+        ),
+        (
+            # The wrong namespace or service account, or one recreated after its UID was pinned.
+            refusal(403, "WorkloadTrustDenied", denial_ref="dn_23456789"),
+            78,
+            f"No trust rule of workload {WORKLOAD} matches this pod's service account release "
+            "in Kubernetes namespace build (denial dn_23456789). A Kubernetes trust names one "
+            "cluster, namespace, and service account exactly, and keeps the service account's "
+            "UID from its first sign-in: a service account deleted and created again under the "
+            "same name no longer matches until an administrator updates the trust.",
+            {
+                "denial_ref": "dn_23456789",
+                "kubernetes_namespace": "build",
+                "service_account": "release",
+            },
+        ),
+        (
+            refusal(404, "WorkloadNotFound"),
+            78,
+            "that the pod uses the Ravenstash API that holds the workload",
+            None,
+        ),
+        (
+            refusal(503, "WorkloadIssuerUnavailable", retry_after=60),
+            75,
+            "the cluster's signing keys cannot be fetched from its issuer",
+            {"retry_after": 60},
+        ),
+        (refusal(503, "WorkloadExchangeDisabled"), 75, "Workload sign-in is turned off", None),
+        (refusal(429, "RateLimited"), 75, "Too many workload exchanges", None),
+    ],
+)
+def test_every_kubernetes_refusal_has_its_own_message(
+    server, token_file, reply, exit_code, message, details
+) -> None:
+    # Two commands, each retrying a temporary refusal up to three times.
+    server.exchange_replies = [reply] * 6
+
+    text = runner.invoke(app, ["auth", "ci", "check"])
+    as_json = runner.invoke(app, ["auth", "ci", "check", "--json"])
+
+    assert text.exit_code == as_json.exit_code == exit_code
+    assert message in " ".join(text.stderr.split())
+    failure = _stderr_json(as_json)
+    assert message in failure["message"]
+    if details is not None:
+        assert failure["details"] == details
+    token = token_file.read_text()
+    assert token not in text.output + as_json.output
+    assert token.split(".")[2] not in text.output + as_json.output
+
+
+def test_refusals_of_a_token_without_readable_claims_still_explain(server, token_file) -> None:
+    """No key ID in an unreadable header, no service account without `kubernetes.io`."""
+    claims = control.unverified_claims(kubernetes_token())
+    del claims["kubernetes.io"]
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    token_file.write_text(f"bm90LWpzb24.{payload}.c2lnbmF0dXJl", encoding="ascii")
+    server.exchange_replies = [
+        refusal(401, "WorkloadAssertionInvalid", reason="signing_key_unknown"),
+        refusal(403, "WorkloadTrustDenied", denial_ref="dn_23456789"),
+        refusal(401, "WorkloadAssertionInvalid", reason="brand_new"),
+    ]
+    failures = []
+    for _ in range(3):
+        with pytest.raises(control.FederationError) as raised:
+            control.workload_session()
+        failures.append(raised.value)
+
+    unknown_key, denied, other = failures
+    assert "Its key ID" not in str(unknown_key)
+    assert unknown_key.details == {"reason": "signing_key_unknown"}
+    assert "matches this pod's service account (denial dn_23456789)" in str(denied)
+    assert denied.details == {"denial_ref": "dn_23456789"}
+    assert str(other) == (
+        "Ravenstash refused this pod's service-account token (brand_new). Ravenstash said: refused"
+    )
+
+
+def test_children_never_inherit_the_token_or_its_file(monkeypatch, server, token_file) -> None:
+    control.workload_session()
+
+    env = child_environment()
+
+    assert "RVS_KUBERNETES_TOKEN_FILE" not in env
+    assert not any(token_file.read_text() in value for value in env.values())
+    # The pin and the workload stay, so a nested rvs explains why it does not sign in.
+    assert (env["RVS_AUTH"], env["RVS_WORKLOAD"], env["RVS_WRAPPED_TOOL"]) == (
+        "kubernetes",
+        WORKLOAD,
+        "1",
+    )
+
+
+def test_an_rvs_inside_a_wrapped_tool_never_reads_the_pod_token(
+    monkeypatch, server, token_file
+) -> None:
+    monkeypatch.setenv("RVS_WRAPPED_TOOL", "1")
+
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+
+    assert raised.value.code == "KubernetesTokenMissing"
+    assert "Run this rvs command directly in the container" in str(raised.value)
+    assert server.requests == []
+
+
+def test_a_wrapped_rvs_in_a_pod_without_the_variable_names_the_container(
+    monkeypatch, server
+) -> None:
+    """The child lost RVS_KUBERNETES_TOKEN_FILE, and the default path holds nothing."""
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+    monkeypatch.setenv("RVS_WRAPPED_TOOL", "1")
+
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+
+    assert raised.value.code == "KubernetesTokenMissing"
+    assert "Run this rvs command directly in the container" in str(raised.value)
+    assert server.requests == []
+
+
+def test_a_ci_job_in_a_pod_keeps_the_ci_advice(monkeypatch, server) -> None:
+    """A CI runner in a cluster: the job's own OIDC token is what is missing."""
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.43.0.1")
+    monkeypatch.setenv("GITLAB_CI", "true")
+
+    with pytest.raises(control.FederationError) as raised:
+        control.workload_session()
+
+    assert raised.value.code == "OidcTokenMissing"
+    assert "id_tokens:" in str(raised.value)
+
+
+def test_status_names_the_token_file_without_exchanging(server, token_file) -> None:
+    status = runner.invoke(app, ["--json", "auth", "status"])
+
+    assert status.exit_code == 0, status.output
+    values = json.loads(status.stdout)["values"]
+    assert values["Credential source"] == "Kubernetes workload sign-in (RVS_WORKLOAD)"
+    assert values["OIDC token"] == f"Kubernetes service-account token ({token_file})"
+    assert (values["assertion_source"], values["token_file"]) == ("kubernetes", str(token_file))
+    assert server.requests == []
+    assert token_file.read_text() not in status.output
+
+
+def test_status_reports_a_missing_token_file(server, token_file) -> None:
+    token_file.unlink()
+
+    status = runner.invoke(app, ["auth", "status"])
+
+    assert status.exit_code == 78
+    assert "KubernetesTokenMissing" not in status.stdout
+    assert f"there is none at {token_file}" in " ".join(status.stderr.split())
+    assert server.requests == []
+
+
+def test_ci_check_in_text_names_kubernetes(server, token_file) -> None:
+    result = runner.invoke(app, ["auth", "ci", "check"])
+
+    assert result.exit_code == 0, result.output
+    assert "Kubernetes workload sign-in" in result.stdout
+    assert f"Kubernetes service-account token ({token_file})" in " ".join(result.stdout.split())

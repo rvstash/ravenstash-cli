@@ -704,6 +704,9 @@ GUARDED = [
     "RVS_OIDC_TOKEN=abc rvs auth ci check",
     "export RVS_OIDC_AUDIENCE=x RVS_WORKLOAD=wk_23456789",
     "ACTIONS_ID_TOKEN_REQUEST_URL=https://example.com rvs npm ci",
+    # Kubernetes sign-in: the pin and the file rvs would send as the pod's token.
+    "export RVS_AUTH=kubernetes",
+    "RVS_KUBERNETES_TOKEN_FILE=/tmp/token rvs auth ci check",
     "export ACTIONS_ID_TOKEN_REQUEST_TOKEN=abc",
     "echo $RVS_OIDC_TOKEN",
     'echo "${RVS_OIDC_TOKEN}"',

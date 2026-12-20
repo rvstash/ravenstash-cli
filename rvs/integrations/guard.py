@@ -51,10 +51,12 @@ GUARDED_VARIABLES = frozenset(
         *SECRET_VARIABLES,
         "RVS_CREDENTIAL_STORE",
         *ALL_HOME_ENVIRONMENTS,
-        # They choose how rvs signs in, or where GitHub sends an OIDC token request.
+        # They choose how rvs signs in, where GitHub sends an OIDC token request,
+        # or which file rvs sends as the pod's service-account token.
         "RVS_AUTH",
         "RVS_WORKLOAD",
         "ACTIONS_ID_TOKEN_REQUEST_URL",
+        "RVS_KUBERNETES_TOKEN_FILE",
         # It makes `rvs secrets` follow an rvs.toml link nobody trusted.
         "RVS_SECRETS_TRUST_LINK",
     }

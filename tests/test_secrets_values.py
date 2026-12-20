@@ -1,5 +1,6 @@
 """`rvs secrets get`, `export` and `run` against an in-process fake of the API."""
 
+import base64
 import hashlib
 import json
 import os
@@ -1389,6 +1390,40 @@ def test_a_ci_workload_run_exchanges_once_then_reads_once(
         "RVS_OIDC_TOKEN": None,
         "RVS_WORKLOAD": digest(WORKLOAD),
     }
+
+
+ENVIRONMENT_DUMP = """\
+import json, os, sys
+with open(sys.argv[1], "w") as handle:
+    json.dump({k.decode("latin-1"): v.decode("latin-1") for k, v in os.environb.items()}, handle)
+"""
+
+
+@POSIX
+def test_a_kubernetes_run_never_gives_the_program_the_pod_token(
+    monkeypatch, fake_api: FakeSecretsApi, tmp_path: Path
+) -> None:
+    claims = json.loads(base64.urlsafe_b64decode(assertion().split(".")[1] + "=="))
+    claims |= {"iss": "https://oidc.cluster.example.test", "iat": 1, "exp": 4_102_444_800}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    token = f"{assertion().split('.')[0]}.{payload}.cG9kLXRva2Vu"
+    token_file = tmp_path / "token"
+    token_file.write_text(token, encoding="ascii")
+    monkeypatch.setenv("RVS_AUTH", "kubernetes")
+    monkeypatch.setenv("RVS_WORKLOAD", WORKLOAD)
+    monkeypatch.setenv("RVS_KUBERNETES_TOKEN_FILE", str(token_file))
+    script = tmp_path / "dump.py"
+    script.write_text(ENVIRONMENT_DUMP, encoding="utf-8")
+    report = tmp_path / "environment.json"
+
+    result = run(*SELECT, program=[sys.executable, str(script), str(report)])
+
+    assert result.exit_code == 0, result.output
+    assert [json.loads(r.content)["assertion"] for r in fake_api.exchanges()] == [token]
+    environment = json.loads(report.read_text())
+    assert "RVS_KUBERNETES_TOKEN_FILE" not in environment
+    assert not any(token in value or "cG9kLXRva2Vu" in value for value in environment.values())
+    assert token not in result.output
 
 
 @POSIX

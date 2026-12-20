@@ -6,7 +6,7 @@ from code_support import CodeEnv
 from mesh_support import MeshEnv
 from rvs import client, output
 from rvs.account import commands as account_cmd
-from rvs.auth import credentials, migrations, os_keyring
+from rvs.auth import control, credentials, migrations, os_keyring
 
 
 # Fixtures shared by the `rvs secrets` tests.
@@ -19,6 +19,15 @@ def _forget_verified_identities():
     account_cmd._identities.clear()
     yield
     account_cmd._identities.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_kubernetes_token(monkeypatch, tmp_path_factory):
+    """Keep tests away from a real pod's service-account token and its variables."""
+    monkeypatch.delenv(control.ENV_KUBERNETES_TOKEN_FILE, raising=False)
+    monkeypatch.delenv(control.KUBERNETES_SERVICE_HOST, raising=False)
+    absent = tmp_path_factory.getbasetemp() / "no-kubernetes-token" / "token"
+    monkeypatch.setattr(control, "DEFAULT_KUBERNETES_TOKEN_FILE", str(absent))
 
 
 @pytest.fixture(autouse=True)

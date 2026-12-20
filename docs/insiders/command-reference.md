@@ -7,6 +7,7 @@ main [command reference](../command-reference.md) when its product reaches
 | Command | What it does |
 | --- | --- |
 | `rvs auth setup-git` | Configures git to get Git tokens from `rvs` for Ravenstash Git hosts; see [Git over HTTPS](#rvs-auth-setup-git). |
+| `RVS_AUTH=kubernetes` | Signs in as a workload with a Kubernetes pod's service-account token; see [Kubernetes workload sign-in](#kubernetes-workload-sign-in). |
 
 ## Git hosting
 
@@ -558,6 +559,80 @@ Names that load code or redirect tools, such as `LD_PRELOAD`, `NODE_OPTIONS`, `P
 | `rvs secrets project create NAME` | Creates a project with `dev`, `staging`, and `prod`. It needs an `rvs auth login` session. |
 | `rvs secrets environment list` | Lists a project's environments and your access to each. `create SLUG` adds one (`--tier`, `--name`, `--position`); a production environment starts restricted. |
 
+## Kubernetes workload sign-in
+
+A pod signs in as a Ravenstash workload with its own projected service-account token, so the cluster stores no Ravenstash secret. The workload's Kubernetes trust names one registered cluster, namespace, and service account; its access ceiling and session lifetime work as for [CI sign-in](../command-reference.md#ci-sign-in), and the session works with every command a CI workload session works with, `rvs secrets` included.
+
+| Variable | Meaning |
+| --- | --- |
+| `RVS_WORKLOAD` | Workload reference (`wk_...`). Not a secret. |
+| `RVS_AUTH` | `kubernetes` pins Kubernetes sign-in: only the token file is used, and `RVS_TOKEN` must be unset or empty. |
+| `RVS_KUBERNETES_TOKEN_FILE` | Path of the projected token. The default is `/var/run/secrets/ravenstash/token`. |
+
+Without `RVS_AUTH`, `RVS_WORKLOAD` selects workload sign-in as in CI, and `rvs` uses the pod's token when no CI token is available (`RVS_OIDC_TOKEN`, or GitHub Actions' token request) and `RVS_KUBERNETES_TOKEN_FILE` is set or the default file can be read. `RVS_AUTH=oidc` follows the same order. Conflicts with `RVS_TOKEN` stop the command as for CI sign-in.
+
+`rvs` reads the file when a command first needs a credential. It sends the token only when its audience is the API origin, such as `https://api.ravenstash.com`, and exchanges it for a 15-minute workload session kept in memory. Shortly before the session expires, and when the API reports it expired, `rvs` exchanges again and reads the file again, because the kubelet replaces the token before it expires. A legacy secret-based token, which never expires, is refused before it is sent.
+
+The token is never written anywhere and never printed, in messages and `--json` errors included. Programs that `rvs` starts, such as the program of `rvs secrets run`, never receive it: `RVS_KUBERNETES_TOKEN_FILE` is removed from their environment, and an `rvs` started by such a program does not read the token and says so. The file itself stays readable by every process in the container, so mount it only in containers that need it.
+
+A pod that runs a program with the secrets of an environment:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: release
+  namespace: build
+spec:
+  serviceAccountName: release
+  containers:
+    - name: release
+      image: registry.example.com/release:1.0
+      command: ["rvs", "secrets", "run", "--project", "platform/api", "--env", "prod", "--", "./release"]
+      env:
+        - name: RVS_WORKLOAD
+          value: wk_23456789
+      volumeMounts:
+        - name: ravenstash-token
+          mountPath: /var/run/secrets/ravenstash
+          readOnly: true
+  volumes:
+    - name: ravenstash-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: https://api.ravenstash.com
+              expirationSeconds: 3600
+              path: token
+```
+
+Mount the volume as a directory: a file mounted with `subPath` never receives the replaced token, and its exchanges fail once it expires.
+
+`rvs auth status` shows the token file and reads it without sending it, so a missing, unreadable, or legacy token is reported there; `--check` and `rvs auth ci check` exchange it once. Their `assertion_source` is `kubernetes`.
+
+When the pod cannot sign in, the command stops with the codes and exit statuses of CI sign-in, plus these, each with exit status 78:
+
+| Code | Meaning |
+| --- | --- |
+| `KubernetesTokenMissing` | There is no token at the path in `details.token_file`, or this `rvs` was started by a program that `rvs` runs. |
+| `KubernetesTokenUnreadable` | The file cannot be read: it is a directory, or the container's user lacks read access (the volume's `defaultMode`, or the pod's `fsGroup`). |
+| `KubernetesTokenInvalid` | The file is empty or holds no token. |
+| `KubernetesTokenLegacy` | The token never expires, as a legacy secret-based token; it was not sent. |
+
+Ravenstash's refusals keep their codes, and the message says what to change:
+
+| Code and `details.reason` | Meaning |
+| --- | --- |
+| `WorkloadAssertionInvalid`, `signing_key_unknown` | The cluster signed the token with a key that its registered key set lacks, as after a key rotation; `details.key_id` names the key. An administrator replaces the cluster's keys with `kubectl get --raw /openid/v1/jwks`. |
+| `WorkloadAssertionInvalid`, `audience_mismatch` | The projected volume's `audience` is not the API origin. |
+| `WorkloadAssertionInvalid`, `expired` | The file is no longer refreshed, as with a `subPath` mount, or a clock is wrong. |
+| `WorkloadAssertionInvalid`, `not_yet_valid` | The cluster's clocks are ahead. |
+| `WorkloadAssertionInvalid`, `lifetime` | The token is valid for more than 24 hours; use `expirationSeconds: 3600`. |
+| `WorkloadAssertionInvalid`, `issuer_not_trusted` | No enabled trust of the workload names a cluster with the token's issuer. |
+| `WorkloadAssertionInvalid`, `malformed`, `signature`, or `algorithm` | The token names no consistent service account, does not verify with the cluster's registered keys, or is not signed with RS256 or ES256. |
+| `WorkloadTrustDenied` | The namespace or service account is not the trust's, or the service account was deleted and created again after the trust kept its UID. `details` has `kubernetes_namespace` and `service_account` as the token names them, and `denial_ref` finds the denial in the workload's activity. |
+| `WorkloadUnavailable`, `cluster_disabled` | The cluster the trust names is disabled. |
+
 ## Claude Code hook additions
 
 These rules extend the credential guard of `rvs integration claude-code hook`
@@ -568,6 +643,7 @@ Under **`PreToolUse` on the Bash tool**, the credential guard also denies:
 - running `git-credential-rvs`, `git credential-rvs`, or `docker-credential-rvs` directly;
 - commands and remote URLs that contain a Ravenstash token (`rvs_` followed by a token kind and its secret), including here-documents;
 - `GIT_TRACE_REDACT` set to a false value together with `GIT_TRACE`, another `GIT_TRACE*` variable, or `GIT_CURL_VERBOSE`.
+- assignments of `RVS_KUBERNETES_TOKEN_FILE`, which names the file `rvs` sends as the pod's service-account token.
 
 - **Secrets guard, in every mode:** the hook denies `rvs secrets` commands that would put a secret value into the transcript or decide trust for the user:
   - `rvs secrets get --plain`, every `rvs secrets export`, and a value on the command line of `rvs secrets set`;

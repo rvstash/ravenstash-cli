@@ -448,7 +448,8 @@ class ApiClient:
         self._profile = profile
         self._allow_refresh = allow_refresh
         self._refresh_before_request = refresh_before_request
-        # A CI workload session is never refreshed; an expired one is exchanged again.
+        # A workload session is never refreshed; it is exchanged again shortly
+        # before it expires, and again if the API reports it expired.
         self._workload = workload
 
     @classmethod
@@ -520,6 +521,10 @@ class ApiClient:
             for existing in [key for key in headers if key.casefold() == name.casefold()]:
                 del headers[existing]
             headers[name] = value
+        if self._workload:
+            # A workload session is replaced shortly before it expires; for
+            # Kubernetes that reads the rotated token file again.
+            self._token = auth_mod.current_session(self._profile, self._token)
         # Last, so that no extra header replaces the credential.
         headers["Authorization"] = f"Bearer {self._token}"
         return headers

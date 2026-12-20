@@ -873,7 +873,7 @@ def test_a_conflicting_ci_environment_is_one_line(helper, monkeypatch) -> None:
     result = helper("get")
 
     assert result.exit_code == 1
-    assert result.stderr.startswith("Ravenstash: RVS_AUTH must be `token` or `oidc`")
+    assert result.stderr.startswith("Ravenstash: RVS_AUTH must be `token`, `oidc`, or `kubernetes`")
     assert result.stdout == "quit=1\n"
 
 
