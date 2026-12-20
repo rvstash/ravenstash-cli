@@ -557,6 +557,89 @@ def test_earlier_helpers_are_cleared_without_warning(code_env: CodeEnv, install:
     assert result.stderr == ""
 
 
+# ── Web addresses ────────────────────────────────────────────────────────────
+
+APP_CODE = "https://app.example.test/code"
+WEB_META = {
+    **CODE_META,
+    "web_git_bases": [
+        {"realm": "internal", "base": f"{APP_CODE}/in"},
+        {"realm": "global", "base": APP_CODE},
+        {"realm": "global", "base": "https://code.example.test"},
+    ],
+}
+
+
+def test_setup_git_also_configures_the_web_addresses(code_env: CodeEnv, install: Path) -> None:
+    code_env.write_profile(code_meta=WEB_META)
+
+    result = invoke("--json")
+
+    assert result.exit_code == 0, result.output
+    # /code covers /code/in: git applies credential.<url> to every address below it.
+    assert json.loads(result.stdout)["web_addresses"] == [APP_CODE, "https://code.example.test"]
+    assert credential_entries() == [
+        *own_entries(INTERNAL_HOST, install),
+        *own_entries(GLOBAL_HOST, install),
+        *own_entries(APP_CODE, install),
+        *own_entries("https://code.example.test", install),
+    ]
+    # git runs the helper for a web address of a Git repository, with its path.
+    for address in (f"{APP_CODE}/in/acme/widget", "https://code.example.test/acme/widget"):
+        listed = git_config("--global", "--get-urlmatch", "credential.helper", address)
+        assert listed.strip() == f"!'{install}'"
+        assert (
+            git_config("--global", "--get-urlmatch", "credential.usehttppath", address).strip()
+            == "true"
+        )
+    assert (
+        git_config(
+            "--global", "--get-urlmatch", "credential.helper", "https://app.example.test/"
+        ).strip()
+        == ""
+    )
+
+    plain = invoke()
+    assert (
+        "Configured git for git.rvsta.sh, git.ravenstash.com, app.example.test/code and code.example.test."
+        in " ".join(plain.stdout.split())
+    )
+
+    removed = invoke("--unset")
+    assert removed.exit_code == 0, removed.output
+    assert credential_entries() == []
+
+
+def test_host_leaves_the_web_addresses_alone(code_env: CodeEnv, install: Path) -> None:
+    code_env.write_profile(code_meta=WEB_META)
+
+    assert invoke("--host", "git.rvsta.sh").exit_code == 0
+
+    assert credential_entries() == own_entries(INTERNAL_HOST, install)
+
+
+@pytest.mark.parametrize(
+    ("bases", "expected"),
+    [
+        ([], []),
+        (["https://a.test/code/in", "https://a.test/code"], ["https://a.test/code"]),
+        (["https://a.test/code/in"], ["https://a.test/code/in"]),
+        (
+            ["https://a.test/codex", "https://a.test/code"],
+            ["https://a.test/codex", "https://a.test/code"],
+        ),
+        (
+            ["https://a.test/code", "https://b.test/code/in"],
+            ["https://a.test/code", "https://b.test/code/in"],
+        ),
+        (["https://a.test", "https://a.test/code"], ["https://a.test"]),
+        (["https://a.test/code", "https://a.test/code"], ["https://a.test/code"]),
+    ],
+)
+def test_web_credential_bases_leave_out_covered_ones(bases: list[str], expected: list[str]) -> None:
+    assert setup_git.web_credential_bases(bases) == expected
+
+
 # ── JSON and failures ────────────────────────────────────────────────────────
 
 
@@ -566,6 +649,7 @@ def test_json_output(code_env: CodeEnv, install: Path) -> None:
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {
         "hosts": [INTERNAL_HOST, GLOBAL_HOST],
+        "web_addresses": [],
         "helper": f"!'{install}'",
         "config_file": str(code_env.git_config),
         "profile": "default",
@@ -580,6 +664,7 @@ def test_root_json_and_unset(code_env: CodeEnv, install: Path) -> None:
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {
         "hosts": [INTERNAL_HOST],
+        "web_addresses": [],
         "helper": None,
         "config_file": str(code_env.git_config),
         "profile": "default",

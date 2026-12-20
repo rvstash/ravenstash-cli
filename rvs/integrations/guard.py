@@ -258,7 +258,7 @@ def _check_git(command: Command, text: str) -> str | None:
     action = next((arg for arg in args if not arg.startswith("-")), None)
     if subcommand != "credential" or action not in _CREDENTIAL_ACTIONS:
         return None
-    hosts = named_git_hosts(text, known_git_host_origins())
+    hosts = named_git_hosts(text, known_git_host_origins(web=True))
     if not hosts:
         return None
     return _CREDENTIAL_ACTIONS[action].format(host=urlsplit(hosts[0]).netloc)

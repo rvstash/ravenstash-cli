@@ -176,6 +176,53 @@ def test_code_discovery_accepts_loopback_http_and_ignores_unknown_keys() -> None
     assert endpoints.ssh is None
 
 
+WEB_GIT_BASES = [
+    {"realm": "internal", "base": "https://app.example.test/code/in"},
+    {"realm": "global", "base": "https://APP.example.test/code/"},
+    {"realm": "global", "base": "https://code.example.test"},
+]
+
+
+def test_web_git_bases_round_trip_normalized(code_env: CodeEnv) -> None:
+    code_env.write_profile(code_meta={**CODE_META, "web_git_bases": WEB_GIT_BASES})
+
+    stored = _raw(code_env)["profiles"]["default"]["code"]["web_git_bases"]
+    assert stored == [
+        {"realm": "internal", "base": "https://app.example.test/code/in"},
+        {"realm": "global", "base": "https://app.example.test/code"},
+        {"realm": "global", "base": "https://code.example.test"},
+    ]
+    loaded = cfg_mod.load().profiles["default"].code
+    assert loaded is not None
+    assert loaded.web_git_bases == tuple(
+        cfg_mod.CodeWebGitBase(item["realm"], item["base"]) for item in stored
+    )
+    # A server or profile from before web address bases has none, and stores no key.
+    assert cfg_mod.parse_code_endpoints(CODE_META, profile_name="default").web_git_bases == ()
+    code_env.write_profile()
+    assert "web_git_bases" not in _raw(code_env)["profiles"]["default"]["code"]
+
+
+def test_web_git_bases_skip_unknown_realms_and_refuse_bad_entries() -> None:
+    endpoints = cfg_mod.parse_code_endpoints(
+        {**CODE_META, "web_git_bases": [{"realm": "elsewhere", "base": "https://x.test"}]},
+        profile_name="default",
+    )
+    assert endpoints.web_git_bases == ()
+
+    for value, message in (
+        ({"realm": "internal"}, "web address bases must be a list"),
+        ([{"realm": "internal", "base": 3}], "web address bases are invalid"),
+        ([{"realm": "internal", "base": "http://app.example.test/code"}], "must use HTTPS"),
+        ([{"realm": "internal", "base": "https://app.example.test/code?x=1"}], "query string"),
+        ([{"realm": "internal", "base": "https://a.test"}] * 21, "must be a list"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            cfg_mod.parse_code_endpoints(
+                {**CODE_META, "web_git_bases": value}, profile_name="default"
+            )
+
+
 def test_unsaved_profile_uses_production_git_hosts(code_env: CodeEnv) -> None:
     assert cfg_mod.load().active_profile("other").code is None
     assert cfg_mod.DEFAULT_CODE_ENDPOINTS.internal_git_host == "https://git.rvsta.sh"

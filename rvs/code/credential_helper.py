@@ -8,9 +8,15 @@ the Git repository that git's ``host`` and ``path`` name, and answers
 only to git: never to a file, a cache, the OS keyring, or the rvs credential
 store, so ``store`` and ``erase`` have nothing to do.
 
+A web address of a Git repository (below one of the ``web_git_bases`` that
+``GET /v0/code/meta`` lists, such as ``https://app.ravenstash.com/code/in``)
+is answered the same way: Git LFS sends its requests there when the remote is
+a web address, and asks for that address's credential.
+
 Everything else takes the fast path, which imports only the standard
 library: ``store``, ``erase``, an operation git may add later, a protocol
-other than HTTP(S), and a host that is not a Git host of the profile. It
+other than HTTP(S), and a host that is not a Git host of the profile and an
+address that is not below one of its web address bases. It
 reads stdin, prints nothing, and exits 0. Every failure of ``get`` prints one
 line on stderr, starting with "Ravenstash: ", and answers ``quit=1``, so git
 neither prompts nor asks another helper.
@@ -146,7 +152,13 @@ def main() -> None:
     if target is None:
         return
     known = hostconfig.git_host_origins(profile)
-    if known is not None and target not in known:
+    if (
+        known is not None
+        and target not in known
+        and not hostconfig.is_web_git_address(
+            target, first(request, "path"), hostconfig.web_git_bases(profile)
+        )
+    ):
         # A profile without discovered Git hosts uses the production ones.
         undiscovered = (
             hostconfig.undiscovered_profile(profile)

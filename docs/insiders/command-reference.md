@@ -261,7 +261,7 @@ Ravenstash Code Git repositories are cloned, fetched, and pushed with plain `git
 | `rvs auth setup-git --host HOST` | Configures only that Git host; repeat the option for more. `--hostname` is the same option. |
 | `rvs auth setup-git --unset` | Removes the entries `rvs auth setup-git` wrote, and nothing else. |
 | `rvs auth setup-git --profile NAME` | Uses the Git hosts of profile `NAME` and names the profile in the helper entry. |
-| `rvs auth setup-git --json` | Prints `hosts`, `helper`, `config_file`, `profile`, `unset`, and `warnings` as JSON. |
+| `rvs auth setup-git --json` | Prints `hosts`, `web_addresses`, `helper`, `config_file`, `profile`, `unset`, and `warnings` as JSON. |
 
 The Git hosts are those the profile's Ravenstash API lists: `git.rvsta.sh` and `git.ravenstash.com` by default. For each one, `rvs auth setup-git` writes exactly three entries in the global git configuration (`~/.gitconfig`):
 
@@ -276,6 +276,8 @@ The Git hosts are those the profile's Ravenstash API lists: `git.rvsta.sh` and `
 - The second `helper` runs the `git-credential-rvs` launcher installed next to the running `rvs`, without resolving symlinks, so package upgrades keep the path valid. For a profile other than the default one, it ends with `--profile NAME`. On Windows the path uses forward slashes, for example `!'C:/Users/ann/AppData/Local/Ravenstash/ravenstash-cli/bin/git-credential-rvs.exe'`.
 - `useHttpPath = true` makes git name the Git repository it asks for.
 
+Without `--host`, it writes the same three entries for each web address that the profile's Ravenstash API lists as also serving Git repositories, such as `https://app.ravenstash.com/code` (which covers `https://app.ravenstash.com/code/in`). Plain git follows such an address to the Git host, but Git LFS sends its requests to the address itself and asks git for that address's credential, so a Git repository cloned from its web address needs these entries for `git lfs` to sign in.
+
 Running the command again replaces exactly these entries; `--unset` removes exactly them. It needs no sign-in. It refuses:
 
 - a `--host` that is not a Git host of the profile, with the list of its Git hosts (exit 2);
@@ -288,6 +290,7 @@ It warns when `git --version` is older than the oldest version the Ravenstash AP
 git runs `git-credential-rvs [--profile NAME] get|store|erase` itself; there is no reason to run it by hand.
 
 - For `get` on a Git host of the profile, it asks the Ravenstash API for a Git token for the Git repository path git names, signed in as other `rvs` commands are: `RVS_TOKEN`, CI federation, or the profile's session, refreshed when needed. It answers `username`, `password`, and `password_expiry_utc`. The selected account plays no part: a Git URL names the same Git repository for everyone.
+- A web address of a Git repository, below one of the web addresses the profile's Ravenstash API lists, gets a Git token the same way; Git LFS asks for one when the remote is a web address. Other addresses on that host get nothing.
 - For other hosts and protocols, and for `store` and `erase`, it reads git's request and prints nothing. One exception: when the profile has not discovered its Git hosts yet and git runs the helper for that host by name, as `rvs auth setup-git` configures it, it says so and answers `quit=1`: ``Ravenstash: profile staging has no Code Git hosts yet, so it cannot sign in to HOST; run `rvs auth login --profile staging` to discover them``.
 - The token goes only to git. It is never written to a file, a cache, a keyring, or the `rvs` credential store.
 - When it cannot answer, it prints one line starting with `Ravenstash:` on standard error, such as ``Ravenstash: sign in with `rvs auth login` ``, `Ravenstash: Git repository not found or no access`, or, for a path that matches several Git repositories you can read, the server's message with the stable URL of each one. It then answers `quit=1`, so git neither prompts for a password nor asks another helper.

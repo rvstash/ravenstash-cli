@@ -35,7 +35,10 @@ def isolated(tmp_path: Path, monkeypatch) -> Path:
         'api_url = "http://localhost:8000"\n'
         "[profiles.dev.code.git_hosts]\n"
         'internal = "http://localhost:6021"\n'
-        'global = "http://localhost:6022"\n',
+        'global = "http://localhost:6022"\n'
+        "[[profiles.dev.code.web_git_bases]]\n"
+        'realm = "internal"\n'
+        'base = "http://localhost:6010/code/in"\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("RVS_HOME", str(home))
@@ -97,6 +100,8 @@ DENIED = {
     "url=https://git.rvsta.sh/acme/widget.git\nEOF": "approve",
     "printf 'protocol=http\\nhost=localhost:6022\\n' | git credential fill": "fill",
     "bash -c 'echo host=git.rvsta.sh | git credential fill'": "fill",
+    # A web address where the credential helper also mints Git tokens.
+    "echo url=http://localhost:6010/code/in/acme/widget | git credential fill": "fill",
     # The helper itself, called directly or through git.
     "git-credential-rvs get": "git-credential-rvs",
     "printf 'protocol=https\\nhost=git.rvsta.sh\\n' | /usr/bin/git-credential-rvs get": (

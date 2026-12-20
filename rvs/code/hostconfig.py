@@ -3,7 +3,8 @@
 The Git credential helper (``git-credential-rvs``) and the Claude Code hook run
 for many commands and must start fast, so they never import the CLI. This
 module reads just enough of ``~/.rvs/config.toml`` to answer one question:
-which ``scheme://host[:port]`` origins are the Git hosts of a profile. It
+which ``scheme://host[:port]`` origins are the Git hosts of a profile, and
+which web addresses (``web_git_bases``) also serve its Git repositories. It
 selects the profile as every rvs command does (``--profile``, then
 ``RVS_PROFILE``, then the shell session, then ``default_profile``) and uses
 the production Git hosts until a profile has discovered its own. A
@@ -173,6 +174,58 @@ def git_host_origins(profile: str | None = None) -> tuple[str, ...] | None:
     return tuple(found)
 
 
+def _stored_code(raw: dict, profile: str | None) -> dict | None:
+    profiles = raw.get("profiles", {})
+    stored = profiles.get(selected_profile(raw, profile)) if isinstance(profiles, dict) else None
+    code = stored.get("code") if isinstance(stored, dict) else None
+    return code if isinstance(code, dict) else None
+
+
+def _web_bases(code: dict | None) -> list[tuple[str, str]]:
+    """``(origin, path)`` of each well-formed stored web address base; others are skipped."""
+    items = code.get("web_git_bases") if code is not None else None
+    found: list[tuple[str, str]] = []
+    for item in items if isinstance(items, list) else ():
+        value = item.get("base") if isinstance(item, dict) else None
+        if not isinstance(value, str):
+            continue
+        try:
+            parsed = urlsplit(value.strip())
+        except ValueError:
+            continue
+        base_origin = origin(parsed.scheme, parsed.netloc)
+        if base_origin is not None and not parsed.query and not parsed.fragment:
+            found.append((base_origin, parsed.path.strip("/")))
+    return found
+
+
+def web_git_bases(profile: str | None = None) -> tuple[tuple[str, str], ...]:
+    """Return ``(origin, path)`` of *profile*'s web address bases (the selected profile by default).
+
+    Empty when the configuration cannot be read or the profile has discovered none.
+    """
+    raw = read_config()
+    return tuple(_web_bases(_stored_code(raw, profile))) if raw else ()
+
+
+def is_web_git_address(
+    target_origin: str, path: str | None, bases: Sequence[tuple[str, str]]
+) -> bool:
+    """Whether git's *path* on *target_origin* is below one of the web address *bases*.
+
+    Without a path (``credential.useHttpPath`` off), nothing names a Git
+    repository there, so the answer is no.
+    """
+    if not path:
+        return False
+    wanted = path.strip("/")
+    return any(
+        base_origin == target_origin
+        and (not prefix or wanted == prefix or wanted.startswith(f"{prefix}/"))
+        for base_origin, prefix in bases
+    )
+
+
 def undiscovered_profile(profile: str | None = None) -> tuple[str, bool] | None:
     """Return *profile* (the selected one by default) when it has not discovered its Git hosts.
 
@@ -195,11 +248,13 @@ def undiscovered_profile(profile: str | None = None) -> tuple[str, bool] | None:
     return name, name == (default if isinstance(default, str) and default else "default")
 
 
-def known_git_host_origins() -> tuple[str, ...]:
+def known_git_host_origins(*, web: bool = False) -> tuple[str, ...]:
     """Every Git host rvs may know of: the production ones and each saved profile's.
 
     For checks that must not miss a Git host, whichever profile is selected; an
-    unreadable or malformed configuration adds nothing.
+    unreadable or malformed configuration adds nothing. With *web*, the
+    origins of the profiles' web address bases too, where the credential
+    helper also mints Git tokens.
     """
     found: dict[str, None] = dict.fromkeys(DEFAULT_GIT_HOSTS)
     raw = read_config() or {}
@@ -211,4 +266,6 @@ def known_git_host_origins() -> tuple[str, ...]:
             origin = base_url_origin(value) if isinstance(value, str) else None
             if origin is not None:
                 found[origin] = None
+        if web:
+            found.update((base_origin, None) for base_origin, _ in _web_bases(code))
     return tuple(found)

@@ -57,6 +57,11 @@ Config file shape
     port = 22
     host_key_fingerprints = ["SHA256:..."]
 
+    # Web addresses that also serve Git (and Git LFS); absent when there are none.
+    [[profiles.default.code.web_git_bases]]
+    realm = "internal"
+    base = "https://app.ravenstash.com/code/in"
+
     [profiles.default.accounts.ac_23456789]
     account_type = "personal"
 
@@ -281,6 +286,19 @@ class CodeSshEndpoint:
 
 
 @dataclass(frozen=True)
+class CodeWebGitBase:
+    """A web address base that also serves a realm's Git repositories (and Git LFS).
+
+    ``base`` is ``scheme://host[:port][/path]``, such as
+    ``https://app.ravenstash.com/code/in``; the Git credential helper answers
+    for addresses below it.
+    """
+
+    realm: str
+    base: str
+
+
+@dataclass(frozen=True)
 class CodeEndpoints:
     """Git hosts and features of a profile's API, as ``GET /v0/code/meta`` reports them.
 
@@ -293,6 +311,7 @@ class CodeEndpoints:
     ssh: CodeSshEndpoint | None = CodeSshEndpoint(DEFAULT_SSH_PORT)
     features: tuple[str, ...] | None = None
     minimum_git_version: str | None = None
+    web_git_bases: tuple[CodeWebGitBase, ...] = ()
 
 
 DEFAULT_CODE_ENDPOINTS = CodeEndpoints()
@@ -824,6 +843,8 @@ _GIT_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){0,3}$")
 _FEATURE_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _MAX_FEATURES = 200
 _MAX_FINGERPRINTS = 20
+_MAX_WEB_GIT_BASES = 20
+_REALMS = ("internal", "global")
 
 
 def _git_host(value: object, *, label: str) -> str:
@@ -889,7 +910,33 @@ def parse_code_endpoints(value: object, *, profile_name: str) -> CodeEndpoints:
         ssh=ssh,
         features=features,
         minimum_git_version=minimum,
+        web_git_bases=_web_git_bases(value.get("web_git_bases"), profile_name=profile_name),
     )
+
+
+def _web_git_bases(value: object, *, profile_name: str) -> tuple[CodeWebGitBase, ...]:
+    """Validate ``web_git_bases``: absent from servers and profiles before it (none then).
+
+    An entry of a realm this release does not know is skipped.
+    """
+    label = f"{profile_name} Code web address bases"
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > _MAX_WEB_GIT_BASES:
+        raise ValueError(f"{label} must be a list")
+    bases: dict[CodeWebGitBase, None] = {}
+    for item in value:
+        if not isinstance(item, dict) or not isinstance(item.get("base"), str):
+            raise ValueError(f"{label} are invalid")
+        realm = item.get("realm")
+        if realm not in _REALMS:
+            continue
+        bases[
+            CodeWebGitBase(
+                realm=cast("str", realm), base=validate_service_url(item["base"], label=label)
+            )
+        ] = None
+    return tuple(bases)
 
 
 def _code_endpoints_mapping(endpoints: CodeEndpoints | None) -> dict | None:
@@ -907,6 +954,10 @@ def _code_endpoints_mapping(endpoints: CodeEndpoints | None) -> dict | None:
         }
     if endpoints.minimum_git_version is not None:
         mapping["minimum_git_version"] = endpoints.minimum_git_version
+    if endpoints.web_git_bases:
+        mapping["web_git_bases"] = [
+            {"realm": item.realm, "base": item.base} for item in endpoints.web_git_bases
+        ]
     return mapping
 
 

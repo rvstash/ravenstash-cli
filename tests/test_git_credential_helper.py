@@ -235,6 +235,96 @@ def test_a_profile_with_git_hosts_stays_silent_for_other_hosts(helper, code_env)
     assert helper("get", stdin=_STAGING_REQUEST) == Result(0, "", "")
 
 
+_WEB_META = {
+    **CODE_META,
+    "web_git_bases": [
+        {"realm": "internal", "base": "https://app.example.test/code/in"},
+        {"realm": "global", "base": "https://app.example.test/code"},
+        {"realm": "global", "base": "https://code.example.test"},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("host", "path"),
+    [
+        ("app.example.test", "code/in/acme/widget"),
+        ("app.example.test", "code/in/cr_7kq2m9xd.git/info/lfs"),
+        ("app.example.test", "code/alice/widget"),
+        ("code.example.test", "alice/widget"),
+        ("APP.example.test:443", "code/in/acme/widget.git"),
+    ],
+)
+def test_get_mints_for_a_web_address_of_a_git_repository(
+    helper, code_env, monkeypatch, host: str, path: str
+) -> None:
+    code_env.write_profile(code_meta=_WEB_META)
+    _signed_in_with_token(monkeypatch)
+    code_env.add("POST", MINT, json=MINTED)
+
+    result = helper("get", stdin=f"protocol=https\nhost={host}\npath={path}\n\n")
+
+    assert result == Result(0, ANSWER, "")
+    (request,) = code_env.requests("POST", MINT)
+    # Code maps the web address to its Git repository; the helper sends it as git gave it.
+    assert json.loads(request.content) == {"host": host, "path": path}
+
+
+@pytest.mark.parametrize(
+    "stdin",
+    [
+        "protocol=https\nhost=app.example.test\npath=settings/profile\n\n",
+        "protocol=https\nhost=app.example.test\npath=codex/acme/widget\n\n",
+        "protocol=https\nhost=app.example.test\n\n",
+        "protocol=http\nhost=app.example.test\npath=code/in/acme/widget\n\n",
+        "protocol=https\nhost=other.example.test\npath=code/in/acme/widget\n\n",
+    ],
+    ids=["another path", "a longer first segment", "no path", "plain HTTP", "another host"],
+)
+def test_other_addresses_of_a_web_host_print_nothing(helper, code_env, stdin: str) -> None:
+    code_env.write_profile(code_meta=_WEB_META)
+
+    assert helper("get", stdin=stdin) == Result(0, "", "")
+    assert code_env.requests("POST", MINT) == []
+
+
+def test_web_git_bases_are_read_from_the_selected_profile(rvs_home: Path) -> None:
+    _write_config(
+        rvs_home,
+        _TWO_PROFILES + '[[profiles.solo.code.web_git_bases]]\nrealm = "internal"\n'
+        'base = "https://App.example.test:443/code/in/"\n'
+        '[[profiles.solo.code.web_git_bases]]\nrealm = "global"\nbase = 7\n'
+        '[[profiles.solo.code.web_git_bases]]\nrealm = "global"\nbase = "ftp://x.test"\n',
+    )
+
+    assert hostconfig.web_git_bases() == ()
+    assert hostconfig.web_git_bases("solo") == (("https://app.example.test", "code/in"),)
+    assert hostconfig.known_git_host_origins() == (
+        *hostconfig.DEFAULT_GIT_HOSTS,
+        "http://localhost:6021",
+        "http://localhost:6022",
+        "https://git.example.test",
+    )
+    assert hostconfig.known_git_host_origins(web=True)[-1] == "https://app.example.test"
+
+
+@pytest.mark.parametrize(
+    ("origin", "path", "expected"),
+    [
+        ("https://a.test", "code/in/acme/widget", True),
+        ("https://a.test", "/code/in/acme/widget.git/info/lfs/", True),
+        ("https://a.test", "code/in", True),
+        ("https://a.test", "code/inside/widget", False),
+        ("https://a.test", None, False),
+        ("https://b.test", "code/in/acme/widget", False),
+        ("https://root.test", "acme/widget", True),
+    ],
+)
+def test_web_git_addresses(origin: str, path: str | None, expected: bool) -> None:
+    bases = (("https://a.test", "code/in"), ("https://root.test", ""))
+    assert hostconfig.is_web_git_address(origin, path, bases) is expected
+
+
 def test_without_git_the_helper_assumes_it_was_configured_for_the_host(monkeypatch) -> None:
     from rvs.code import credential_config
 
@@ -273,7 +363,9 @@ def _modules_loaded_by_the_helper(tmp_path: Path, *arguments: str, stdin: str) -
     (home / "config.toml").write_text(
         'schema_version = 2\n[profiles.default]\napi_url = "https://api.example.test"\n'
         "[profiles.default.code]\nfeatures = []\n"
-        '[profiles.default.code.git_hosts]\ninternal = "https://git.rvsta.sh"\n',
+        '[profiles.default.code.git_hosts]\ninternal = "https://git.rvsta.sh"\n'
+        '[[profiles.default.code.web_git_bases]]\nrealm = "internal"\n'
+        'base = "https://app.example.test/code/in"\n',
         encoding="utf-8",
     )
     environment = {
@@ -298,8 +390,15 @@ def _modules_loaded_by_the_helper(tmp_path: Path, *arguments: str, stdin: str) -
         ("erase", "protocol=https\nhost=git.rvsta.sh\n\n"),
         ("get", "protocol=https\nhost=github.com\npath=acme/widget.git\n\n"),
         ("get", "protocol=https\nhost=git.ravenstash.com\npath=acme/widget.git\n\n"),
+        ("get", "protocol=https\nhost=app.example.test\npath=settings\n\n"),
     ],
-    ids=["store", "erase", "another host", "a host the profile does not have"],
+    ids=[
+        "store",
+        "erase",
+        "another host",
+        "a host the profile does not have",
+        "a web host outside its bases",
+    ],
 )
 def test_the_fast_path_imports_only_the_standard_library(
     tmp_path: Path, operation: str, stdin: str

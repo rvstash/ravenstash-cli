@@ -16,6 +16,12 @@ helper runs the launcher installed next to the running rvs, with
 makes git send the Git repository's path. A rerun replaces exactly these
 entries and ``--unset`` removes exactly them: other keys stay as they are.
 Nothing here needs a sign-in.
+
+Without ``--host``, it writes the same three entries for each web address
+base the profile discovered (``web_git_bases``, such as
+``https://app.ravenstash.com/code``), leaving out a base that a shorter one of
+the same origin covers: Git LFS asks for the remote's own credential when the
+remote is a web address.
 """
 
 import os
@@ -25,6 +31,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from .. import config as cfg_mod
 from .. import output
@@ -205,6 +212,28 @@ def select_hosts(requested: Sequence[str], base_urls: Sequence[str], profile: st
     return selected
 
 
+def web_credential_bases(bases: Sequence[str]) -> list[str]:
+    """The web address bases to configure: each one that no other base of its origin covers.
+
+    git applies ``credential.https://host/code`` to every address below
+    ``/code``, so ``https://host/code/in`` needs no entries of its own.
+    """
+    parsed = [(url, urlsplit(url)) for url in dict.fromkeys(bases)]
+    selected: list[str] = []
+    for url, parts in parsed:
+        path = parts.path.rstrip("/")
+        covered = any(
+            other != url
+            and (other_parts.scheme, other_parts.netloc) == (parts.scheme, parts.netloc)
+            and len(other_parts.path.rstrip("/")) < len(path)
+            and (path + "/").startswith(other_parts.path.rstrip("/") + "/")
+            for other, other_parts in parsed
+        )
+        if not covered:
+            selected.append(url)
+    return selected
+
+
 # ── Writing the git configuration ────────────────────────────────────────────
 
 
@@ -324,10 +353,12 @@ class SetupResult:
     config_file: str
     helper: str | None
     warnings: list[str] = field(default_factory=list)
+    web_addresses: list[str] = field(default_factory=list)
 
     def payload(self) -> dict[str, object]:
         return {
             "hosts": self.hosts,
+            "web_addresses": self.web_addresses,
             "helper": self.helper,
             "config_file": self.config_file,
             "profile": self.profile,
@@ -335,26 +366,41 @@ class SetupResult:
             "warnings": self.warnings,
         }
 
+    def display(self) -> str:
+        """The Git hosts, then the web addresses: ``git.rvsta.sh and app.ravenstash.com/code``."""
+        names = [netloc(url) for url in self.hosts]
+        names += [url.split("://", 1)[-1] for url in self.web_addresses]
+        if len(names) <= 1:
+            return "".join(names)
+        return f"{', '.join(names[:-1])} and {names[-1]}"
+
 
 def setup_git(hosts: Sequence[str], *, unset: bool, profile: str | None) -> SetupResult:
     cfg = cfg_mod.load()
     name = profile or cfg_mod.current_profile_name(cfg)
     selected = select_hosts(hosts, meta.git_hosts(name).base_urls(), name)
+    web = (
+        []
+        if hosts
+        else web_credential_bases([item.base for item in meta.code_endpoints(name).web_git_bases])
+    )
     gitlocal.git_executable()
     if unset:
-        for base_url in selected:
+        for base_url in (*selected, *web):
             remove_entries(base_url)
-        return SetupResult(selected, name, True, global_config_file(), None)
+        return SetupResult(selected, name, True, global_config_file(), None, web_addresses=web)
     launcher = installed_launcher()
     helper = helper_command(launcher, None if name == cfg.default_profile else name)
-    for base_url in selected:
+    for base_url in (*selected, *web):
         write_entries(base_url, helper)
     warnings = [
         warning
-        for warning in (git_version_warning(name), *helper_warnings(selected))
+        for warning in (git_version_warning(name), *helper_warnings([*selected, *web]))
         if warning is not None
     ]
-    return SetupResult(selected, name, False, global_config_file(), helper, warnings)
+    return SetupResult(
+        selected, name, False, global_config_file(), helper, warnings, web_addresses=web
+    )
 
 
 def report(result: SetupResult) -> None:
@@ -364,8 +410,6 @@ def report(result: SetupResult) -> None:
     for warning in result.warnings:
         output.warn(warning)
     if result.unset:
-        output.success(
-            f"Removed the {COMMAND} credential helper for {display_hosts(result.hosts)}."
-        )
+        output.success(f"Removed the {COMMAND} credential helper for {result.display()}.")
     else:
-        output.success(f"Configured git for {display_hosts(result.hosts)}.")
+        output.success(f"Configured git for {result.display()}.")
