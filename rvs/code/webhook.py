@@ -45,7 +45,7 @@ SESSION_REQUIRED = "DeveloperSessionRequired"
 EVENTS_HELP = (
     "Events to send, comma-separated: push, create, delete, pull_request, "
     "pull_request_review, pull_request_review_comment, issue_comment, issues, status, bird, "
-    'milestone, release, fork, deploy_key, or "*" for all.'
+    'milestone, release, fork, deploy_key, label, member, repository, or "*" for all.'
 )
 NUMBER_HELP = f"The webhook's number (its id in `{COMMAND} code webhook list`)."
 NAMESPACE_HELP = (
@@ -191,7 +191,7 @@ def webhook_list(
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """List the webhooks of a Git repository."""
+    """List the webhooks of a Git repository or a namespace."""
     selection = fields.selection(json_fields, WEBHOOK_FIELDS)
     context = _select(repo, namespace, account, profile)
     with _session_hint(context):

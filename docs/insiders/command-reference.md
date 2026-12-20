@@ -216,7 +216,7 @@ List commands take `-L/--limit` (default 30). Every command takes `--json FIELDS
 | `rvs code webhook deliveries ID` | Lists recent deliveries with their status, attempts, and response; `--limit`, `--json`. |
 | `rvs code webhook redeliver ID DELIVERY-ID` | Sends a delivery again, as a new delivery. |
 
-Events are comma-separated or repeated: `push`, `create`, `delete`, `pull_request`, `pull_request_review`, `pull_request_review_comment`, `issue_comment`, `issues`, `status`, `bird`, `milestone`, `release`, `fork`, `deploy_key`, or `*` for all of them. The payload URL must be a public `https` address.
+Events are comma-separated or repeated: `push`, `create`, `delete`, `pull_request`, `pull_request_review`, `pull_request_review_comment`, `issue_comment`, `issues`, `status`, `bird`, `milestone`, `release`, `fork`, `deploy_key`, `label`, `member`, `repository`, or `*` for all of them. The payload URL must be a public `https` address.
 
 `rvs` never takes a webhook secret from an argument or an environment variable. By default, Ravenstash generates the secret, and `create` and `edit --rotate-secret` print it once (`secret` in JSON); copy it then, because Ravenstash does not show it again. `--secret-stdin` reads your own secret from standard input, or from a hidden prompt in a terminal.
 
