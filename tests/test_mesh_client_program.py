@@ -142,6 +142,7 @@ def test_up_keeps_a_login_server_of_ones_own(mesh_env) -> None:
     assert mesh_env.runs()[0]["arguments"][2:] == ["--login-server", "https://mine"]
 
 
+@POSIX
 @pytest.mark.parametrize("value", ["javascript:alert(1)", "https://x/path", "", 7])
 def test_up_refuses_an_odd_control_server(mesh_env, value) -> None:
     mesh_env.fake_client()
@@ -252,7 +253,8 @@ def test_up_without_rvs_mesh_mints_nothing(mesh_env) -> None:
     assert result.exit_code == 1
     envelope = json.loads(result.stderr.strip().splitlines()[-1])
     assert envelope["code"] == "MeshClientNotFound"
-    assert "rvs-meshd" in envelope["hint"]
+    # The hint for this operating system: macOS has no client yet.
+    assert envelope["hint"] == client_program.install_hint()
     assert not mesh_env.requests()
 
 
