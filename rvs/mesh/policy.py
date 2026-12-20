@@ -2,8 +2,9 @@
 
 A network's access policy is one HuJSON document (JSON with comments and
 trailing commas) in the policy grammar of Tailscale: ``grants``, ``acls``,
-``groups``, ``tagOwners``, ``hosts``, ``tests``, and the rest. Mesh keeps every
-saved version. Only Mesh Admins read and change it.
+``groups``, ``tagOwners``, ``hosts``, ``tests``, and the rest. Mesh keeps a
+network's newest saved versions (and always the one in force); older ones are
+deleted. Only Mesh Admins read and change it.
 
 ``test`` asks the server whether a file is a valid policy whose ``tests`` hold,
 and saves nothing. ``apply`` shows which device pairs gain or lose access, asks,
@@ -18,6 +19,7 @@ from typing import Any
 import typer
 
 from .. import output
+from ..client import ApiError
 from ..code.cli import CodeTyper, confirm, yes_option
 from ..code.discussion import read_text_file
 from ..identity import COMMAND
@@ -32,7 +34,7 @@ from .context import (
     profile_option,
     resolve_network,
 )
-from .errors import CodeError, UsageError, mesh_command
+from .errors import NOT_FOUND, CodeError, UsageError, mesh_command
 
 
 app = CodeTyper(name="policy", help="Read, test, and apply a Mesh network's access policy.")
@@ -162,7 +164,8 @@ def policy_get(
     """Print a network's access policy, as saved, with renamed Teams under their new names.
 
     The text goes to standard output alone, so redirecting it to a file keeps only
-    the policy.
+    the policy. A network keeps only its newest versions: an older --version is
+    not found.
     """
     as_json = render.use_json(json_output)
     mesh = context(profile, account)
@@ -172,7 +175,20 @@ def policy_get(
         if version is None
         else network_path(network_ref, "policy", "versions", str(version))
     )
-    policy = _object(mesh.client.get(path).json(), "policy")
+    try:
+        policy = _object(mesh.client.get(path).json(), "policy")
+    except ApiError as exc:
+        if version is None or exc.status_code != 404:
+            raise
+        raise CodeError(
+            f"No policy version {version} in this network.",
+            code=NOT_FOUND,
+            http_status=404,
+            hint=(
+                "A network keeps only its newest policy versions; older ones are deleted. "
+                f"`{COMMAND} mesh policy get` prints the version in force."
+            ),
+        ) from None
     text = policy.get("text")
     if not isinstance(text, str):
         raise ValueError("the Mesh policy has no text")

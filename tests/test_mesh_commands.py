@@ -703,6 +703,8 @@ def test_key_create_prints_only_the_secret_on_stdout(mesh_env) -> None:
     assert result.stdout == f"{SECRET}\n"
     assert SECRET not in result.stderr
     assert "shown only now" in result.stderr
+    # Mesh revokes the key with the sign-in that created it; the note says so.
+    assert "stops working when this sign-in ends" in " ".join(result.stderr.split())
     # Without a control server in the answer, the command names none.
     assert "rvs-mesh up --auth-key=file:KEY_FILE" in result.stderr
     assert "--login-server" not in result.stderr

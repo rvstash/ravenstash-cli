@@ -106,6 +106,31 @@ def test_get_a_version_into_a_file(mesh_env, tmp_path) -> None:
     assert f"Wrote it to {target}" in result.stderr
 
 
+def test_get_a_version_no_longer_kept_says_why(mesh_env) -> None:
+    mesh_env.add("GET", f"{POLICY}/versions/2", status=404, json=error("NotFound", "Not found."))
+
+    result = mesh_env.invoke(
+        "policy", "get", "--network", NETWORK_REF, "--version", "2", root_json=True
+    )
+
+    assert result.exit_code == 1
+    reported = json.loads(result.stderr.strip().splitlines()[-1])
+    assert reported["code"] == "NotFound"
+    assert reported["message"] == "No policy version 2 in this network."
+    assert "newest policy versions" in reported["hint"]
+
+
+def test_get_the_version_in_force_keeps_the_server_refusal(mesh_env) -> None:
+    mesh_env.add("GET", POLICY, status=404, json=error("NotFound", "Not found."))
+
+    result = mesh_env.invoke("policy", "get", "--network", NETWORK_REF, root_json=True)
+
+    assert result.exit_code == 1
+    reported = json.loads(result.stderr.strip().splitlines()[-1])
+    assert reported["code"] == "NotFound"
+    assert "policy version" not in reported["message"]
+
+
 def test_get_json_prints_the_server_object(mesh_env) -> None:
     mesh_env.add("GET", POLICY, json=_policy())
 

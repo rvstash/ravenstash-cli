@@ -102,6 +102,10 @@ def key_create(
     so capturing the output in a shell variable keeps only the secret. Give it to
     `rvs-mesh up --auth-key` on the device, with the network's control server as
     --login-server, as the printed command shows.
+
+    The key is revoked with the sign-in or token that created it: when you sign
+    out, or the token is revoked or rotated. Devices that joined with it stay. A
+    key created in the web app has no such end.
     """
     as_json = render.use_json(json_output)
     mesh = context(profile, account)
@@ -130,7 +134,17 @@ def key_create(
         "To join a Linux device, save the secret in a file only root can read (KEY_FILE), "
         f"then run there: {client_program.auth_key_command(_login_server(created))}"
     )
+    output.note(_LIFETIME_NOTE)
     output.console.print(secret, markup=False, highlight=False, soft_wrap=True)
+
+
+# Mesh revokes a key with the credential that created it (a CLI sign-in or a token);
+# a key created in a browser session stays until it expires or is revoked.
+_LIFETIME_NOTE = (
+    f"The key stops working when this sign-in ends (`{COMMAND} auth logout`) or this token "
+    "is revoked or rotated; devices that joined with it stay. "
+    "A key created in the web app has no such end."
+)
 
 
 def _login_server(created: dict[str, Any]) -> str | None:
