@@ -56,6 +56,16 @@ ORIGIN = f"{INTERNAL_HOST}/acme/widget.git"
         ),
         (["repo", "edit", "--enable-wiki"], "--enable-wiki", "Code has no wikis"),
         (["issue", "create", "--type", "Bug"], "--type", "Code has no issue types"),
+        (
+            ["api", "repositories", "--paginate", "--slurp"],
+            "--slurp",
+            "--paginate prints each page as it comes",
+        ),
+        (
+            ["api", "repositories", "--hostname", "github.com"],
+            "--hostname",
+            "the profile names the Ravenstash API",
+        ),
     ],
 )
 def test_refused_gh_flags_exit_2_with_the_reason(

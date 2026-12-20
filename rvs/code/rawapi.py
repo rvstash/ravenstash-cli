@@ -20,8 +20,9 @@ page.
 
 The response body prints exactly as received when stdout is not a terminal;
 in a terminal, JSON is indented and control characters are replaced. ``--jq``
-filters JSON as ``--jq`` does elsewhere. A status of 400 or more prints the
-body and then fails as other commands fail on that answer (exit 1).
+filters JSON as ``--jq`` does elsewhere. A status outside 200-299 (a 304 too,
+as with ``gh api``) prints the body and then fails as other commands fail on
+that answer (exit 1).
 """
 
 import json

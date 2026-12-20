@@ -332,6 +332,18 @@ def test_an_error_status_prints_the_body_then_fails(code_env: CodeEnv) -> None:
     _no_token(result)
 
 
+def test_not_modified_fails_as_with_gh_api(code_env: CodeEnv) -> None:
+    code_env.add("GET", LABELS, status=304)
+
+    result = code_env.invoke(
+        "api", f"repositories/{REPO_REF}/labels", "-H", 'If-None-Match: "v1"', "-i"
+    )
+
+    assert result.exit_code == 1
+    assert result.stdout.splitlines()[0] == "HTTP/1.1 304 Not Modified"
+    _no_token(result)
+
+
 def test_an_error_status_under_root_json_is_one_envelope(code_env: CodeEnv) -> None:
     code_env.add("DELETE", f"{PULLS}/7", status=403, json=error("PermissionDenied", "Not allowed"))
 

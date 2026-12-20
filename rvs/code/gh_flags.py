@@ -51,6 +51,26 @@ _SEARCH_ISSUES = Refusal(
 
 REFUSED: dict[tuple[str, ...], dict[str, Refusal]] = {
     # The gh flags rvs refuses on purpose.
+    ("api",): {
+        "--allow-escape-sequences": Refusal(
+            f"in a terminal, {COMMAND} replaces control characters in the response",
+            "Send the output to a file or a pipe to get it exactly as received.",
+        ),
+        "--cache": Refusal(f"{COMMAND} keeps no response cache", "Drop --cache."),
+        "--hostname": Refusal("the profile names the Ravenstash API", "Use --profile."),
+        "--preview": Refusal("the Ravenstash API has no previews", "Drop --preview."),
+        "--silent": Refusal(
+            f"{COMMAND} always prints the response body", "Send the output to the null device."
+        ),
+        "--slurp": Refusal(
+            "--paginate prints each page as it comes", "Combine the pages with `jq -s`."
+        ),
+        "--template": _TEMPLATE,
+        "--verbose": Refusal(
+            f"{COMMAND} never prints the request, which carries your credential",
+            "Use --include for the status line and the response headers.",
+        ),
+    },
     ("browse",): {
         "--actions": Refusal(
             "Code has no Actions", f"Pull request checks: `{COMMAND} code pr checks --web`."
