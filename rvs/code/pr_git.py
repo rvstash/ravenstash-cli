@@ -333,7 +333,9 @@ def local_diff(
 ) -> str:
     """The pull request's changes from local commits, as git prints them.
 
-    Files matching an *exclude* pattern (see :func:`diffs.excluded`) are left out.
+    Files matching an *exclude* pattern (see :func:`diffs.excluded`) are left
+    out, a renamed file when either of its paths matches, wherever in the
+    checkout rvs runs.
     """
     if patch:
         args = ["format-patch", "--stdout", f"--color={color}", f"{base_oid}..{head_oid}"]
@@ -342,13 +344,32 @@ def local_diff(
     else:
         args = ["diff", f"--color={color}", base_oid, head_oid]
     if exclude:
-        changed = gitlocal.run_git(
-            ["diff", "--name-only", "-z", base_oid, head_oid], cwd=cwd
-        ).stdout.split("\0")
-        left_out = [path for path in changed if path and diffs.path_excluded(path, exclude)]
+        left_out = [
+            path
+            for paths in _changed_paths(base_oid, head_oid, cwd=cwd)
+            if any(diffs.path_excluded(path, exclude) for path in paths)
+            for path in paths
+        ]
         if left_out:
-            args += ["--", ".", *(f":(exclude,literal){path}" for path in left_out)]
+            # Pathspecs are relative to the working directory unless they say :(top).
+            args += ["--", ":(top)", *(f":(top,exclude,literal){path}" for path in left_out)]
     return gitlocal.run_git(args, cwd=cwd).stdout
+
+
+def _changed_paths(
+    base_oid: str, head_oid: str, *, cwd: str | Path | None = None
+) -> list[tuple[str, ...]]:
+    """The paths of each changed file, from the top of the tree: a rename or copy has two."""
+    words = gitlocal.run_git(
+        ["diff", "--name-status", "-z", base_oid, head_oid], cwd=cwd
+    ).stdout.split("\0")
+    changed: list[tuple[str, ...]] = []
+    index = 0
+    while index < len(words) and words[index]:
+        count = 2 if words[index][:1] in {"R", "C"} else 1
+        changed.append(tuple(words[index + 1 : index + 1 + count]))
+        index += 1 + count
+    return changed
 
 
 # ── pr merge --delete-branch ─────────────────────────────────────────────────

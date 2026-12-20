@@ -17,7 +17,7 @@ from code_support import (
     page,
     runner,
 )
-from rvs.code import diffs, gh_flags, gitlocal, release_files
+from rvs.code import diffs, gh_flags, gitlocal, pr_git, release_files
 
 
 if TYPE_CHECKING:
@@ -554,6 +554,41 @@ def test_pr_diff_exclude_with_local_commits(code_env: CodeEnv) -> None:
     assert result.exit_code == 0, result.output
     assert "+app.py" in result.stdout
     assert "build.yml" not in result.stdout
+
+
+def test_pr_diff_exclude_from_a_subdirectory_and_on_renames(code_env: CodeEnv) -> None:
+    repository = code_env.work / "local"
+    (repository / "sub").mkdir(parents=True)
+    code_env.git("init", "-q", cwd=repository)
+    for name, text in (
+        ("sub/a.txt", "a\n"),
+        ("top.txt", "t\n"),
+        ("old.lock", "lock\n" * 20),
+        ("x.lock", "x\n"),
+    ):
+        (repository / name).write_text(text, encoding="utf-8")
+    code_env.git("add", ".", cwd=repository)
+    code_env.git("commit", "-q", "-m", "One", cwd=repository)
+    base = code_env.git("rev-parse", "HEAD", cwd=repository)
+    (repository / "sub" / "a.txt").write_text("a\nb\n", encoding="utf-8")
+    (repository / "top.txt").write_text("t\nu\n", encoding="utf-8")
+    (repository / "x.lock").write_text("x\ny\n", encoding="utf-8")
+    code_env.git("mv", "old.lock", "sub/new.txt", cwd=repository)
+    code_env.git("commit", "-q", "-am", "Two", cwd=repository)
+    head = code_env.git("rev-parse", "HEAD", cwd=repository)
+
+    # From a subdirectory, the whole pull request; the rename's old path matches.
+    text = pr_git.local_diff(
+        base,
+        head,
+        name_only=True,
+        patch=False,
+        color="never",
+        exclude=["*.lock"],
+        cwd=repository / "sub",
+    )
+
+    assert text.splitlines() == ["sub/a.txt", "top.txt"]
 
 
 def test_diffs_on_a_terminal_keep_colors_and_neutralize_other_escapes(

@@ -95,7 +95,7 @@ The source token is read only from standard input, never from an option or the e
 | `rvs code pr view [PR]` | Shows a pull request; `--comments` adds the conversation, `--web` opens it. |
 | `rvs code pr status` | Shows the current branch's pull request, yours, and those awaiting your review. |
 | `rvs code pr checkout PR` | Fetches the head and checks it out on a local branch that tracks it; `--worktree PATH` checks it out in a new worktree instead. |
-| `rvs code pr diff [PR]` | Prints the changes; `--name-only`, `--patch`, `--color always\|never\|auto`, `-e/--exclude PATTERN` (repeatable), `--allow-escape-sequences`, `--web` (the changed files in the browser). |
+| `rvs code pr diff [PR]` | Prints the changes; `--name-only`, `--patch`, `--color always\|never\|auto`, `-e/--exclude PATTERN` (repeatable: a glob on a file's path from the top of the Git repository or on its name, either name of a renamed file), `--allow-escape-sequences`, `--web` (the changed files in the browser). |
 | `rvs code pr review [PR]` | `--approve`, `--request-changes`, or `--comment`, with `-b/-F`. |
 | `rvs code pr review view [PR] REVIEW-ID` | Shows one submitted review: who gave it, its state, the commit, its line-comment count, its text, and who dismissed it and why. With one value, it is the review ID of the current branch's pull request. |
 | `rvs code pr review dismiss [PR] REVIEW-ID -m MESSAGE` | Dismisses an approval or a change request (at most 500 characters of message, shown in the timeline), so that it no longer counts toward the base branch's rules. A comment review cannot be dismissed. |
