@@ -801,6 +801,116 @@ def test_api_client_never_resends_another_conflict_or_a_one_shot_read(monkeypatc
     assert len(_FakeHttpClient.requests) == 2
 
 
+def _projection_unavailable(**headers: str) -> httpx.Response:
+    return httpx.Response(
+        503,
+        headers=headers,
+        json={
+            "error": {
+                "code": "ServiceUnavailable",
+                "message": "The account is still being set up; retry shortly",
+                "details": {"reason": "platform_projection_pending"},
+            },
+            "request_id": "req-1",
+        },
+    )
+
+
+def test_api_client_resends_a_write_once_after_a_503_projection_pending(monkeypatch) -> None:
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [
+        _projection_unavailable(**{"Retry-After": "1"}),
+        httpx.Response(201, json={"ok": True}),
+    ]
+    sleeps: list[float] = []
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
+
+    response = ApiClient("https://api.example", "token").post(
+        mesh_path("networks"), json={"name": "corp"}
+    )
+
+    assert response.json() == {"ok": True}
+    assert sleeps == [1.0]
+    assert [request[0] for request in _FakeHttpClient.requests] == ["POST", "POST"]
+
+
+def test_api_client_does_not_resend_a_plain_write_after_another_503(monkeypatch) -> None:
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [
+        httpx.Response(
+            503,
+            headers={"Retry-After": "1"},
+            json={"error": {"code": "ServiceBusy", "message": "busy"}},
+        ),
+    ]
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    monkeypatch.setattr("rvs.client.time.sleep", lambda _seconds: pytest.fail("waited"))
+
+    with pytest.raises(ApiError) as exc_info:
+        ApiClient("https://api.example", "token").post(mesh_path("networks"), json={})
+
+    assert exc_info.value.code == "ServiceBusy"
+    assert len(_FakeHttpClient.requests) == 1
+
+
+def test_api_client_retries_an_idempotent_write_like_a_read(monkeypatch) -> None:
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [
+        httpx.ConnectError("reset"),
+        httpx.Response(
+            503,
+            headers={"Retry-After": "1"},
+            json={
+                "error": {
+                    "code": "ServiceBusy",
+                    "message": "in progress",
+                    "details": {"reason": "idempotency_in_progress"},
+                }
+            },
+        ),
+        httpx.Response(201, json={"replayed": True}),
+    ]
+    sleeps: list[float] = []
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
+    client = ApiClient("https://api.example", "token")
+
+    response = client.patch(
+        mesh_path("networks/mn_23456789"),
+        json={"name": "corp", "idempotency_key": "k" * 16},
+        idempotent=True,
+    )
+
+    # The same body (and so the same idempotency key) is sent each time.
+    assert response.json() == {"replayed": True}
+    assert sleeps == [0.25, 1.0]
+    bodies = [request[3].get("json") for request in _FakeHttpClient.requests]
+    assert bodies == [{"name": "corp", "idempotency_key": "k" * 16}] * 3
+    request_ids = {request[2]["X-Request-Id"] for request in _FakeHttpClient.requests}
+    assert len(request_ids) == 1
+
+
+def test_api_client_put_with_idempotency_key_is_retried(monkeypatch) -> None:
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [
+        httpx.Response(429, headers={"Retry-After": "2"}, json={"error": {"code": "RateLimited"}}),
+        httpx.Response(200, json={"ok": True}),
+    ]
+    sleeps: list[float] = []
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
+
+    response = ApiClient("https://api.example", "token").put(
+        mesh_path("networks/mn_23456789/policy"),
+        json={"idempotency_key": "k" * 16},
+        idempotent=True,
+    )
+
+    assert response.json() == {"ok": True}
+    assert sleeps == [2.0]
+
+
 def test_retry_after_accepts_seconds_and_http_dates() -> None:
     assert retry_after_seconds({"Retry-After": "7"}) == 7.0
     assert retry_after_seconds({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}) == 0.0

@@ -842,3 +842,8 @@ def exchange_error(
 def response_error_code(response: httpx.Response) -> str | None:
     """Return the error code of an API error response, if it has one."""
     return _error_envelope(response)[0]
+
+
+def response_error_details(response: httpx.Response) -> dict:
+    """Return the ``details`` of an API error response; empty when it has none."""
+    return _error_envelope(response)[2]

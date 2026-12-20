@@ -251,10 +251,16 @@ def test_a_write_with_an_idempotency_key_reuses_it_on_every_retry(
     assert len(set(_ids(token))) == 1
 
 
+def _projection_pending(headers: dict[str, str] | None = None) -> httpx.Response:
+    return api_error(
+        503, "ServiceUnavailable", headers=headers, reason="platform_projection_pending"
+    )
+
+
 def test_projection_pending_is_retried_once_even_for_a_plain_write(
     token: FakeSecretsApi, waits: list[float]
 ) -> None:
-    pending = api_error(409, "PlatformProjectionPending", headers={"Retry-After": "5"})
+    pending = _projection_pending({"Retry-After": "5"})
     token.replies = [pending, httpx.Response(201, json={"ok": True})]
 
     _client().post(secrets_path("change-sets"), json={"items": []})
@@ -269,17 +275,26 @@ def test_projection_pending_is_retried_once_even_for_a_plain_write(
 def test_projection_pending_waits_one_second_without_retry_after_and_only_once(
     token: FakeSecretsApi, waits: list[float]
 ) -> None:
-    token.replies = [
-        api_error(409, "PlatformProjectionPending"),
-        api_error(409, "PlatformProjectionPending"),
-    ]
+    token.replies = [_projection_pending(), _projection_pending()]
 
     with pytest.raises(ApiError) as failure:
-        _client().get(secrets_path("projects"))
+        _client().post(secrets_path("change-sets"), json={"items": []})
 
     assert waits == [1.0]
-    assert failure.value.code == "PlatformProjectionPending"
+    assert failure.value.code == "ServiceUnavailable"
     assert len(token.secrets_requests()) == 2
+
+
+def test_a_409_named_projection_pending_is_final_on_secrets_routes(
+    token: FakeSecretsApi, waits: list[float]
+) -> None:
+    token.replies = [api_error(409, "PlatformProjectionPending")]
+
+    with pytest.raises(ApiError):
+        _client().post(secrets_path("change-sets"), json={"items": []})
+
+    assert waits == []
+    assert len(token.secrets_requests()) == 1
 
 
 @pytest.mark.parametrize(

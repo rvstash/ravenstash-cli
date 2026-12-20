@@ -91,7 +91,9 @@ SECRETS_REQUEST_TIMEOUT_SECONDS = 15.0
 _SECRETS_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
 _SECRETS_JITTER_SECONDS = 0.25
 # Answered before anything is written, so any request may be resent once
-# (`projection_pending_wait`).
+# (`projection_pending_wait`): a 503 with this reason, or the former 409 code that
+# a product relayed under its own name still answers outside Secrets.
+PLATFORM_PROJECTION_PENDING_REASON = "platform_projection_pending"
 PLATFORM_PROJECTION_PENDING = "PlatformProjectionPending"
 _PROJECTION_PENDING_MAX_WAIT_SECONDS = 2.0
 _PROJECTION_PENDING_DEFAULT_WAIT_SECONDS = 1.0
@@ -401,19 +403,25 @@ def retry_rate_limited(
     return resp
 
 
-def projection_pending_wait(resp: httpx.Response) -> float | None:
-    """How long to wait before resending a request refused as ``PlatformProjectionPending``.
+def projection_pending_wait(resp: httpx.Response, *, legacy_conflict: bool = True) -> float | None:
+    """How long to wait before resending a request refused because the account is not ready.
 
-    The API gives that refusal (409) while the account is still being set up
-    for a product, before it writes anything, so any request, a write
-    included, may be resent once. The wait honors ``Retry-After`` up to two
-    seconds (one second without it). ``None`` for every other response.
+    While the account is still being set up for a product, the API answers 503
+    with ``details.reason`` ``platform_projection_pending``, before it writes
+    anything, so any request, a write included, may be resent once. A product
+    relayed under its own error names answers 409 ``PlatformProjectionPending``
+    instead; that counts too unless *legacy_conflict* is false (Secrets, where
+    a 409 is final). The wait honors ``Retry-After`` up to two seconds (one
+    second without it). ``None`` for every other response.
     """
-    if resp.status_code != 409:
+    if resp.status_code not in {409, 503}:
         return None
-    from .auth.control import response_error_code
+    from .auth.control import response_error_code, response_error_details
 
-    if response_error_code(resp) != PLATFORM_PROJECTION_PENDING:
+    if resp.status_code == 503:
+        if response_error_details(resp).get("reason") != PLATFORM_PROJECTION_PENDING_REASON:
+            return None
+    elif not legacy_conflict or response_error_code(resp) != PLATFORM_PROJECTION_PENDING:
         return None
     wait = retry_after_seconds(resp.headers)
     if wait is None:
@@ -602,7 +610,7 @@ class ApiClient:
                 repeatable=repeat and (method.upper() == "GET" or idempotent),
                 **kwargs,
             )
-        resp = self._send(method, path, retry=retry, repeat=repeat, **kwargs)
+        resp = self._send(method, path, retry=retry, repeat=repeat, idempotent=idempotent, **kwargs)
         check_route_lifecycle(resp)
         self._raise(resp)
         self._validate_contract(resp)
@@ -615,23 +623,25 @@ class ApiClient:
         *,
         retry: bool = True,
         repeat: bool = True,
+        idempotent: bool = False,
         headers: Sequence[tuple[str, str]] = (),
         **kwargs: Any,
     ) -> httpx.Response:
         """Send one logical request and return the response, whatever its status.
 
-        A read is retried on connection errors and rate limits; a 401 refreshes
-        the session once. Any request is resent once after
-        ``PlatformProjectionPending`` (:func:`projection_pending_wait`), unless
-        *repeat* is false. *headers* are added to (or replace) rvs's own,
-        except the credential.
+        A read, or a write that carries an idempotency key (*idempotent*), is
+        retried on connection errors and rate limits; the same body then replays
+        the first answer. A 401 refreshes the session once. Any request is
+        resent once while the account is still being set up
+        (:func:`projection_pending_wait`), unless *repeat* is false. *headers*
+        are added to (or replace) rvs's own, except the credential.
         """
         import httpx2 as httpx
 
         # One ID for this logical request, reused by every retry and resend.
         request_id = new_request_id()
         # ``repeat=False`` sends a read once: no transport retry and no back-off wait.
-        idempotent_read = method.upper() == "GET" and repeat
+        idempotent_read = (method.upper() == "GET" or idempotent) and repeat
         transport_attempts = 3 if idempotent_read else 1
         kwargs.setdefault("timeout", self._timeout)
         hx = http_client()
@@ -686,9 +696,10 @@ class ApiClient:
         A *repeatable* request (a read, or a write that carries an idempotency
         key) is resent on 429, 502, 503, 504 and connection errors, at most
         three times within fifteen seconds, honouring a ``Retry-After`` of up to
-        ten seconds. Any request is resent once after ``PlatformProjectionPending``,
-        which the API answers before writing anything, and once after a session
-        refresh or a CI workload re-exchange. Every attempt carries the same
+        ten seconds. Any request is resent once after a 503 whose reason is
+        ``platform_projection_pending``, which the API answers before writing
+        anything, and once after a session refresh or a CI workload re-exchange.
+        A 409 is final. Every attempt carries the same
         request ID and the same body bytes, so an idempotency key is reused too.
         """
         import httpx2 as httpx
@@ -753,7 +764,9 @@ class ApiClient:
                     time.sleep(delay)
                     retries += 1
                     continue
-            if not projection_retried and (wait := projection_pending_wait(resp)) is not None:
+            if not projection_retried and (
+                (wait := projection_pending_wait(resp, legacy_conflict=False)) is not None
+            ):
                 projection_retried = True
                 time.sleep(wait)
                 continue
@@ -779,8 +792,11 @@ class ApiClient:
             raise ApiError(401, "The CLI session must be refreshed first")
         return self._request("GET", path, params=params, retry=False, repeat=False, timeout=timeout)
 
-    def put(self, path: str, json: Any = None, params: dict | None = None) -> httpx.Response:
-        return self._request("PUT", path, json=json, params=params)
+    def put(
+        self, path: str, json: Any = None, params: dict | None = None, *, idempotent: bool = False
+    ) -> httpx.Response:
+        """Send a PUT; ``idempotent=True`` marks a body with an idempotency key (see :meth:`post`)."""
+        return self._request("PUT", path, json=json, params=params, idempotent=idempotent)
 
     def post(
         self, path: str, json: Any = None, *, idempotent: bool = False, **kwargs: Any
@@ -788,9 +804,9 @@ class ApiClient:
         """Send a POST; ``idempotent=True`` marks a lookup or a write with an idempotency key.
 
         On Secrets routes such a POST follows the Secrets client retry contract;
-        other POSTs are never resent on a status or a connection error, except
-        once after ``PlatformProjectionPending``, which the API answers before
-        it writes anything.
+        elsewhere it is retried as a read is. Other POSTs are never resent on a
+        status or a connection error, except once while the account is still
+        being set up, which the API answers before it writes anything.
         """
         return self._request("POST", path, json=json, idempotent=idempotent, **kwargs)
 
@@ -834,8 +850,11 @@ class ApiClient:
         path: str,
         json: Any = None,
         params: dict | None = None,
+        *,
+        idempotent: bool = False,
     ) -> httpx.Response:
-        return self._request("PATCH", path, json=json, params=params)
+        """Send a PATCH; ``idempotent=True`` marks a body with an idempotency key (see :meth:`post`)."""
+        return self._request("PATCH", path, json=json, params=params, idempotent=idempotent)
 
     def delete(
         self,
