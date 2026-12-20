@@ -104,6 +104,17 @@ def test_get_a_version_into_a_file(mesh_env, tmp_path) -> None:
     assert f"Wrote it to {target}" in result.stderr
 
 
+def test_get_into_a_file_with_json_writes_the_file_too(mesh_env, tmp_path) -> None:
+    mesh_env.add("GET", POLICY, json=_policy())
+    target = tmp_path / "out.hujson"
+
+    result = mesh_env.invoke("policy", "get", "--network", NETWORK_REF, "-o", str(target), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert target.read_text(encoding="utf-8") == TEXT
+    assert json.loads(result.stdout)["version"] == 3
+
+
 def test_get_a_version_no_longer_kept_says_why(mesh_env) -> None:
     mesh_env.add("GET", f"{POLICY}/versions/2", status=404, json=error("NotFound", "Not found."))
 

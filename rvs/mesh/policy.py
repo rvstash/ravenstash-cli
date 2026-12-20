@@ -193,6 +193,11 @@ def policy_get(
     text = policy.get("text")
     if not isinstance(text, str):
         raise ValueError("the Mesh policy has no text")
+    if output_file is not None:
+        try:
+            output_file.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise UsageError(f"Could not write {output_file}: {exc}") from None
     if as_json:
         render.print_json(policy)
         return
@@ -203,10 +208,6 @@ def policy_get(
     if policy.get("message"):
         summary += f": {policy['message']}"
     if output_file is not None:
-        try:
-            output_file.write_text(text, encoding="utf-8")
-        except OSError as exc:
-            raise UsageError(f"Could not write {output_file}: {exc}") from None
         output.note(f"{summary}. Wrote it to {output_file}.")
         return
     output.note(f"{summary}.")

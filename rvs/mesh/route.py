@@ -36,6 +36,7 @@ from .context import (
     resolve_network,
     write,
 )
+from .device import device_argument
 from .errors import UsageError, mesh_command
 
 
@@ -45,12 +46,6 @@ app = CodeTyper(
 
 EXIT_NODE = "the exit node"
 EXIT_NODE_HINT = "--exit-node stands for both exit routes, 0.0.0.0/0 and ::/0."
-
-
-def _device_argument() -> Any:
-    return typer.Argument(
-        ..., metavar="DEVICE", help="The device's name, md_... ID, or Mesh IPv4 or IPv6 address."
-    )
 
 
 def _routes_argument() -> Any:
@@ -160,7 +155,8 @@ def _change(
     as_json = render.use_json(json_output)
     mesh = context(profile, account)
     network_ref = resolve_network(mesh, network, fetch=False)["ref"]
-    found = resolve_device(mesh, network_ref, device)
+    # The answer names the device: an md_... ID needs no read first.
+    found = resolve_device(mesh, network_ref, device, fetch=False)
     changed = write(
         mesh,
         "POST",
@@ -209,7 +205,7 @@ def route_list(
 @app.command("approve")
 @mesh_command
 def route_approve(
-    device: str = _device_argument(),
+    device: str = device_argument(),
     routes: list[str] | None = _routes_argument(),
     exit_node: bool = _exit_node_option("Approve"),
     network: str | None = network_option(),
@@ -228,7 +224,7 @@ def route_approve(
 @app.command("revoke")
 @mesh_command
 def route_revoke(
-    device: str = _device_argument(),
+    device: str = device_argument(),
     routes: list[str] | None = _routes_argument(),
     exit_node: bool = _exit_node_option("Revoke"),
     network: str | None = network_option(),

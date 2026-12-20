@@ -361,6 +361,36 @@ def test_up_on_a_device_signed_in_to_the_network_mints_no_key(mesh_env) -> None:
 
 
 @POSIX
+def test_up_without_network_picks_the_network_the_device_is_signed_in_to(mesh_env) -> None:
+    # Two networks and no terminal: the one this device is signed in to is the default.
+    _signed_in(mesh_env)
+    other = network("lab", ref=OTHER_NETWORK_REF)
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([other, network()]))
+    mesh_env.add("GET", META, json=_meta())
+
+    result = mesh_env.invoke("up")
+
+    assert result.exit_code == 0, result.output
+    assert mesh_env.runs() == [{"arguments": ["up", f"--login-server={CONTROL}"]}]
+    assert f"signed in to Mesh network corp ({NETWORK_REF}) already" in result.stderr
+    assert not mesh_env.requests("POST")
+
+
+@POSIX
+def test_up_without_network_still_asks_when_the_device_is_in_none_of_them(mesh_env) -> None:
+    _signed_in(mesh_env, status=_status(domain="elsewhere.mesh.example"))
+    other = network("lab", ref=OTHER_NETWORK_REF)
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([other, network()]))
+
+    result = mesh_env.invoke("up")
+
+    assert result.exit_code == 2
+    assert "Several Mesh networks match" in result.stderr
+    assert not mesh_env.requests("POST")
+    assert mesh_env.runs() == []
+
+
+@POSIX
 @pytest.mark.parametrize("state", ["Running", "Starting", "Stopped"])
 def test_up_reads_the_network_of_a_reference_to_compare_it(mesh_env, state) -> None:
     _signed_in(mesh_env, status=_status(state))
@@ -521,16 +551,21 @@ def test_up_mints_a_key_when_the_preferences_cannot_be_read(mesh_env) -> None:
 
 
 @POSIX
-def test_up_mints_a_key_for_another_network(mesh_env) -> None:
+def test_up_on_a_device_in_another_network_stops_before_minting(mesh_env) -> None:
+    # rvs-mesh up would keep that sign-in and leave a new key unused.
     _signed_in(mesh_env, status=_status(domain="lab-3456789a.mesh.example"))
     mesh_env.add("GET", NETWORK, json=network())
-    mesh_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
-    result = mesh_env.invoke("up", "--network", NETWORK_REF)
+    result = mesh_env.invoke("up", "--network", NETWORK_REF, root_json=True)
 
-    _assert_minted(mesh_env, result)
-    # Another network needs no control server lookup.
+    assert result.exit_code == 2
+    envelope = json.loads(result.stderr.strip().splitlines()[-1])
+    assert envelope["code"] == "MeshSignedInElsewhere"
+    assert "lab-3456789a.mesh.example" in envelope["message"]
+    assert envelope["hint"] == f"Pass --force-reauth to move it to corp ({NETWORK_REF})."
+    assert not mesh_env.requests("POST")
     assert not mesh_env.requests("GET", META)
+    assert mesh_env.runs() == []
 
 
 @POSIX

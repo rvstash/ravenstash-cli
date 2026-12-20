@@ -201,11 +201,18 @@ def label(item: dict[str, Any]) -> str:
     return f"{name} ({item.get('ref')})" if name else str(item.get("ref"))
 
 
-def resolve_network(ctx: Context, selector: str | None, *, fetch: bool = True) -> dict[str, Any]:
+def resolve_network(
+    ctx: Context,
+    selector: str | None,
+    *,
+    fetch: bool = True,
+    prefer: Callable[[dict[str, Any]], bool] | None = None,
+) -> dict[str, Any]:
     """The network *selector* names, or the account's only one when it is ``None``.
 
     An ``mn_...`` reference is read from the server, or with ``fetch=False``
-    returned as ``{"ref": ...}`` without a call.
+    returned as ``{"ref": ...}`` without a call. Without *selector*, an account
+    with several networks gives the one network *prefer* accepts, else asks.
     """
     if selector is not None and NETWORK_REF_RE.match(selector.strip()):
         ref = selector.strip()
@@ -222,6 +229,9 @@ def resolve_network(ctx: Context, selector: str | None, *, fetch: bool = True) -
             )
         if len(networks) == 1:
             return networks[0]
+        preferred = [item for item in networks if prefer is not None and prefer(item)]
+        if len(preferred) == 1:
+            return preferred[0]
         return choose(
             networks,
             what="network",
@@ -278,10 +288,18 @@ def list_devices(ctx: Context, network_ref: str) -> list[dict[str, Any]]:
     return list_all(ctx, network_path(network_ref, "devices"))
 
 
-def resolve_device(ctx: Context, network_ref: str, selector: str) -> dict[str, Any]:
-    """The device *selector* names: its ``md_...`` ID, its name, or one of its addresses."""
+def resolve_device(
+    ctx: Context, network_ref: str, selector: str, *, fetch: bool = True
+) -> dict[str, Any]:
+    """The device *selector* names: its ``md_...`` ID, its name, or one of its addresses.
+
+    An ``md_...`` ID is read from the server, or with ``fetch=False`` returned
+    as ``{"ref": ...}`` without a call.
+    """
     wanted = selector.strip()
     if DEVICE_REF_RE.match(wanted):
+        if not fetch:
+            return {"ref": wanted}
         return ctx.client.get(network_path(network_ref, "devices", wanted)).json()
     devices = list_devices(ctx, network_ref)
     matches = [item for item in devices if item.get("given_name") == wanted.casefold()]

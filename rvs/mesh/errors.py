@@ -7,32 +7,33 @@ exit status 1 for failures and 2 for usage errors. Mesh's own codes pass
 through unchanged. Some get more than the server's message:
 
 - ``MeshBetaAccessRequired``: Mesh is not turned on for the account, as
-  ``CodeBetaAccessRequired`` is for Git hosting, or its access was turned off;
+  ``CodeBetaAccessRequired`` is for Git hosting, its access was turned off, or
+  the account cannot use Mesh for another reason, such as a hold on the whole
+  account, which the hint names;
 - ``LimitExceeded``: names the limit and its maximum;
 - ``ValidationFailed``: names the fields the server refused, and what to pass
   when the server needs an account or a Mesh DNS value or route is not valid;
 - ``AddressInvalid``: what to pass when a new IPv4 pool leaves out a device.
 
 Policy refusals (``PolicyVersionConflict``, ``PolicyInvalid``), the version
-conflicts of DNS settings, networks, and devices, ``IdempotencyConflict``, and
-``TagNotOwned`` get a hint that says what to do, as do a write still running
-(``ServiceBusy``) and an account still being set up for Mesh. ``NameConflict``
-and ``DnsLabelAlreadyChanged`` keep the server's message and get a hint for the
-Mesh DNS label and record names, and ``RouteNotAllowed`` one for a route that
-overlaps the network's own Mesh addresses. ``MeshUnavailable``,
-``PlatformUnavailable``, and any other 502, 503, or 504 answer (after the
-client's own retries) say to try again later.
+conflicts of DNS settings, networks, and devices, ``IdempotencyConflict``,
+``TagNotOwned``, and ``PersonRequired`` get a hint that says what to do, as do
+a write still running (``ServiceBusy``) and an account still being set up for
+Mesh. ``NameConflict`` and ``DnsLabelAlreadyChanged`` keep the server's message
+and get a hint for the Mesh DNS label and record names, and ``RouteNotAllowed``
+one for a route that overlaps the network's own Mesh addresses.
+``MeshUnavailable``, ``PlatformUnavailable``, and any other 502, 503, or 504
+answer (after the client's own retries) say to try again later.
 
 The API gives Mesh's errors their public names: ``ValidationFailed`` with
 ``errors[].location``, ``Unauthorized`` for a rejected credential, and 503
 ``ServiceUnavailable`` with reason ``platform_projection_pending`` for an
-account not set up yet. The names Mesh itself uses (``ValidationError`` with
-``errors[].loc``, ``InvalidCredential``, 409 ``PlatformProjectionPending``) are
-read too. Codes and reasons are open sets: an unknown one keeps the server's
-message.
+account not set up yet. Codes and reasons are open sets: an unknown one keeps
+the server's message.
 """
 
 import functools
+import re
 from typing import TYPE_CHECKING, Any
 
 from ..api import ApiVersionMismatchError
@@ -53,24 +54,24 @@ AMBIGUOUS_DEVICE = "AmbiguousDevice"
 NOT_FOUND = code_errors.NOT_FOUND
 LIMIT_EXCEEDED = "LimitExceeded"
 VALIDATION_FAILED = "ValidationFailed"
-# Mesh's own name for a validation error, before the API renames it.
-VALIDATION_ERROR = "ValidationError"
-_VALIDATION_CODES = frozenset({VALIDATION_FAILED, VALIDATION_ERROR})
 ADDRESS_INVALID = "AddressInvalid"
-# Central's reason when the account's Mesh access was turned off, not never granted.
+# The reasons of MeshBetaAccessRequired: Mesh never turned on, or turned off. Any
+# other reason (a hold on the whole account, no decision yet) is named in the hint.
+BETA_ACCESS_REQUIRED_REASON = "mesh_beta_access_required"
 BETA_ACCESS_REVOKED_REASON = "mesh_beta_access_revoked"
+# A reason the hint may repeat: a server word such as ``billing_suspended``.
+_REASON_RE = re.compile(r"[a-z][a-z0-9_]{0,63}", re.ASCII)
 NAME_CONFLICT = "NameConflict"
 SERVICE_BUSY = "ServiceBusy"
 IDEMPOTENCY_IN_PROGRESS = "idempotency_in_progress"
-PLATFORM_PROJECTION_PENDING = "PlatformProjectionPending"
+SERVICE_UNAVAILABLE = "ServiceUnavailable"
 PLATFORM_PROJECTION_PENDING_REASON = "platform_projection_pending"
 DNS_LABEL_ALREADY_CHANGED = "DnsLabelAlreadyChanged"
 ROUTE_NOT_ALLOWED = "RouteNotAllowed"
 MESH_UNAVAILABLE = "MeshUnavailable"
 PLATFORM_UNAVAILABLE = "PlatformUnavailable"
-CENTRAL_UNAVAILABLE = "CentralUnavailable"
 # An outage: one of these codes, or any 502, 503, or 504 whatever its code.
-_UNAVAILABLE_CODES = frozenset({MESH_UNAVAILABLE, PLATFORM_UNAVAILABLE, CENTRAL_UNAVAILABLE})
+_UNAVAILABLE_CODES = frozenset({MESH_UNAVAILABLE, PLATFORM_UNAVAILABLE})
 _UNAVAILABLE_STATUSES = frozenset({502, 503, 504})
 _UNAVAILABLE_HINT = "Try again in a few minutes."
 
@@ -94,6 +95,13 @@ _CODE_HINTS = {
     ),
     "IdempotencyConflict": "Run the command again; each run sends a new idempotency key.",
     "TagNotOwned": "The network's policy (tagOwners) names who may apply these tags.",
+    # Minting a key for `rvs mesh up`, and creating a key without tags, whose
+    # devices belong to the person who created it.
+    "PersonRequired": (
+        f"`{COMMAND} mesh up` and a registration key without --tag need a person's sign-in "
+        f"(`{COMMAND} auth login`) or personal access token. With an automation token or CI "
+        "workload, create a key with --tag."
+    ),
 }
 _PROJECTION_PENDING_HINT = "The account is still being set up for Mesh; try again in a minute."
 _BUSY_HINT = (
@@ -149,10 +157,7 @@ def _message(exc: ApiError, fallback: str) -> str:
 
 
 def _problems(details: dict[str, Any] | None) -> list[str]:
-    """``location: type`` for each refused field of a Mesh validation error.
-
-    The field is ``location`` (the public name) or ``loc`` (Mesh's own).
-    """
+    """``location: type`` for each refused field of a Mesh validation error."""
     errors = (details or {}).get("errors")
     if not isinstance(errors, list):
         return []
@@ -160,7 +165,7 @@ def _problems(details: dict[str, Any] | None) -> list[str]:
     for item in errors[:3]:
         if not isinstance(item, dict):
             continue
-        where = item.get("location", item.get("loc"))
+        where = item.get("location")
         parts = where if isinstance(where, list) else []
         location = [str(part) for part in parts if part != "body"]
         kind = item.get("type")
@@ -184,19 +189,7 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
     common: dict[str, Any] = {"http_status": exc.status_code, "details": details}
     reason = (details or {}).get("reason")
     if exc.code == MESH_BETA_ACCESS_REQUIRED:
-        if reason == BETA_ACCESS_REVOKED_REASON:
-            return CodeError(
-                _message(exc, "Mesh access is turned off for this account."),
-                code=MESH_BETA_ACCESS_REQUIRED,
-                hint="Ask Ravenstash support to turn Mesh on again for this account.",
-                **common,
-            )
-        return CodeError(
-            _message(exc, "Mesh is not turned on for this account."),
-            code=MESH_BETA_ACCESS_REQUIRED,
-            hint="Mesh is in private beta; ask Ravenstash support to turn it on.",
-            **common,
-        )
+        return _beta_access(exc, reason, common)
     if exc.code == LIMIT_EXCEEDED:
         limit = (details or {}).get("limit")
         maximum = (details or {}).get("maximum")
@@ -206,19 +199,17 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
             suffix = f" ({words}: at most {maximum})" if isinstance(maximum, int) else f" ({words})"
         message = _message(exc, "A Mesh limit was reached.").rstrip(".") + suffix + "."
         return CodeError(message, code=LIMIT_EXCEEDED, **common)
-    if exc.code in _VALIDATION_CODES:
+    if exc.code == VALIDATION_FAILED:
         message = _message(exc, "The request is not valid.")
         problems = _problems(details)
         if problems:
             message = f"{message.rstrip('.')} ({'; '.join(problems)})."
         hint = _REASON_HINTS.get(reason) if isinstance(reason, str) else None
         return CodeError(message, code=exc.code, hint=hint or _rule_hint(details), **common)
-    if exc.code == PLATFORM_PROJECTION_PENDING or (
-        exc.status_code == 503 and reason == PLATFORM_PROJECTION_PENDING_REASON
-    ):
+    if exc.status_code == 503 and reason == PLATFORM_PROJECTION_PENDING_REASON:
         return CodeError(
             _message(exc, "The account is still being set up for Mesh."),
-            code=exc.code or PLATFORM_PROJECTION_PENDING,
+            code=exc.code or SERVICE_UNAVAILABLE,
             hint=_PROJECTION_PENDING_HINT,
             **common,
         )
@@ -282,6 +273,24 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
     return code_errors.from_api_error(exc, not_found_hint=not_found_hint)
 
 
+def _beta_access(exc: ApiError, reason: Any, common: dict[str, Any]) -> CodeError:
+    """``MeshBetaAccessRequired``: never turned on, turned off, or another reason, named."""
+    if reason == BETA_ACCESS_REVOKED_REASON:
+        message = _message(exc, "Mesh access is turned off for this account.")
+        hint = "Ask Ravenstash support to turn Mesh on again for this account."
+    elif (
+        isinstance(reason, str)
+        and reason != BETA_ACCESS_REQUIRED_REASON
+        and _REASON_RE.fullmatch(reason) is not None
+    ):
+        message = _message(exc, "This account cannot use Mesh right now.")
+        hint = f"This account cannot use Mesh right now ({reason}); ask Ravenstash support."
+    else:
+        message = _message(exc, "Mesh is not turned on for this account.")
+        hint = "Mesh is in private beta; ask Ravenstash support to turn it on."
+    return CodeError(message, code=MESH_BETA_ACCESS_REQUIRED, hint=hint, **common)
+
+
 def _outage(exc: ApiError) -> bool:
     """Whether *exc* says that Mesh or Ravenstash is down for now.
 
@@ -325,7 +334,6 @@ __all__ = [
     "ADDRESS_INVALID",
     "AMBIGUOUS_DEVICE",
     "AMBIGUOUS_NETWORK",
-    "CENTRAL_UNAVAILABLE",
     "DNS_LABEL_ALREADY_CHANGED",
     "LIMIT_EXCEEDED",
     "MESH_BETA_ACCESS_REQUIRED",

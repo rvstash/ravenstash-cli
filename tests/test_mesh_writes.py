@@ -5,9 +5,7 @@ same in every retry of its request, so Mesh replays the first answer. A
 replayed registration key holds no secret: that key is revoked and another one
 created under a new key. The account travels only in the query; one the
 credential cannot act for answers 404. Errors arrive under their public names
-(``ValidationFailed`` with ``location``, 503 ``ServiceUnavailable``); Mesh's own
-names (``ValidationError`` with ``loc``, 409 ``PlatformProjectionPending``) are
-read too.
+(``ValidationFailed`` with ``location``, 503 ``ServiceUnavailable``).
 """
 
 import json
@@ -66,7 +64,6 @@ def _namespace() -> dict:
 
 @pytest.mark.parametrize("action", ["approve", "expire"])
 def test_device_approve_and_expire_send_a_body_with_an_idempotency_key(mesh_env, action) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=device(approved=False))
     mesh_env.add("POST", f"{DEVICES}/{DEVICE_REF}/{action}", json=device(replayed=False))
 
     confirm = ["--yes"] if action == "expire" else []
@@ -132,7 +129,6 @@ def test_a_lost_answer_is_retried_with_the_same_key(mesh_env, waits) -> None:
         f"{DEVICES}/{DEVICE_REF}/routes/approve",
         json=device(routes=[], replayed=True),
     )
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=device())
 
     result = mesh_env.invoke(
         "route", "approve", DEVICE_REF, "10.1.0.0/24", "--network", NETWORK_REF, "--json"
@@ -320,22 +316,18 @@ def test_a_missing_network_is_not_blamed_on_the_account(mesh_env) -> None:
     assert envelope["message"] == "The network was not found."
 
 
-# ── Error names, old and new ─────────────────────────────────────────────────
+# ── Error names ──────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    ("code", "field"),
-    [("ValidationError", "loc"), ("ValidationFailed", "location")],
-)
-def test_validation_errors_in_either_name_name_the_fields(mesh_env, code, field) -> None:
+def test_validation_errors_name_the_fields(mesh_env) -> None:
     mesh_env.add(
         "PATCH",
         NETWORK,
         status=422,
         json=error(
-            code,
+            "ValidationFailed",
             "The request is not valid.",
-            {"errors": [{field: ["body", "name"], "type": "string_pattern_mismatch"}]},
+            {"errors": [{"location": ["body", "name"], "type": "string_pattern_mismatch"}]},
         ),
     )
 
@@ -343,7 +335,7 @@ def test_validation_errors_in_either_name_name_the_fields(mesh_env, code, field)
 
     assert result.exit_code == 1
     envelope = _envelope(result)
-    assert envelope["code"] == code
+    assert envelope["code"] == "ValidationFailed"
     assert envelope["message"] == "The request is not valid (name: string_pattern_mismatch)."
 
 
@@ -365,22 +357,17 @@ def test_an_unknown_query_parameter_is_named(mesh_env) -> None:
     assert "query.colour: extra_forbidden" in _envelope(result)["message"]
 
 
-@pytest.mark.parametrize(
-    ("status", "body"),
-    [
-        (409, error("PlatformProjectionPending", "The account is still being set up.")),
-        (
-            503,
-            error(
-                "ServiceUnavailable",
-                "The account is still being set up; retry shortly",
-                {"reason": "platform_projection_pending"},
-            ),
-        ),
-    ],
+_PROJECTION_PENDING = error(
+    "ServiceUnavailable",
+    "The account is still being set up; retry shortly",
+    {"reason": "platform_projection_pending"},
 )
-def test_an_account_still_being_set_up_is_asked_again_once(mesh_env, waits, status, body) -> None:
-    mesh_env.add("PATCH", NETWORK, status=status, headers={"Retry-After": "1"}, json=body)
+
+
+def test_an_account_still_being_set_up_is_asked_again(mesh_env, waits) -> None:
+    mesh_env.add(
+        "PATCH", NETWORK, status=503, headers={"Retry-After": "1"}, json=_PROJECTION_PENDING
+    )
     mesh_env.add("PATCH", NETWORK, json=network("office"))
 
     result = mesh_env.invoke("network", "set", NETWORK_REF, "--name", "office")
@@ -390,24 +377,21 @@ def test_an_account_still_being_set_up_is_asked_again_once(mesh_env, waits, stat
     assert len(keys) == 2 and keys[0] == keys[1]
 
 
-def test_an_account_still_being_set_up_after_the_resend_says_so(mesh_env, waits) -> None:
-    pending = error(
-        "PlatformProjectionPending", "The account is still being set up for this product."
-    )
-    mesh_env.add("POST", KEYS, status=409, json=pending)
-    mesh_env.add("POST", KEYS, status=409, json=pending)
+def test_an_account_still_being_set_up_after_the_resends_says_so(mesh_env, waits) -> None:
+    mesh_env.add("POST", KEYS, status=503, json=_PROJECTION_PENDING, reusable=True)
 
     result = mesh_env.invoke("key", "create", "--network", NETWORK_REF, root_json=True)
 
     assert result.exit_code == 1
     envelope = _envelope(result)
-    assert envelope["code"] == "PlatformProjectionPending"
+    assert envelope["code"] == "ServiceUnavailable"
     assert "set up for Mesh" in envelope["hint"]
 
 
-@pytest.mark.parametrize("code", ["InvalidCredential", "Unauthorized"])
-def test_a_rejected_credential_in_either_name_says_to_sign_in(mesh_env, code) -> None:
-    mesh_env.add("GET", NETWORK, status=401, json=error(code, "The credential is not valid."))
+def test_a_rejected_credential_says_to_sign_in(mesh_env) -> None:
+    mesh_env.add(
+        "GET", NETWORK, status=401, json=error("Unauthorized", "The credential is not valid.")
+    )
 
     result = mesh_env.invoke("network", "get", NETWORK_REF, root_json=True)
 
@@ -441,7 +425,6 @@ def test_version_conflicts_say_what_to_check(mesh_env, code, hint) -> None:
     [
         ("MeshUnavailable", "Mesh is temporarily unavailable"),
         ("PlatformUnavailable", "Ravenstash is temporarily unavailable"),
-        ("CentralUnavailable", "Ravenstash is temporarily unavailable"),
         ("SomethingNew", "Down for maintenance"),
     ],
 )

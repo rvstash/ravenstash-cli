@@ -406,6 +406,63 @@ def test_revoked_beta_access_says_access_was_turned_off(mesh_env) -> None:
     assert "on again" in envelope["hint"]
 
 
+@pytest.mark.parametrize("reason", ["billing_suspended", "operator_block", "decision_missing"])
+def test_a_beta_refusal_for_another_reason_names_it(mesh_env, reason) -> None:
+    # The account is held, or Mesh has no decision for it: not a missing invitation.
+    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+    mesh_env.add(
+        "POST",
+        f"{NETWORK}/registration-keys",
+        status=403,
+        json=error(
+            "MeshBetaAccessRequired",
+            "Mesh is not available for this account.",
+            {"capability": "mesh.beta_access", "reason": reason},
+        ),
+    )
+
+    result = mesh_env.invoke("key", "create", root_json=True)
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "MeshBetaAccessRequired"
+    assert envelope["message"] == "Mesh is not available for this account."
+    assert f"({reason})" in envelope["hint"]
+    assert "private beta" not in envelope["hint"]
+
+
+def test_an_untagged_key_from_an_automation_says_what_to_pass(mesh_env) -> None:
+    mesh_env.add(
+        "POST",
+        KEYS,
+        status=403,
+        json=error("PersonRequired", "Only a person can do this (a workload cannot)."),
+    )
+
+    result = mesh_env.invoke("key", "create", "--network", NETWORK_REF, root_json=True)
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "PersonRequired"
+    assert "--tag" in envelope["hint"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "option"),
+    [
+        (["key", "create", "--network", NETWORK_REF, "--expires-in-days", "91"], "1<=x<=90"),
+        (["network", "create", "corp", "--key-expiry-days", "366"], "1<=x<=365"),
+        (["network", "set", NETWORK_REF, "--key-expiry-days", "0"], "1<=x<=365"),
+    ],
+)
+def test_day_counts_outside_the_server_range_are_usage_errors(mesh_env, arguments, option) -> None:
+    result = mesh_env.invoke(*arguments)
+
+    assert result.exit_code == 2
+    assert option in result.stderr
+    assert not mesh_env.requests()
+
+
 def test_limit_refusal_names_the_limit(mesh_env) -> None:
     mesh_env.add("GET", "/v0/platform/namespaces", any_params=True, json=page([_namespace()]))
     mesh_env.add(
@@ -436,11 +493,11 @@ def test_validation_errors_name_the_fields_and_the_fix(mesh_env) -> None:
         any_params=True,
         status=422,
         json=error(
-            "ValidationError",
+            "ValidationFailed",
             "The request is not valid.",
             {
                 "reason": "account_required",
-                "errors": [{"loc": ["body", "name"], "type": "string_pattern_mismatch"}],
+                "errors": [{"location": ["body", "name"], "type": "string_pattern_mismatch"}],
             },
         ),
     )
@@ -458,7 +515,7 @@ def test_an_expired_sign_in_says_to_log_in(mesh_env) -> None:
         NETWORKS,
         params={"limit": 100},
         status=401,
-        json=error("InvalidCredential", "The credential is not valid."),
+        json=error("Unauthorized", "The credential is not valid."),
     )
 
     result = mesh_env.invoke("network", "list", root_json=True)
@@ -637,17 +694,17 @@ def test_device_rename(mesh_env) -> None:
 
 
 def test_device_approve(mesh_env) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=device(approved=False))
     mesh_env.add("POST", f"{DEVICES}/{DEVICE_REF}/approve", json=device())
 
     result = mesh_env.invoke("device", "approve", DEVICE_REF, "--network", NETWORK_REF, "--json")
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["approved"] is True
+    # The answer names the device: an md_... ID is not read first.
+    assert not mesh_env.requests("GET")
 
 
 def test_device_approve_by_a_user_is_refused(mesh_env) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=device(approved=False))
     mesh_env.add(
         "POST",
         f"{DEVICES}/{DEVICE_REF}/approve",
@@ -682,6 +739,8 @@ def test_device_expire_and_remove_confirm(mesh_env) -> None:
     assert removed.exit_code == 0, removed.output
     assert json.loads(removed.stdout)["ref"] == DEVICE_REF
     assert len(mesh_env.requests("DELETE")) == 1
+    # Removing reads the device it prints; expiring with --yes asks nothing, so reads nothing.
+    assert len(mesh_env.requests("GET")) == 2
 
 
 # ── Registration keys ────────────────────────────────────────────────────────

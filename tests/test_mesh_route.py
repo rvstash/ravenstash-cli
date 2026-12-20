@@ -295,7 +295,6 @@ def test_approve_sends_canonical_routes_and_the_exit_node(mesh_env) -> None:
 
 
 def test_approve_only_the_exit_node_prints_the_device(mesh_env) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=routed_device())
     mesh_env.add(
         "POST",
         APPROVE,
@@ -312,7 +311,6 @@ def test_approve_only_the_exit_node_prints_the_device(mesh_env) -> None:
 
 
 def test_approve_of_an_advertised_route_prints_the_device_routes(mesh_env) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=routed_device())
     mesh_env.add("POST", APPROVE, json=routed_device(routes=[route("192.168.1.0/24")]))
 
     result = mesh_env.invoke(
@@ -326,7 +324,6 @@ def test_approve_of_an_advertised_route_prints_the_device_routes(mesh_env) -> No
 
 
 def test_approve_by_a_user_is_refused(mesh_env) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=routed_device())
     mesh_env.add(
         "POST",
         APPROVE,
@@ -368,7 +365,6 @@ def test_approve_usage_errors_send_nothing(mesh_env, arguments, message, hint) -
 
 
 def test_revoke_says_when_the_policy_stays_blocked(mesh_env) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=routed_device())
     mesh_env.add(
         "POST",
         REVOKE,
@@ -401,7 +397,6 @@ def test_revoke_says_when_the_policy_stays_blocked(mesh_env) -> None:
 
 
 def test_revoke_of_one_route_names_it(mesh_env) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=routed_device())
     mesh_env.add(
         "POST",
         REVOKE,
@@ -415,7 +410,6 @@ def test_revoke_of_one_route_names_it(mesh_env) -> None:
 
 
 def test_revoke_of_an_unadvertised_route_prints_no_table(mesh_env) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=routed_device())
     mesh_env.add("POST", REVOKE, json=routed_device())
 
     result = mesh_env.invoke("route", "revoke", DEVICE_REF, "10.1.0.0/24", "--network", NETWORK_REF)
@@ -463,27 +457,26 @@ def test_revoke_needs_something_to_revoke(mesh_env) -> None:
         (
             422,
             error(
-                "ValidationError",
+                "ValidationFailed",
                 "The request is not valid.",
-                {"errors": [{"loc": ["body", "routes", 0], "type": "route"}]},
+                {"errors": [{"location": ["body", "routes", 0], "type": "route"}]},
             ),
-            "ValidationError",
+            "ValidationFailed",
             "CIDR prefix without host bits",
         ),
         (
             422,
             error(
-                "ValidationError",
+                "ValidationFailed",
                 "The request is not valid.",
-                {"errors": [{"loc": ["body"], "type": "routes_empty"}]},
+                {"errors": [{"location": ["body"], "type": "routes_empty"}]},
             ),
-            "ValidationError",
+            "ValidationFailed",
             "Pass a ROUTE or --exit-node.",
         ),
     ],
 )
 def test_route_refusals_keep_the_code_and_get_a_hint(mesh_env, status, body, code, shown) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=routed_device())
     mesh_env.add("POST", APPROVE, status=status, json=body)
 
     result = mesh_env.invoke(
@@ -493,7 +486,6 @@ def test_route_refusals_keep_the_code_and_get_a_hint(mesh_env, status, body, cod
     assert result.exit_code == 1
     assert shown in result.stderr
 
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=routed_device())
     mesh_env.add("POST", APPROVE, status=status, json=body)
     as_json = mesh_env.invoke(
         "route", "approve", DEVICE_REF, "100.64.0.0/24", "--network", NETWORK_REF, root_json=True
@@ -502,7 +494,6 @@ def test_route_refusals_keep_the_code_and_get_a_hint(mesh_env, status, body, cod
 
 
 def test_other_route_refusals_keep_the_server_answer(mesh_env) -> None:
-    mesh_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json=routed_device())
     mesh_env.add(
         "POST",
         APPROVE,

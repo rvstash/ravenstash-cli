@@ -93,7 +93,7 @@ def key_create(
         ),
     ),
     expires_in_days: int = typer.Option(
-        1, "--expires-in-days", min=1, metavar="DAYS", help="Days until the key expires."
+        1, "--expires-in-days", min=1, max=90, metavar="DAYS", help="Days until the key expires."
     ),
     account: str | None = account_option(),
     profile: str | None = profile_option(),

@@ -52,6 +52,7 @@ def _key_expiry_option() -> Any:
         None,
         "--key-expiry-days",
         min=1,
+        max=365,
         metavar="DAYS",
         help="Days until a device's key expires and it must sign in again.",
     )
@@ -114,9 +115,8 @@ def network_get(
     """Show a Mesh network: its settings, addresses, and your role."""
     as_json = render.use_json(json_output)
     mesh = context(profile, account)
+    # A listed network is the whole network, as a read of it answers.
     found = resolve_network(mesh, network)
-    if "settings" not in found:
-        found = mesh.client.get(network_path(found["ref"])).json()
     if as_json:
         render.print_json(found)
         return

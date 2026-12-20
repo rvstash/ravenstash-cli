@@ -4,7 +4,10 @@
 ``up`` mints a one-use registration key and runs ``rvs-mesh up`` with it; when
 ``rvs-mesh up`` fails or is interrupted, it revokes that key. A device that the
 Mesh service reports signed in to the network already, on the same control
-server, gets no new key: ``up`` runs ``rvs-mesh up`` without one.
+server, gets no new key: ``up`` runs ``rvs-mesh up`` without one. Without
+``--network``, that network is also the default among the account's networks.
+A device signed in to another network stops ``up`` before it mints a key:
+``rvs-mesh up`` keeps a sign-in without ``--force-reauth``.
 ``down``, ``status``, ``ping``, ``netcheck``, ``ip``, and ``logout`` run the
 ``rvs-mesh`` command of the same name with every argument unchanged, ``--help``
 included. ``network``, ``device``, ``key``, ``policy``, ``dns``, and ``route``
@@ -22,6 +25,7 @@ from ..client import ApiError
 from ..code.cli import CodeTyper
 from ..identity import COMMAND
 from . import client_program, device, dns, install, key, network, policy, route
+from .client_program import FORWARDED_KEY, ForwardCommand, forwarded
 from .context import (
     KEY_REF_RE,
     Context,
@@ -41,17 +45,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-_FORWARDED_KEY = "rvs_mesh_forwarded"
+# `rvs mesh up` on a device signed in to another network: rvs-mesh up would keep it.
+SIGNED_IN_ELSEWHERE = "MeshSignedInElsewhere"
 # `rvs mesh up`'s own options: whether each takes a value.
 _UP_OPTIONS = {"--network": True, "--account": True, "--profile": True, "--ephemeral": False}
 _HELP_OPTIONS = frozenset({"--help", "-h"})
 # Revoking the minted key after a failure must not hold up the command for long.
 _REVOKE_TIMEOUT_SECONDS = 10.0
-
-
-def forwarded(ctx: typer.Context) -> list[str]:
-    """The arguments a command passes to ``rvs-mesh`` unchanged."""
-    return list(ctx.meta.get(_FORWARDED_KEY, []))
 
 
 def split_up_arguments(arguments: list[str]) -> tuple[list[str], list[str]]:
@@ -85,16 +85,8 @@ class UpCommand(TyperCommand):
 
     def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
         own, rest = split_up_arguments(args)
-        ctx.meta[_FORWARDED_KEY] = rest
+        ctx.meta[FORWARDED_KEY] = rest
         return super().parse_args(ctx, own)
-
-
-class ForwardCommand(TyperCommand):
-    """A command whose every argument goes to ``rvs-mesh`` unchanged."""
-
-    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
-        ctx.meta[_FORWARDED_KEY] = list(args)
-        return super().parse_args(ctx, [])
 
 
 app = CodeTyper(
@@ -125,11 +117,13 @@ def mesh_up(
     """Join this device to a Mesh network, or bring it up again.
 
     Mints a short-lived, one-use registration key with your sign-in and runs
-    `rvs-mesh up` with it; the device belongs to you. When `rvs-mesh status`
-    shows this device signed in to the network already, on the same control
-    server and with a key that has not expired, it runs `rvs-mesh up` without a
-    new key. --force-reauth, which also goes to `rvs-mesh up`, and --ephemeral
-    always mint one. Every other option goes to `rvs-mesh up` unchanged, such as
+    `rvs-mesh up` with it; the device belongs to you. Without --network, an
+    account with several networks uses the one this device is signed in to,
+    else asks. When `rvs-mesh status` shows this device signed in to the network
+    already, on the same control server and with a key that has not expired, it
+    runs `rvs-mesh up` without a new key; signed in to another network, it stops,
+    since `rvs-mesh up` would keep that one. --force-reauth, which also goes to
+    `rvs-mesh up`, and --ephemeral always mint a key. Every other option goes to `rvs-mesh up` unchanged, such as
     --hostname NAME, --ssh, or --accept-routes. The key never appears on a
     command line: `rvs-mesh up` reads it from a file only you can read, removed
     when it ends. The network's control server goes to `rvs-mesh up` as
@@ -147,8 +141,22 @@ def mesh_up(
     sign_in = None
     if not ephemeral and not client_program.forces_reauth(arguments):
         sign_in = client_program.current_sign_in(program)
-    # The network's DNS domain tells whether the device is signed in to it.
-    target = resolve_network(mesh, network, fetch=sign_in is not None)
+    # The network's DNS domain tells whether the device is signed in to it; without
+    # --network, the network it is signed in to is the default among several.
+    target = resolve_network(
+        mesh,
+        network,
+        fetch=sign_in is not None,
+        prefer=None if sign_in is None else lambda item: _in_network(item, sign_in),
+    )
+    if sign_in is not None and _in_another_network(target, sign_in):
+        # rvs-mesh up keeps the sign-in a device has: a new key would go unused.
+        raise UsageError(
+            f"This device is signed in to another Mesh network ({sign_in.domain}); "
+            f"{client_program.CLIENT_PROGRAM} up keeps that sign-in.",
+            code=SIGNED_IN_ELSEWHERE,
+            hint=f"Pass --force-reauth to move it to {label(target)}.",
+        )
     if sign_in is not None and _signed_in_to(mesh, target, sign_in, arguments):
         output.note(
             f"This device is signed in to Mesh network {label(target)} already; bringing it up "
@@ -183,13 +191,24 @@ def _signed_in_to(
     That server is the one the arguments name, else the one Mesh names
     (``GET /meta``). When either side is unknown, the answer is no.
     """
-    if client_program.dns_domain(target.get("dns_domain")) != sign_in.domain:
+    if not _in_network(target, sign_in):
         return False
     if client_program.passes_a_login_server(arguments):
         wanted = client_program.given_login_server(arguments)
     else:
         wanted = _control_server(mesh)
     return wanted is not None and client_program.same_control_server(wanted, sign_in.control_url)
+
+
+def _in_network(network: dict[str, Any], sign_in: client_program.SignIn) -> bool:
+    """Whether *sign_in* is to *network*: the network's DNS domain is the one it reports."""
+    return client_program.dns_domain(network.get("dns_domain")) == sign_in.domain
+
+
+def _in_another_network(network: dict[str, Any], sign_in: client_program.SignIn) -> bool:
+    """Whether *sign_in* is to a network other than *network*; ``False`` when it cannot tell."""
+    domain = client_program.dns_domain(network.get("dns_domain"))
+    return domain is not None and domain != sign_in.domain
 
 
 def _control_server(mesh: Context) -> str | None:

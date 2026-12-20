@@ -264,17 +264,21 @@ def test_set_usage_errors_send_nothing(mesh_env, arguments, message) -> None:
     ("details", "shown", "hint"),
     [
         (
-            {"errors": [{"loc": ["body", "resolvers", 0], "type": "dns_resolver"}]},
+            {"errors": [{"location": ["body", "resolvers", 0], "type": "dns_resolver"}]},
             "resolvers.0: dns_resolver",
             "https:// URL whose host",
         ),
         (
-            {"errors": [{"loc": ["body", "routes", 0, "domain"], "type": "dns_reserved_domain"}]},
+            {
+                "errors": [
+                    {"location": ["body", "routes", 0, "domain"], "type": "dns_reserved_domain"}
+                ]
+            },
             "routes.0.domain: dns_reserved_domain",
             "reverse zones",
         ),
         (
-            {"errors": [{"loc": ["body", "extra_records", 0], "type": "dns_record_value"}]},
+            {"errors": [{"location": ["body", "extra_records", 0], "type": "dns_record_value"}]},
             "extra_records.0: dns_record_value",
             "NAME=ADDRESS",
         ),
@@ -288,7 +292,7 @@ def test_dns_validation_errors_get_a_hint(mesh_env, details, shown, hint) -> Non
         "PATCH",
         DNS,
         status=422,
-        json=error("ValidationError", "The request is not valid.", details),
+        json=error("ValidationFailed", "The request is not valid.", details),
     )
 
     result = mesh_env.invoke("dns", "set", "--network", NETWORK_REF, "--resolver", "x")

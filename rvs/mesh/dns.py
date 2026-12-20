@@ -13,7 +13,6 @@ with every argument unchanged and needs no sign-in.
 from typing import Any
 
 import typer
-from typer.core import TyperCommand
 
 from .. import output
 from ..code.cli import CodeTyper
@@ -37,8 +36,6 @@ app = CodeTyper(
     name="dns",
     help="Manage a Mesh network's DNS: names, resolvers, split DNS, and extra records.",
 )
-
-_FORWARDED_KEY = "rvs_mesh_dns_forwarded"
 
 
 def dns_path(network_ref: str, *parts: str) -> str:
@@ -78,18 +75,6 @@ def _list_change(
         payload[key] = []
     elif values:
         payload[key] = values
-
-
-def _forwarded(ctx: typer.Context) -> list[str]:
-    return list(ctx.meta.get(_FORWARDED_KEY, []))
-
-
-class _ForwardCommand(TyperCommand):
-    """`rvs mesh dns status`: every argument goes to ``rvs-mesh dns status``."""
-
-    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
-        ctx.meta[_FORWARDED_KEY] = list(args)
-        return super().parse_args(ctx, [])
 
 
 @app.command("get")
@@ -247,7 +232,7 @@ def dns_set(
 
 @app.command(
     "status",
-    cls=_ForwardCommand,
+    cls=client_program.ForwardCommand,
     context_settings={"help_option_names": []},
     add_help_option=False,
 )
@@ -257,7 +242,9 @@ def dns_status(ctx: typer.Context) -> None:
 
     Runs `rvs-mesh dns status` with the same arguments, such as --all or --json.
     """
-    client_program.run(client_program.client_program(), ["dns", "status", *_forwarded(ctx)])
+    client_program.run(
+        client_program.client_program(), ["dns", "status", *client_program.forwarded(ctx)]
+    )
 
 
 __all__ = ["app", "dns_path", "parse_record", "parse_route"]

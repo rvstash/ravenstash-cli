@@ -37,6 +37,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from typer.core import TyperCommand
+
 from ..identity import COMMAND
 from ..subprocesses import (
     child_environment,
@@ -50,6 +52,8 @@ from .errors import MESH_CLIENT_NOT_FOUND, CodeError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
+
+    import typer
 
 
 CLIENT_PROGRAM = "rvs-mesh"
@@ -281,6 +285,23 @@ def current_sign_in(program: str, *, now: datetime | None = None) -> SignIn | No
     return SignIn(domain=domain, control_url=control)
 
 
+# Where a command keeps the arguments it passes to ``rvs-mesh`` unchanged.
+FORWARDED_KEY = "rvs_mesh_forwarded"
+
+
+class ForwardCommand(TyperCommand):
+    """A command whose every argument goes to ``rvs-mesh`` unchanged (:func:`forwarded`)."""
+
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
+        ctx.meta[FORWARDED_KEY] = list(args)
+        return super().parse_args(ctx, [])
+
+
+def forwarded(ctx: typer.Context) -> list[str]:
+    """The arguments a command passes to ``rvs-mesh`` unchanged."""
+    return list(ctx.meta.get(FORWARDED_KEY, []))
+
+
 def run(program: str, arguments: Sequence[str]) -> None:
     """Run *program* with *arguments*; return when it succeeds, else end like it."""
     status = spawn_and_wait([program, *arguments], child_environment())
@@ -318,8 +339,10 @@ def run_up(
 __all__ = [
     "CLIENT_PROGRAM",
     "CLIENT_SERVICE",
+    "FORWARDED_KEY",
     "PREFS_QUERY",
     "STATUS_QUERY",
+    "ForwardCommand",
     "SignIn",
     "auth_key_command",
     "client_program",
@@ -327,6 +350,7 @@ __all__ = [
     "current_sign_in",
     "dns_domain",
     "forces_reauth",
+    "forwarded",
     "given_login_server",
     "install_hint",
     "key_file",
