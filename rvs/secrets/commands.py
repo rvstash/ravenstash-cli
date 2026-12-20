@@ -140,14 +140,11 @@ def init(
 
 
 def _clear(*, yes: bool) -> None:
-    import os
-    from pathlib import Path
-
     from .. import output
     from . import link as link_mod
     from . import trust
 
-    directory = Path(os.getcwd())
+    directory = link_mod.working_directory()
     target = directory / link_mod.LINK_FILE_NAME
     file = link_mod.read_link_file(target)
     deletable = file is not None and file.only_secrets
@@ -336,8 +333,6 @@ def _link_here(
     account_ref: str | None,
 ) -> None:
     import hashlib
-    import os
-    from pathlib import Path
 
     from .. import output
     from . import link as link_mod
@@ -357,7 +352,7 @@ def _link_here(
             code=SELECTION_REQUIRED,
         )
     chosen_path = normalize_path(path) if path is not None else None
-    directory = Path(os.getcwd())
+    directory = link_mod.working_directory()
     existing = link_mod.read_link_file(directory / link_mod.LINK_FILE_NAME)
 
     api = connect(context, credential, account=account, account_ref=account_ref)

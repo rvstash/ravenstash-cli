@@ -594,3 +594,29 @@ def test_clear_text_output(token: FakeSecretsApi, secrets_home: Path) -> None:
 
     assert result.exit_code == 0
     assert "Deleted rvs.toml in" in result.stdout
+
+
+def test_init_and_clear_use_the_physical_working_directory(
+    monkeypatch, token: FakeSecretsApi, secrets_home: Path
+) -> None:
+    alias = secrets_home.parent / "alias"
+    alias.symlink_to(secrets_home, target_is_directory=True)
+    monkeypatch.chdir(alias)
+    physical = str(secrets_home.resolve() / "rvs.toml")
+
+    written = init("--project", PROJECT_REF, "--env", "dev", json_output=True)
+    found = link_mod.discover()
+    trusted = found is not None and trust.lookup(found) is not None
+    deleted = init("--clear", "--yes", json_output=True)
+
+    assert written.exit_code == 0, written.output
+    assert json.loads(written.stdout)["file"] == physical
+    assert found is not None
+    assert str(found.file) == physical
+    assert trusted
+    assert deleted.exit_code == 0, deleted.output
+    assert json.loads(deleted.stdout) == {
+        "file": physical,
+        "deleted": True,
+        "trust_forgotten": True,
+    }

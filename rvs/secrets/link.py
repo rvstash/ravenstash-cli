@@ -267,6 +267,18 @@ def parse_link(file: LinkFile) -> Link | None:
     )
 
 
+def working_directory() -> Path:
+    """Return the physical working directory, through no symbolic link or junction.
+
+    POSIX ``getcwd()`` already returns it. Windows returns the path the
+    directory was entered by, so it is resolved there: discovery then walks up
+    the same parents, and a link is written and trusted at the same path, on
+    every system.
+    """
+    cwd = os.getcwd()
+    return Path(os.path.realpath(cwd) if os.name == "nt" else cwd)
+
+
 def discover(start: Path | None = None) -> Link | None:
     """Return the nearest link, walking up from the physical working directory.
 
@@ -274,7 +286,7 @@ def discover(start: Path | None = None) -> Link | None:
     a directory that contains ``.git``, at the file-system root, or after 64
     levels. An unsafe or malformed ``rvs.toml`` on the way stops the command.
     """
-    directory = start if start is not None else Path(os.getcwd())
+    directory = start if start is not None else working_directory()
     for _ in range(MAX_LEVELS):
         file = read_link_file(directory / LINK_FILE_NAME)
         if file is not None and (link := parse_link(file)) is not None:
