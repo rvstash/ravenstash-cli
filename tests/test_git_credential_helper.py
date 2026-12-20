@@ -325,12 +325,24 @@ def test_web_git_addresses(origin: str, path: str | None, expected: bool) -> Non
     assert hostconfig.is_web_git_address(origin, path, bases) is expected
 
 
-def test_without_git_the_helper_assumes_it_was_configured_for_the_host(monkeypatch) -> None:
+def test_without_git_the_helper_is_not_configured_for_the_host(monkeypatch) -> None:
     from rvs.code import credential_config
 
     monkeypatch.setattr(credential_config, "helper_entries", lambda cwd=None: None)
 
-    assert credential_helper.configured_for("https://git.staging.example.test")
+    assert not credential_helper.configured_for("https://git.staging.example.test")
+
+
+def test_without_git_an_undiscovered_profile_stays_silent_for_other_hosts(
+    helper, code_env, monkeypatch
+) -> None:
+    # The portable bundle's smoke test runs the helper where no git is installed.
+    from rvs.code import credential_config
+
+    code_env.write_profile(code_meta=None)
+    monkeypatch.setattr(credential_config, "find_program", lambda _name: None)
+
+    assert helper("get", stdin="protocol=https\nhost=example.com\n\n") == Result(0, "", "")
 
 
 def test_undiscovered_profiles(rvs_home: Path) -> None:

@@ -115,14 +115,16 @@ def no_git_hosts_line(profile: str, is_default: bool, host: str) -> str:
 def configured_for(origin: str) -> bool:
     """Whether git runs this channel's helper for *origin* by name (``credential.<url>``).
 
-    When git's configuration cannot be read, assume it does: `rvs auth setup-git`
-    writes only such entries.
+    When git's configuration cannot be read (no ``git`` on PATH, or it fails),
+    say no and stay silent: git, which runs helpers with its own directory on
+    PATH, is then not the caller, and a host that is not a Git host of the
+    profile keeps the fast path's empty answer.
     """
     from . import credential_config
 
     entries = credential_config.helper_entries()
     if entries is None:
-        return True
+        return False
     helpers = credential_config.effective_helpers(entries, origin)
     return any(entry.is_rvs and entry.url is not None for entry in helpers)
 
