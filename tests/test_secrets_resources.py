@@ -87,7 +87,9 @@ def one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-BOX_CHARACTERS = frozenset("┃│┏┓┗┛┡┩└┘━─┳╇┻┴╋┼")
+# The whole box-drawing block: on a legacy Windows console, such as a Windows
+# runner without a terminal, Rich swaps the heavy header for single lines (├┼┤).
+BOX_CHARACTERS = frozenset(map(chr, range(0x2500, 0x2580)))
 
 
 def table_rows(text: str) -> list[list[str]]:

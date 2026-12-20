@@ -10,6 +10,7 @@ import hashlib
 import http.server
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -241,9 +242,11 @@ def test_get_plain_adds_a_newline_on_a_terminal_only(api: _Server, rvs_env, tmp_
             check=False,
             cwd=tmp_path,
         )
-        os.close(terminal)
+        # Read while the terminal is still open: on macOS, once its last
+        # descriptor closes, the controller reads end of file and what the
+        # program wrote is lost.
         received = b""
-        while True:
+        while select.select([controller], [], [], 0.5)[0]:
             try:
                 chunk = os.read(controller, 4096)
             except OSError:
@@ -252,6 +255,7 @@ def test_get_plain_adds_a_newline_on_a_terminal_only(api: _Server, rvs_env, tmp_
                 break
             received += chunk
     finally:
+        os.close(terminal)
         os.close(controller)
 
     assert piped.returncode == 0, piped.stderr

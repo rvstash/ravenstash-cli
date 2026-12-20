@@ -814,7 +814,8 @@ def test_an_output_file_that_cannot_be_written_is_refused_before_the_read(
     result = invoke("export", *SELECT, "-o", target, "--yes")
 
     assert result.exit_code == 1
-    assert f"Could not write {target} ({reason})." in result.stderr
+    # The path as this system writes it: missing\secrets.env on Windows.
+    assert f"Could not write {Path(target)} ({reason})." in result.stderr
     # The bundle read is audited: it never happens for a file that cannot be written.
     assert token.requests == []
 
@@ -1337,8 +1338,13 @@ def test_run_usage_errors_exit_2_before_any_request(
 
 
 def test_options_after_the_separator_belong_to_the_program(
-    monkeypatch, token: FakeSecretsApi
+    monkeypatch, token: FakeSecretsApi, tmp_path: Path
 ) -> None:
+    # Windows looks the program up on PATH before it starts it, so it must exist.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / ("tool.exe" if os.name == "nt" else "tool")).write_bytes(b"")
+    monkeypatch.setenv("PATH", str(tools))
     started: list[list[str]] = []
 
     def record(argv, _env):

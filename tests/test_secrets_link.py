@@ -126,10 +126,11 @@ def test_non_utf8_bytes_are_refused(tmp_path: Path) -> None:
 
 
 def test_files_over_64_kib_are_refused(tmp_path: Path) -> None:
-    write(tmp_path, TABLE + "#" * (link_mod.MAX_LINK_BYTES - len(TABLE)))
+    # Bytes: written as text on Windows, each newline would gain a CR.
+    write(tmp_path, (TABLE + "#" * (link_mod.MAX_LINK_BYTES - len(TABLE))).encode())
     assert link_mod.discover(tmp_path) is not None
 
-    write(tmp_path, TABLE + "#" * (link_mod.MAX_LINK_BYTES - len(TABLE) + 1))
+    write(tmp_path, (TABLE + "#" * (link_mod.MAX_LINK_BYTES - len(TABLE) + 1)).encode())
     assert "larger than 64 KiB" in invalid(tmp_path)
 
 

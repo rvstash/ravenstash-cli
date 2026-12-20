@@ -25,6 +25,12 @@ def home(monkeypatch, tmp_path: Path) -> Path:
     return rvs_home
 
 
+def flat(text: str) -> str:
+    """*text* on one line: a warning wraps at the console width, and macOS's
+    temporary directories under /private/var/folders are long enough to wrap it."""
+    return " ".join(text.split())
+
+
 def make_link(directory: Path, text: str = TABLE) -> link_mod.Link:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "rvs.toml"
@@ -151,7 +157,7 @@ def test_a_store_writable_by_others_is_ignored_with_a_warning(
 
     assert trust.lookup(link) is None
     assert trust.lookup(link) is None
-    warnings = capsys.readouterr().err
+    warnings = flat(capsys.readouterr().err)
     assert warnings.count("Ignoring the trusted links of rvs secrets") == 1
     assert "group or others can write it" in warnings
     with pytest.raises(trust.TrustStoreError):
@@ -168,7 +174,7 @@ def test_a_store_of_another_user_is_ignored(
     monkeypatch.setattr(trust.os, "geteuid", lambda: owner + 1)
 
     assert trust.load() == []
-    assert "owned by another user" in capsys.readouterr().err
+    assert "owned by another user" in flat(capsys.readouterr().err)
 
 
 @POSIX
@@ -179,7 +185,7 @@ def test_a_symlinked_store_is_ignored(capsys, home: Path, tmp_path: Path) -> Non
     trust.store_path().symlink_to(elsewhere)
 
     assert trust.load() == []
-    assert "is not a regular file" in capsys.readouterr().err
+    assert "is not a regular file" in flat(capsys.readouterr().err)
 
 
 @POSIX
