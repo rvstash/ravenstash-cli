@@ -649,7 +649,13 @@ def test_list_root_json_completes_body_comments_and_reactions(code_env: CodeEnv)
     assert first["body"] == "It breaks."
     assert first["comments"] == [
         {
-            "author": {"id": "pr-alice", "is_bot": False, "login": "alice", "name": "Alice"},
+            "author": {
+                "handle": "alice",
+                "id": "pr-alice",
+                "is_bot": False,
+                "login": "alice",
+                "name": "Alice",
+            },
             "body": "comment c1",
             "createdAt": "2026-12-16T11:00:00Z",
             "id": "c1",
@@ -661,7 +667,9 @@ def test_list_root_json_completes_body_comments_and_reactions(code_env: CodeEnv)
         {"content": "THUMBS_UP", "users": {"totalCount": 2}},
         {"content": "PARTY", "users": {"totalCount": 1}},
     ]
-    assert first["assignees"] == [{"id": "pr-bob", "login": "bob", "name": "Alice"}]
+    assert first["assignees"] == [
+        {"handle": "bob", "id": "pr-bob", "login": "bob", "name": "Alice"}
+    ]
     assert first["milestone"] == {"dueOn": None, "number": 1, "state": "OPEN", "title": "v1"}
     assert first["state"] == "OPEN" and first["stateReason"] == "" and first["closed"] is False
     assert second["comments"] == [] and second["reactionGroups"] == []

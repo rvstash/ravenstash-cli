@@ -17,6 +17,12 @@
       "items": {
         "type": "object",
         "properties": {
+          "handle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": [
               "string",
@@ -37,6 +43,7 @@
           }
         },
         "required": [
+          "handle",
           "id",
           "login",
           "name"
@@ -52,6 +59,12 @@
         {
           "type": "object",
           "properties": {
+            "handle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
               "type": [
                 "string",
@@ -75,6 +88,7 @@
             }
           },
           "required": [
+            "handle",
             "id",
             "is_bot",
             "login",
@@ -118,6 +132,12 @@
                 {
                   "type": "object",
                   "properties": {
+                    "handle": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "id": {
                       "type": [
                         "string",
@@ -141,6 +161,7 @@
                     }
                   },
                   "required": [
+                    "handle",
                     "id",
                     "is_bot",
                     "login",
@@ -206,6 +227,12 @@
               "null"
             ],
             "properties": {
+              "handle": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "id": {
                 "type": [
                   "string",
@@ -229,6 +256,7 @@
               }
             },
             "required": [
+              "handle",
               "id",
               "is_bot",
               "login",
@@ -504,6 +532,12 @@
               {
                 "type": "object",
                 "properties": {
+                  "handle": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "id": {
                     "type": [
                       "string",
@@ -527,6 +561,7 @@
                   }
                 },
                 "required": [
+                  "handle",
                   "id",
                   "is_bot",
                   "login",
@@ -629,6 +664,12 @@
         {
           "type": "object",
           "properties": {
+            "handle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
               "type": [
                 "string",
@@ -652,6 +693,7 @@
             }
           },
           "required": [
+            "handle",
             "id",
             "is_bot",
             "login",
@@ -717,6 +759,12 @@
       "items": {
         "type": "object",
         "properties": {
+          "handle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": [
               "string",
@@ -740,6 +788,7 @@
           }
         },
         "required": [
+          "handle",
           "id",
           "is_bot",
           "login",
@@ -761,6 +810,12 @@
               {
                 "type": "object",
                 "properties": {
+                  "handle": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "id": {
                     "type": [
                       "string",
@@ -784,6 +839,7 @@
                   }
                 },
                 "required": [
+                  "handle",
                   "id",
                   "is_bot",
                   "login",

@@ -23,6 +23,12 @@
         {
           "type": "object",
           "properties": {
+            "handle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
               "type": [
                 "string",
@@ -46,6 +52,7 @@
             }
           },
           "required": [
+            "handle",
             "id",
             "is_bot",
             "login",

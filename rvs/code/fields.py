@@ -146,7 +146,11 @@ def upper(value: object) -> object:
 
 
 def person(value: object) -> dict[str, Any] | None:
-    """A Code person as gh's ``author``: ``login`` is the handle or ``app/<name>``."""
+    """A Code person as gh's ``author``: ``login`` is the handle or ``app/<name>``.
+
+    ``handle`` is Ravenstash's word for the same value, and ``None`` for an app
+    or a deploy key, which has no handle.
+    """
     if not isinstance(value, dict):
         return None
     handle = value.get("handle")
@@ -158,6 +162,7 @@ def person(value: object) -> dict[str, Any] | None:
     else:
         login = value.get("principal_id")
     return {
+        "handle": handle if isinstance(handle, str) and handle else None,
         "id": value.get("principal_id"),
         "is_bot": not (isinstance(handle, str) and handle),
         "login": login,
@@ -172,9 +177,15 @@ def people(values: object) -> list[dict[str, Any]]:
 
 
 def assignees(values: object) -> list[dict[str, Any]]:
-    """gh's ``assignees`` of a pull request or issue: ``id``, ``login``, and ``name``."""
+    """gh's ``assignees`` of a pull request or issue: ``id``, ``login``, and ``name``,
+    with Ravenstash's ``handle``."""
     return [
-        {"id": found["id"], "login": found["login"], "name": found["name"]}
+        {
+            "handle": found["handle"],
+            "id": found["id"],
+            "login": found["login"],
+            "name": found["name"],
+        }
         for found in people(values)
     ]
 

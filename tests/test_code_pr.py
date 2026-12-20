@@ -339,7 +339,13 @@ def test_list_json_from_summaries_needs_one_request(code_env: CodeEnv) -> None:
                 {"color": "d73a4a", "description": "bug things", "id": "lb_bug", "name": "bug"}
             ],
             "isDraft": False,
-            "author": {"id": "pr_alice", "is_bot": False, "login": "alice", "name": "Alice"},
+            "author": {
+                "handle": "alice",
+                "id": "pr_alice",
+                "is_bot": False,
+                "login": "alice",
+                "name": "Alice",
+            },
         }
     ]
     assert len(code_env.requests("GET", f"{PULLS}/7")) == 0
@@ -805,7 +811,7 @@ def test_field_mappings_for_sparse_objects() -> None:
     assert fields.milestone(None) is None
     assert fields.people(None) == []
     assert fields.assignees([None, {"handle": "ada", "principal_id": "p"}]) == [
-        {"id": "p", "login": "ada", "name": None}
+        {"handle": "ada", "id": "p", "login": "ada", "name": None}
     ]
     assert pulls.check_bucket("expected") == "pending"
     assert pulls.head_label({"head_ref": "x", "head_repository_ref": FORK_REF}) == "x"

@@ -460,15 +460,14 @@ def test_repository_fields_use_gh_names_and_values() -> None:
 
 def test_person_mapping_follows_gh_author() -> None:
     assert fields.person({"handle": "ada", "display_label": "Ada", "principal_id": "p1"}) == {
+        "handle": "ada",
         "id": "p1",
         "is_bot": False,
         "login": "ada",
         "name": "Ada",
     }
-    assert (
-        fields.person({"handle": None, "display_label": "ci-bot", "principal_id": "p2"})["login"]
-        == "app/ci-bot"
-    )
+    bot = fields.person({"handle": None, "display_label": "ci-bot", "principal_id": "p2"})
+    assert bot is not None and bot["login"] == "app/ci-bot" and bot["handle"] is None
     assert (
         fields.person({"handle": None, "display_label": None, "principal_id": "p3"})["login"]
         == "p3"
