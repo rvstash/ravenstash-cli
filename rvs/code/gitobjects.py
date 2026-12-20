@@ -127,6 +127,10 @@ def comparison(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Source archive formats and the routes that sign their download addresses.
+ARCHIVE_ROUTES = {"tar.gz": "tarball", "zip": "zipball"}
+
+
 def archive_link(value: dict[str, Any]) -> dict[str, Any]:
     """A signed source-archive link; its ``url`` is a credential until ``expiresAt``."""
     return {

@@ -42,7 +42,7 @@ from .fields import (
     print_json,
 )
 from .fields import selection as json_selection
-from .gitobjects import ARCHIVE_FIELDS
+from .gitobjects import ARCHIVE_FIELDS, ARCHIVE_ROUTES
 from .meta import (
     FEATURE_BROWSE,
     FEATURE_FORKS,
@@ -617,8 +617,6 @@ def view(
 
 # ── download ─────────────────────────────────────────────────────────────────
 
-_ARCHIVE_ROUTES = {"tar.gz": "tarball", "zip": "zipball"}
-
 
 @app.command("download")
 @code_command
@@ -648,13 +646,13 @@ def download(
     then nothing is downloaded.
     """
     selection = json_selection(json_fields, ARCHIVE_FIELDS)
-    choice(archive, "--archive", tuple(_ARCHIVE_ROUTES))
+    choice(archive, "--archive", tuple(ARCHIVE_ROUTES))
     only_one(("--dir", directory is not None), ("--output", output_file is not None))
     ctx = select_repository(repository, account=account, profile=profile, feature=FEATURE_BROWSE)
     wanted = ref or str(ctx.repository.get("default_branch") or "")
     if not wanted:
         raise UsageError(f"{ctx.full_name} has no default branch; pass --ref.")
-    link = ctx.client.get(ctx.ref_path(_ARCHIVE_ROUTES[archive], ref=wanted)).json()
+    link = ctx.client.get(ctx.ref_path(ARCHIVE_ROUTES[archive], ref=wanted)).json()
     if selection.fields is not None:
         # Only an explicit field list prints the link; the root --json downloads.
         selection.emit(link)

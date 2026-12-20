@@ -743,6 +743,33 @@ def test_release_download_archive(code_env: CodeEnv, tmp_path: Path) -> None:
     assert (tmp_path / "widget-v1.0.zip").read_bytes() == b"PK zip"
 
 
+@pytest.mark.parametrize("allow", [False, True])
+def test_release_download_archive_to_stdout_takes_allow_escape_sequences(
+    code_env: CodeEnv, monkeypatch: pytest.MonkeyPatch, allow: bool
+) -> None:
+    code_env.resolve("acme/widget")
+    code_env.add("GET", f"{DETAIL}/releases/tags/v1.0", json={"tag_name": "v1.0", "assets": []})
+    code_env.add(
+        "GET",
+        f"{DETAIL}/tarball/v1.0",
+        json={"filename": "widget-v1.0.tar.gz", "format": "tar.gz", "url": SIGNED_URL},
+    )
+    saved: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        release_files, "save", lambda url, destination, **kwargs: saved.append(kwargs)
+    )
+    flags = ["--allow-escape-sequences"] if allow else []
+
+    result = code_env.invoke(
+        "release", "download", "v1.0", "-R", "acme/widget", "-A", "tar.gz", "-O", "-", *flags
+    )
+
+    assert result.exit_code == 0, result.output
+    assert saved == [
+        {"label": "the tar.gz archive of v1.0", "allow_escape_sequences": allow},
+    ]
+
+
 def test_release_download_archive_usage(code_env: CodeEnv) -> None:
     wrong = code_env.invoke("release", "download", "v1.0", "--archive", "rar")
     both = code_env.invoke("release", "download", "v1.0", "-A", "zip", "-p", "*.tgz")

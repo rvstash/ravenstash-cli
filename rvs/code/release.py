@@ -26,6 +26,7 @@ from .cli import (
 from .discussion import fuzzy_ago, print_line
 from .errors import CodeError, UsageError, code_command
 from .gitlocal import edit_text
+from .gitobjects import ARCHIVE_ROUTES
 from .selectors import RepoContext, select_repository
 
 
@@ -526,9 +527,6 @@ def release_upload(
     )
 
 
-_ARCHIVE_ROUTES = {"tar.gz": "tarball", "zip": "zipball"}
-
-
 def _download_archive(
     context: RepoContext,
     release: dict[str, Any],
@@ -538,13 +536,16 @@ def _download_archive(
     output_file: str | None,
     clobber: bool,
     skip_existing: bool,
+    allow_escape_sequences: bool,
 ) -> None:
     """gh's ``--archive``: the source of the release's tag, as `repo download` gets it."""
     tag_name = str(release["tag_name"])
-    link = context.client.get(context.ref_path(_ARCHIVE_ROUTES[archive], ref=tag_name)).json()
+    link = context.client.get(context.ref_path(ARCHIVE_ROUTES[archive], ref=tag_name)).json()
     label = f"the {archive} archive of {tag_name}"
     if output_file == "-":
-        release_files.save(str(link["url"]), None, label=label)
+        release_files.save(
+            str(link["url"]), None, label=label, allow_escape_sequences=allow_escape_sequences
+        )
         return
     if output_file:
         destination = Path(output_file)
@@ -609,7 +610,7 @@ def release_download(
     unless --allow-escape-sequences.
     """
     if archive is not None:
-        choice(archive, "--archive", tuple(_ARCHIVE_ROUTES))
+        choice(archive, "--archive", tuple(ARCHIVE_ROUTES))
         if patterns:
             raise UsageError("Pass either --archive or --pattern, not both.")
     elif tag is None and not patterns:
@@ -629,6 +630,7 @@ def release_download(
             output_file=output_file,
             clobber=clobber,
             skip_existing=skip_existing,
+            allow_escape_sequences=allow_escape_sequences,
         )
         return
     assets = [
