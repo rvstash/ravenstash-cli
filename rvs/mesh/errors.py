@@ -55,6 +55,7 @@ NOT_FOUND = code_errors.NOT_FOUND
 LIMIT_EXCEEDED = "LimitExceeded"
 VALIDATION_FAILED = "ValidationFailed"
 ADDRESS_INVALID = "AddressInvalid"
+ADMIN_REQUIRED = "AdminRequired"
 # The reasons of MeshBetaAccessRequired: Mesh never turned on, or turned off. Any
 # other reason (a hold on the whole account, no decision yet) is named in the hint.
 BETA_ACCESS_REQUIRED_REASON = "mesh_beta_access_required"
@@ -94,7 +95,10 @@ _CODE_HINTS = {
         "then run the command again."
     ),
     "IdempotencyConflict": "Run the command again; each run sends a new idempotency key.",
-    "TagNotOwned": "The network's policy (tagOwners) names who may apply these tags.",
+    "TagNotOwned": (
+        "The network's policy (tagOwners) names who may apply these tags; a token that "
+        "enrolls devices may apply the tags its access names and the tags those own."
+    ),
     # Minting a key for `rvs mesh up`, and creating a key without tags, whose
     # devices belong to the person who created it.
     "PersonRequired": (

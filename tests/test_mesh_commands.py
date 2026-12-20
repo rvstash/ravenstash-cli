@@ -447,6 +447,49 @@ def test_an_untagged_key_from_an_automation_says_what_to_pass(mesh_env) -> None:
     assert "--tag" in envelope["hint"]
 
 
+def test_an_untagged_key_from_an_enroll_token_says_to_pass_tags(mesh_env) -> None:
+    refusal = error("AdminRequired", "Only a Mesh Admin of the network can do this.")
+    mesh_env.add("POST", KEYS, status=403, json=refusal)
+
+    result = mesh_env.invoke("key", "create", "--network", NETWORK_REF, root_json=True)
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "AdminRequired"
+    assert envelope["message"] == "Only a Mesh Admin of the network can do this."
+    assert "role enroll" in envelope["hint"]
+    assert "--tag" in envelope["hint"]
+
+
+def test_a_tagged_key_refused_to_a_member_keeps_the_server_message(mesh_env) -> None:
+    refusal = error("AdminRequired", "Only a Mesh Admin of the network can do this.")
+    mesh_env.add("POST", KEYS, status=403, json=refusal)
+
+    result = mesh_env.invoke(
+        "key", "create", "--network", NETWORK_REF, "--tag", "ci", root_json=True
+    )
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "AdminRequired"
+    assert "role enroll" not in (envelope.get("hint") or "")
+
+
+def test_a_tag_the_credential_may_not_apply_names_tag_owners(mesh_env) -> None:
+    refusal = error("TagNotOwned", "You may not apply these tags.")
+    mesh_env.add("POST", KEYS, status=403, json=refusal)
+
+    result = mesh_env.invoke(
+        "key", "create", "--network", NETWORK_REF, "--tag", "other", root_json=True
+    )
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "TagNotOwned"
+    assert "tagOwners" in envelope["hint"]
+    assert "enrolls devices" in envelope["hint"]
+
+
 @pytest.mark.parametrize(
     ("arguments", "option"),
     [
@@ -786,6 +829,7 @@ def test_key_create_prints_only_the_secret_on_stdout(mesh_env) -> None:
     assert "shown only now" in result.stderr
     # Mesh revokes the key with the sign-in that created it; the note says so.
     assert "stops working when this sign-in ends" in " ".join(result.stderr.split())
+    assert "its access is saved again" in " ".join(result.stderr.split())
     # Without a control server in the answer, the command names none.
     assert "rvs-mesh up --auth-key=file:KEY_FILE" in result.stderr
     assert "--login-server" not in result.stderr

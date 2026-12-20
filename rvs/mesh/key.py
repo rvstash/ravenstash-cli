@@ -1,9 +1,11 @@
 """`rvs mesh key`: list, create, and revoke a network's registration keys.
 
 Registration keys let a device join a network without a browser, for servers
-and CI. They need a Mesh Admin. A key's secret is printed once, when it is
-created; Ravenstash keeps only a digest of it. `rvs mesh up` needs none of
-this: it mints its own one-use key.
+and CI. They need a Mesh Admin, or a token whose access enrolls devices (role
+``enroll``): it creates tagged keys only and lists and revokes the keys it
+created. A key's secret is printed once, when it is created; Ravenstash keeps
+only a digest of it. `rvs mesh up` needs none of this: it mints its own
+one-use key.
 """
 
 from typing import Any
@@ -28,7 +30,7 @@ from .context import (
     resolve_key,
     resolve_network,
 )
-from .errors import mesh_command
+from .errors import ADMIN_REQUIRED, CodeError, from_api_error, mesh_command
 
 
 app = CodeTyper(name="key", help="Manage a Mesh network's registration keys.")
@@ -107,8 +109,8 @@ def key_create(
     --login-server, as the printed command shows.
 
     The key is revoked with the sign-in or token that created it: when you sign
-    out, or the token is revoked or rotated. Devices that joined with it stay. A
-    key created in the web app has no such end.
+    out, or the token is revoked or rotated or its access is saved again. Devices
+    that joined with it stay. A key created in the web app has no such end.
     """
     as_json = render.use_json(json_output)
     mesh = context(profile, account)
@@ -122,7 +124,12 @@ def key_create(
     }
     if description is not None:
         payload["description"] = description
-    created = create_registration_key(mesh, network_ref, payload)
+    try:
+        created = create_registration_key(mesh, network_ref, payload)
+    except ApiError as exc:
+        if exc.code == ADMIN_REQUIRED and not payload["tags"]:
+            raise _untagged_refused(exc) from exc
+        raise
     secret = created.get("secret")
     key = created.get("key")
     if not isinstance(secret, str) or not secret or not isinstance(key, dict):
@@ -145,9 +152,24 @@ def key_create(
 # a key created in a browser session stays until it expires or is revoked.
 _LIFETIME_NOTE = (
     f"The key stops working when this sign-in ends (`{COMMAND} auth logout`) or this token "
-    "is revoked or rotated; devices that joined with it stay. "
+    "is revoked or rotated or its access is saved again; devices that joined with it stay. "
     "A key created in the web app has no such end."
 )
+
+
+def _untagged_refused(exc: ApiError) -> CodeError:
+    """``AdminRequired`` for a key without tags: a token that enrolls devices needs --tag."""
+    translated = from_api_error(exc)
+    return CodeError(
+        translated.message,
+        code=ADMIN_REQUIRED,
+        hint=(
+            "A token that enrolls devices (role enroll in "
+            f"`{COMMAND} mesh network list`) creates keys only with --tag."
+        ),
+        http_status=exc.status_code,
+        details=translated.details,
+    )
 
 
 def _login_server(created: dict[str, Any]) -> str | None:
