@@ -661,7 +661,7 @@ def test_namespace_by_name_across_accounts(code_env: CodeEnv) -> None:
     code_env.add(
         "GET",
         "/v0/platform/namespaces",
-        params={"limit": 100},
+        params={"realm": "all", "limit": 100},
         json=page([namespace("me", account_ref=PERSONAL_REF), namespace("acme")]),
     )
 
@@ -676,7 +676,7 @@ def test_namespace_in_several_accounts_asks_for_one(code_env: CodeEnv) -> None:
     code_env.add(
         "GET",
         "/v0/platform/namespaces",
-        params={"limit": 100},
+        params={"realm": "all", "limit": 100},
         json=page(
             [
                 namespace("tools", account_ref=PERSONAL_REF, account_handle="me"),
@@ -696,14 +696,18 @@ def test_namespace_in_several_accounts_asks_for_one(code_env: CodeEnv) -> None:
 
 def test_namespace_in_the_selected_account_or_its_default(code_env: CodeEnv) -> None:
     code_env.write_profile(active_account_ref=ORG_REF)
+    listed = page([namespace("acme"), namespace("acme-tools", ref="in_cdefghij", is_default=False)])
+    code_env.add(
+        "GET",
+        "/v0/platform/namespaces",
+        params={"realm": "all", "account_ref": ORG_REF, "limit": 100},
+        json=listed,
+    )
     code_env.add(
         "GET",
         "/v0/platform/namespaces",
         params={"account_ref": ORG_REF, "limit": 100},
-        json=page(
-            [namespace("acme"), namespace("acme-tools", ref="in_cdefghij", is_default=False)]
-        ),
-        reusable=True,
+        json=listed,
     )
     client = selectors.code_client("default")
 
@@ -730,7 +734,9 @@ def test_default_namespace_without_a_selection_is_the_personal_one(code_env: Cod
 
 
 def test_unknown_namespace_is_not_found(code_env: CodeEnv) -> None:
-    code_env.add("GET", "/v0/platform/namespaces", params={"limit": 100}, json=page([]))
+    code_env.add(
+        "GET", "/v0/platform/namespaces", params={"realm": "all", "limit": 100}, json=page([])
+    )
 
     with pytest.raises(CodeError) as raised:
         selectors.resolve_namespace(

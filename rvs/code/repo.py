@@ -198,7 +198,9 @@ def create(
     name: str | None = typer.Argument(
         None,
         metavar="[NAMESPACE/]NAME",
-        help="Name of the new Git repository; default namespace: your account's.",
+        help="Name of the new Git repository; default namespace: your account's. "
+        "internal:NAMESPACE/NAME or global:HANDLE/NAME picks the realm; without a "
+        "prefix, an internal namespace of that name wins over a global one.",
         show_default=False,
     ),
     description: str | None = typer.Option(
@@ -264,6 +266,11 @@ def create(
             f"Pass the new Git repository's name: {COMMAND} code repo create [NAMESPACE/]NAME."
         )
     namespace_name, _, repo_name = name.rpartition("/")
+    if not namespace_name and any(name.startswith(f"{realm}:") for realm in ("internal", "global")):
+        raise UsageError(
+            f"{name.partition(':')[0]}: needs a namespace: "
+            f"{COMMAND} code repo create {name.partition(':')[0]}:NAMESPACE/NAME."
+        )
     repositories.check_name(repo_name)
     if import_from is None:
         for given, option in (

@@ -48,8 +48,14 @@ def _personal_namespace(code_env: CodeEnv) -> None:
     )
 
 
-def _all_namespaces(code_env: CodeEnv, *items: dict[str, Any]) -> None:
-    code_env.add("GET", NAMESPACES, params={"limit": 100}, json=page(list(items) or [namespace()]))
+def _all_namespaces(code_env: CodeEnv, *items: dict[str, Any], realm: str = "all") -> None:
+    """A namespace looked up by name: in both realms unless a prefix names one."""
+    code_env.add(
+        "GET",
+        NAMESPACES,
+        params={"realm": realm, "limit": 100},
+        json=page(list(items) or [namespace()]),
+    )
 
 
 @pytest.fixture
@@ -143,6 +149,77 @@ def test_create_with_templates_by_namespace_name(code_env: CodeEnv) -> None:
 
     assert result.exit_code == 0, result.output
     assert "git clone git@git.rvsta.sh:acme/widget.git" in result.stdout
+
+
+GLOBAL_NAMESPACE_REF = "gn_bcdefghj"
+
+
+def _global_namespace(name: str = "alice") -> dict[str, Any]:
+    return namespace(
+        name, ref=GLOBAL_NAMESPACE_REF, realm="global", account_handle=name, is_default=False
+    )
+
+
+def test_create_in_a_global_namespace_by_its_prefix(code_env: CodeEnv) -> None:
+    _all_namespaces(code_env, _global_namespace(), realm="global")
+    code_env.add(
+        "POST",
+        REPOS,
+        match_json={"namespace_ref": GLOBAL_NAMESPACE_REF, "name": "project"},
+        json=git_repository(),
+    )
+
+    result = code_env.invoke("repo", "create", "global:alice/project")
+
+    assert result.exit_code == 0, result.output
+
+
+def test_create_without_a_prefix_finds_the_global_namespace(code_env: CodeEnv) -> None:
+    _all_namespaces(code_env, namespace("tools"), _global_namespace())
+    code_env.add(
+        "POST",
+        REPOS,
+        match_json={"namespace_ref": GLOBAL_NAMESPACE_REF, "name": "project"},
+        json=git_repository(),
+    )
+
+    result = code_env.invoke("repo", "create", "alice/project")
+
+    assert result.exit_code == 0, result.output
+
+
+def test_create_prefers_an_internal_namespace_of_the_same_name(code_env: CodeEnv) -> None:
+    # SSH's precedence: an internal namespace named like a handle wins.
+    _all_namespaces(code_env, _global_namespace(), namespace("alice"))
+    code_env.add(
+        "POST",
+        REPOS,
+        match_json={"namespace_ref": "in_abcdefgh", "name": "project"},
+        json=git_repository(),
+    )
+
+    result = code_env.invoke("repo", "create", "alice/project")
+
+    assert result.exit_code == 0, result.output
+
+
+def test_create_with_internal_ignores_a_global_namespace(code_env: CodeEnv) -> None:
+    _all_namespaces(code_env, _global_namespace(), realm="internal")
+
+    result = code_env.invoke("repo", "create", "internal:alice/project")
+
+    assert result.exit_code == 1
+    assert "No namespace internal:alice you can use." in result.stderr
+    assert code_env.requests("POST", REPOS) == []
+
+
+@pytest.mark.parametrize("name", ["global:project", "internal:project"])
+def test_create_with_a_prefix_needs_a_namespace(code_env: CodeEnv, name: str) -> None:
+    result = code_env.invoke("repo", "create", name)
+
+    assert result.exit_code == 2
+    assert "needs a namespace" in result.stderr
+    assert code_env.requests() == []
 
 
 def test_create_follows_the_saved_git_protocol_and_root_json(code_env: CodeEnv) -> None:

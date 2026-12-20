@@ -253,7 +253,12 @@ def test_durations(text: str, seconds: float) -> None:
 
 
 def _namespaces(code_env: CodeEnv) -> None:
-    code_env.add("GET", "/v0/platform/namespaces", params={"limit": 100}, json=page([namespace()]))
+    code_env.add(
+        "GET",
+        "/v0/platform/namespaces",
+        params={"realm": "all", "limit": 100},
+        json=page([namespace()]),
+    )
 
 
 def test_create_and_clone(code_env: CodeEnv) -> None:
@@ -372,7 +377,10 @@ def test_fork_into_the_default_namespace(code_env: CodeEnv) -> None:
 def test_fork_with_a_name_and_namespace_as_json(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
     code_env.add(
-        "GET", "/v0/platform/namespaces", params={"limit": 100}, json=page([namespace("tools")])
+        "GET",
+        "/v0/platform/namespaces",
+        params={"realm": "all", "limit": 100},
+        json=page([namespace("tools")]),
     )
     code_env.add(
         "POST",

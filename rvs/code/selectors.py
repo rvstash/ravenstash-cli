@@ -572,10 +572,23 @@ def resolve_namespace(
 
     In the selected account when there is one, else among every account's
     namespaces (one match is used; the same name in several accounts asks for
-    ``--account``). Without *name*, the default internal namespace of the selected
-    account, else of the personal account.
+    ``--account``). An internal namespace of that name wins over a global one,
+    as for SSH; ``internal:NAME`` and ``global:NAME`` look in one realm only (a
+    global namespace is named by its account's handle). Without *name*, the
+    default internal namespace of the selected account, else of the personal
+    account.
     """
     acting = selected_account_ref(profile_name, account)
+    shown = name
+    realm: str | None = None
+    if name is not None:
+        for prefix in _REALM_PREFIXES:
+            if name.startswith(f"{prefix}:"):
+                realm, name = prefix, name[len(prefix) + 1 :]
+        if not name or "/" in name or ":" in name:
+            raise UsageError(
+                f'Invalid namespace "{shown}": use NAME, internal:NAME or global:NAME.'
+            )
     if name is None:
         account_ref = acting or _personal_account_ref(profile_name)
         namespaces = collection_all(
@@ -587,25 +600,30 @@ def resolve_namespace(
             if item.get("is_default") and item.get("realm") == "internal"
         ]
     else:
-        query = {"account_ref": acting} if acting else None
+        query: dict[str, Any] = {"realm": realm or "all"}
+        if acting:
+            query["account_ref"] = acting
         namespaces = collection_all(client, platform_path("namespaces"), query)
         matches = [
             item
             for item in namespaces
             if str(item.get("name", "")).casefold() == name.casefold()
             and (acting is None or item["account"]["ref"] == acting)
+            and (realm is None or item.get("realm", "internal") == realm)
         ]
+        if realm is None and any(item.get("realm", "internal") == "internal" for item in matches):
+            matches = [item for item in matches if item.get("realm", "internal") == "internal"]
     if not matches:
         where = f" in account {_account_label(profile_name, acting)}" if acting else ""
         raise errors.CodeError(
-            f"No namespace {name or '(default)'} you can use{where}.",
+            f"No namespace {shown or '(default)'} you can use{where}.",
             code=errors.NOT_FOUND,
             hint=f"Check the name with `{COMMAND} code repo list`, or pass --account.",
         )
     if len(matches) > 1:
         accounts = ", ".join(sorted({str(item["account"]["handle"]) for item in matches}))
         raise errors.CodeError(
-            f"Namespace {name} exists in several of your accounts: {accounts}.",
+            f"Namespace {shown} exists in several of your accounts: {accounts}.",
             code="NamespaceAmbiguous",
             hint=f"Pass --account with one of them, or run `{COMMAND} account switch`.",
             details={
@@ -673,7 +691,9 @@ def select_namespace(
             "or an in_... or gn_... reference."
         )
     acting = selected_account_ref(profile_name, account)
-    query = {"account_ref": acting} if acting else None
+    query: dict[str, Any] = {"realm": realm or "all"}
+    if acting:
+        query["account_ref"] = acting
     matches = [
         item
         for item in collection_all(client, platform_path("namespaces"), query)

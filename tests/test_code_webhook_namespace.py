@@ -23,8 +23,10 @@ def _fixed_now(monkeypatch) -> None:
     monkeypatch.setattr(discussion, "_now", lambda: datetime(2026, 12, 17, 12, 0, tzinfo=UTC))
 
 
-def namespaces(env: CodeEnv, *items: dict[str, Any], account_ref: str | None = None) -> None:
-    params: dict[str, Any] = {"limit": 100}
+def namespaces(
+    env: CodeEnv, *items: dict[str, Any], account_ref: str | None = None, realm: str = "all"
+) -> None:
+    params: dict[str, Any] = {"realm": realm, "limit": 100}
     if account_ref:
         params["account_ref"] = account_ref
     env.add("GET", NAMESPACES, params=params, json=page(list(items) or [namespace()]))
@@ -63,7 +65,7 @@ def test_an_internal_namespace_wins_over_a_global_name(code_env: CodeEnv) -> Non
     both = (namespace("acme", ref=GLOBAL_REF, realm="global"), namespace("acme"))
     namespaces(code_env, *both)
     code_env.add("GET", f"{BASE}/webhooks", params={"limit": 30}, json=page([]))
-    namespaces(code_env, *both)
+    namespaces(code_env, *both, realm="global")
     code_env.add(
         "GET", f"/v0/code/namespaces/{GLOBAL_REF}/webhooks", params={"limit": 30}, json=page([])
     )
@@ -76,7 +78,7 @@ def test_an_internal_namespace_wins_over_a_global_name(code_env: CodeEnv) -> Non
 
 
 def test_the_selected_account_narrows_the_lookup(code_env: CodeEnv) -> None:
-    namespaces(code_env, namespace(), account_ref=ORG_REF)
+    namespaces(code_env, namespace(), account_ref=ORG_REF, realm="internal")
     code_env.add("GET", f"{BASE}/webhooks", params={"limit": 30}, json=page([]))
 
     result = code_env.invoke(
