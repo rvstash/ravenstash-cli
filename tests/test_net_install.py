@@ -1,4 +1,4 @@
-"""`rvs mesh install`: detection, the method, the plan, the pinned keys, and the steps.
+"""`rvs net install`: detection, the method, the plan, the pinned keys, and the steps.
 
 Nothing here changes the test machine: the system is a :class:`System` value,
 downloads come from ``httpx2_mock``, and the privileged steps go to a recorder
@@ -29,9 +29,9 @@ from release_signing import (
     public_key_body,
 )
 from rvs import identity, openpgp
-from rvs.mesh import install_plan, install_trust, installer
-from rvs.mesh.errors import CodeError
-from rvs.mesh.install_plan import (
+from rvs.net import install_plan, install_trust, installer
+from rvs.net.errors import CodeError
+from rvs.net.install_plan import (
     AddLine,
     MethodChoice,
     Run,
@@ -44,10 +44,10 @@ from rvs.mesh.install_plan import (
 from rvs.subprocesses import ChildStatus
 
 
-BASE = "https://releases.ravenstash.com/mesh"
-KEYRING_URL = f"{BASE}/apt/rvs-mesh-archive-keyring.gpg"
-RPM_KEY_URL = f"{BASE}/rpm/rvs-mesh.asc"
-APK_KEY_URL = f"{BASE}/apk/rvs-mesh-1.rsa.pub"
+BASE = "https://releases.ravenstash.com/net"
+KEYRING_URL = f"{BASE}/apt/rvs-net-archive-keyring.gpg"
+RPM_KEY_URL = f"{BASE}/rpm/rvs-net.asc"
+APK_KEY_URL = f"{BASE}/apk/rvs-net-1.rsa.pub"
 VERSION = "0.2.0"
 USER_ID_TAG = 13
 SUBKEY_TAG = 14
@@ -133,9 +133,9 @@ class Ed25519Key:
         return self.sign(hashlib.blake2s(data).digest() + len(data).to_bytes(8, "little"))
 
 
-ROOT = Ed25519Key(hashlib.sha256(b"mesh test root").digest())
+ROOT = Ed25519Key(hashlib.sha256(b"net test root").digest())
 OTHER_ROOT = Ed25519Key(hashlib.sha256(b"another root").digest())
-SIGNING = Ed25519Key(hashlib.sha256(b"mesh test signing").digest())
+SIGNING = Ed25519Key(hashlib.sha256(b"net test signing").digest())
 
 
 def test_the_test_signer_matches_rfc_8032() -> None:
@@ -160,7 +160,9 @@ def key_packets(*bodies: bytes, tag: int = PUBLIC_KEY_TAG) -> bytes:
     data = b""
     for body in bodies or (public_key_body(),):
         data += old_format_packet(tag, body)
-        data += old_format_packet(USER_ID_TAG, b"Ravenstash Mesh packages <test@example.test>")
+        data += old_format_packet(
+            USER_ID_TAG, b"Ravenstash Private Networks packages <test@example.test>"
+        )
     return data
 
 
@@ -229,17 +231,18 @@ def test_an_empty_pin_set_fails_closed(unpinned) -> None:
     ):
         with pytest.raises(CodeError) as caught:
             check(data, url)
-        assert caught.value.code == "MeshKeyNotPinned"
+        assert caught.value.code == "NetKeyNotPinned"
     with pytest.raises(CodeError) as caught:
         install_trust.root_keys()
-    assert caught.value.code == "MeshKeyNotPinned"
+    assert caught.value.code == "NetKeyNotPinned"
     assert "installs nothing" in caught.value.message
     assert install_trust.missing([install_trust.OPENPGP, install_trust.APK]) == [
-        "OpenPGP key for the Mesh APT, RPM, and Arch packages",
-        "Alpine key for the Mesh APK repository",
+        "OpenPGP key for the Private Networks APT, RPM, and Arch packages",
+        "Alpine key for the Private Networks APK repository",
     ]
     assert caught.value.hint == (
-        "Update rvs (`rvs update`): a release that pins the Mesh keys can install Mesh."
+        "Update rvs (`rvs update`): a release that pins the Private Networks keys "
+        "can install Private Networks."
     )
 
 
@@ -279,7 +282,7 @@ def test_an_insiders_build_without_the_pins_points_to_its_install_script(
 def test_a_key_that_is_not_the_pinned_one_is_refused(pinned, data: bytes, reason: str) -> None:
     with pytest.raises(CodeError) as caught:
         install_trust.check_openpgp_key(data, KEYRING_URL)
-    assert caught.value.code == "MeshKeyMismatch"
+    assert caught.value.code == "NetKeyMismatch"
     assert reason in caught.value.message
     assert KEYRING_URL in caught.value.message
 
@@ -288,7 +291,7 @@ def test_the_alpine_key_must_have_a_pinned_digest(pinned) -> None:
     assert install_trust.check_apk_key(APK_KEY, APK_KEY_URL) == hashlib.sha256(APK_KEY).hexdigest()
     with pytest.raises(CodeError) as caught:
         install_trust.check_apk_key(APK_KEY + b"\n", APK_KEY_URL)
-    assert caught.value.code == "MeshKeyMismatch"
+    assert caught.value.code == "NetKeyMismatch"
 
 
 def test_fingerprints_read_in_groups() -> None:
@@ -321,7 +324,7 @@ def release(
 ) -> dict[str, bytes]:
     """The signed release-channel files of a track, by URL."""
     archive = tgz(ARCHIVE_FILES) if archive is None else archive
-    name = f"rvs-mesh_{version}_linux_amd64.tgz"
+    name = f"rvs-net_{version}_linux_amd64.tgz"
     manifest = json.dumps(
         {
             "schema": 1,
@@ -358,7 +361,7 @@ def test_a_signed_manifest_names_the_version(pinned) -> None:
     install_trust.check_signed(manifest, files[f"{BASE}/stable/manifest.json.sig"], keys, "it")
     parsed = install_trust.parse_manifest(manifest, "stable")
     assert parsed.version == VERSION
-    assert parsed.files["linux/amd64"].name == f"rvs-mesh_{VERSION}_linux_amd64.tgz"
+    assert parsed.files["linux/amd64"].name == f"rvs-net_{VERSION}_linux_amd64.tgz"
 
 
 def test_signing_keys_need_a_pinned_root(pinned, monkeypatch) -> None:
@@ -366,7 +369,7 @@ def test_signing_keys_need_a_pinned_root(pinned, monkeypatch) -> None:
     for signature in (OTHER_ROOT.sign(bundle), b"short", ROOT.sign(bundle + b"\n")):
         with pytest.raises(CodeError) as caught:
             install_trust.signing_keys(bundle, signature)
-        assert caught.value.code == "MeshReleaseUnverified"
+        assert caught.value.code == "NetReleaseUnverified"
     # A root-signed bundle that is not a bundle of signing keys.
     bad = ROOT.pem("ROOT PUBLIC KEY").encode()
     with pytest.raises(CodeError, match="not valid"):
@@ -399,7 +402,7 @@ def test_a_manifest_signature_must_hold(pinned) -> None:
     for signature in (OTHER_ROOT.sign_file(manifest), SIGNING.sign_file(manifest + b" "), b""):
         with pytest.raises(CodeError) as caught:
             install_trust.check_signed(manifest, signature, [SIGNING.public], "the manifest")
-        assert caught.value.code == "MeshReleaseUnverified"
+        assert caught.value.code == "NetReleaseUnverified"
 
 
 def _manifest(**changes: Any) -> bytes:
@@ -426,7 +429,7 @@ def _manifest(**changes: Any) -> bytes:
             _manifest(
                 files={
                     "linux/amd64": {
-                        "name": f"rvs-mesh_{VERSION}_linux_amd64.tgz",
+                        "name": f"rvs-net_{VERSION}_linux_amd64.tgz",
                         "size": True,
                         "sha256": "0" * 64,
                     }
@@ -438,7 +441,7 @@ def _manifest(**changes: Any) -> bytes:
             _manifest(
                 files={
                     "linux/amd64": {
-                        "name": f"rvs-mesh_{VERSION}_linux_amd64.tgz",
+                        "name": f"rvs-net_{VERSION}_linux_amd64.tgz",
                         "size": 1,
                         "sha256": "XY",
                     }
@@ -459,32 +462,32 @@ def test_an_archive_must_match_the_manifest_and_hold_only_known_files(tmp_path) 
     path = tmp_path / "a.tgz"
     path.write_bytes(good)
     install_trust.check_archive(path, expected)
-    install_trust.extract_archive(path, tmp_path / "out", ["rvs-mesh", "systemd/rvs-meshd.service"])
-    assert (tmp_path / "out" / "systemd" / "rvs-meshd.service").read_bytes() == ARCHIVE_FILES[
-        "systemd/rvs-meshd.service"
+    install_trust.extract_archive(path, tmp_path / "out", ["rvs-net", "systemd/rvs-netd.service"])
+    assert (tmp_path / "out" / "systemd" / "rvs-netd.service").read_bytes() == ARCHIVE_FILES[
+        "systemd/rvs-netd.service"
     ]
 
     path.write_bytes(good + b"x")
     with pytest.raises(CodeError, match="does not match the signed release manifest"):
         install_trust.check_archive(path, expected)
 
-    link = tarfile.TarInfo("rvs-meshd")
+    link = tarfile.TarInfo("rvs-netd")
     link.type = tarfile.SYMTYPE
     link.linkname = "/etc/shadow"
     cases = {
         "unexpected entry: evil": tgz({"evil": b"x"}),
-        "unexpected entry: rvs-meshd": tgz({"rvs-mesh": b"x"}, extra=[link]),
-        "has no rvs-meshd": tgz({"rvs-mesh": b"x"}),
+        "unexpected entry: rvs-netd": tgz({"rvs-net": b"x"}, extra=[link]),
+        "has no rvs-netd": tgz({"rvs-net": b"x"}),
         "cannot be read": b"not a tarball",
     }
     for reason, data in cases.items():
         path.write_bytes(data)
         with pytest.raises(CodeError, match=reason):
-            install_trust.extract_archive(path, tmp_path / "bad", ["rvs-mesh", "rvs-meshd"])
+            install_trust.extract_archive(path, tmp_path / "bad", ["rvs-net", "rvs-netd"])
     directory = tarfile.TarInfo("systemd")
     directory.type = tarfile.DIRTYPE
-    path.write_bytes(tgz({"rvs-mesh": b"x", "rvs-meshd": b"y"}, extra=[directory]))
-    install_trust.extract_archive(path, tmp_path / "dirs", ["rvs-mesh", "rvs-meshd"])
+    path.write_bytes(tgz({"rvs-net": b"x", "rvs-netd": b"y"}, extra=[directory]))
+    install_trust.extract_archive(path, tmp_path / "dirs", ["rvs-net", "rvs-netd"])
 
 
 # ── Detection ────────────────────────────────────────────────────────────────
@@ -637,7 +640,8 @@ def test_auto_picks_the_distributions_package_manager(sys: System, method: str) 
 def test_auto_falls_back_to_the_release_archive() -> None:
     assert choose_method(system(GENTOO), "auto") == MethodChoice(
         "archive",
-        "Gentoo Linux has no Mesh package repository, so rvs installs the release archive",
+        "Gentoo Linux has no Private Networks package repository, "
+        "so rvs installs the release archive",
     )
     assert choose_method(system(FEDORA, tools=frozenset({"sudo"})), "auto") == MethodChoice(
         "archive", "dnf is not installed, so rvs installs the release archive instead"
@@ -653,7 +657,7 @@ def test_an_explicit_method_must_work_here() -> None:
     for method, reason in (("dnf", "dnf is not installed"), ("apk", "apk is not installed")):
         with pytest.raises(CodeError) as caught:
             choose_method(system(), method)
-        assert caught.value.code == "MeshInstallUnsupported"
+        assert caught.value.code == "NetInstallUnsupported"
         assert reason in caught.value.message
         assert caught.value.exit_code == 1
 
@@ -665,10 +669,10 @@ def test_an_explicit_method_must_work_here() -> None:
 def test_other_operating_systems_are_not_supported_yet(kernel: str, name: str) -> None:
     with pytest.raises(CodeError) as caught:
         choose_method(System(kernel=kernel, machine="x86_64"), "auto")
-    assert caught.value.code == "MeshInstallUnsupported"
+    assert caught.value.code == "NetInstallUnsupported"
     assert caught.value.message == (
-        f"The Mesh installer is not available for {name} yet; "
-        "rvs mesh install installs the Mesh client on Linux."
+        f"The Private Networks installer is not available for {name} yet; "
+        "rvs net install installs the Private Networks client on Linux."
     )
 
 
@@ -683,26 +687,26 @@ def test_an_unknown_architecture_is_not_supported() -> None:
 def test_the_apt_plan_reads_as_the_steps_it_runs(unpinned) -> None:
     plan = plan_for(system())
     assert install_plan.plan_lines(plan) == [
-        "Ravenstash Mesh install",
+        "Ravenstash Private Networks install",
         "  System:   Debian GNU/Linux 13 (trixie), amd64, systemd",
         "  Method:   apt, stable track",
-        "  Packages: rvs-mesh",
+        "  Packages: rvs-net",
         "",
         "rvs downloads and checks, without privileges:",
         f"  1. {KEYRING_URL}",
         "     must hold only the pinned OpenPGP key (none pinned yet)",
         "",
         "Then it runs, as root, through sudo:",
-        "  1. sudo install -D -m 0644 <rvs-mesh-archive-keyring.gpg> "
-        "/usr/share/keyrings/rvs-mesh-archive-keyring.gpg",
-        "  2. Write /etc/apt/sources.list.d/rvs-mesh.list:",
-        "       deb [signed-by=/usr/share/keyrings/rvs-mesh-archive-keyring.gpg] "
+        "  1. sudo install -D -m 0644 <rvs-net-archive-keyring.gpg> "
+        "/usr/share/keyrings/rvs-net-archive-keyring.gpg",
+        "  2. Write /etc/apt/sources.list.d/rvs-net.list:",
+        "       deb [signed-by=/usr/share/keyrings/rvs-net-archive-keyring.gpg] "
         f"{BASE}/apt stable main",
         "  3. sudo apt-get update",
-        "  4. sudo apt-get install --yes rvs-mesh",
-        "  5. sudo systemctl enable --now rvs-meshd",
+        "  4. sudo apt-get install --yes rvs-net",
+        "  5. sudo systemctl enable --now rvs-netd",
     ]
-    assert plan.notes == ["Then join a Mesh network: rvs mesh up"]
+    assert plan.notes == ["Then join a private network: rvs net up"]
 
 
 def test_a_plan_names_the_pinned_key(pinned) -> None:
@@ -720,20 +724,20 @@ def test_the_apt_plan_with_the_tray_as_root_on_the_unstable_track(unpinned) -> N
     assert "Then it runs, as root:" in lines
     assert not any("sudo" in line for line in lines)
     assert steps(plan)[1:] == [
-        "Write /etc/apt/sources.list.d/rvs-mesh.list:",
+        "Write /etc/apt/sources.list.d/rvs-net.list:",
         "apt-get update",
-        "apt-get install --yes rvs-mesh rvs-mesh-tray",
-        "systemctl enable --now rvs-meshd",
-        "rvs-mesh set --operator=ada",
+        "apt-get install --yes rvs-net rvs-net-tray",
+        "systemctl enable --now rvs-netd",
+        "rvs-net set --operator=ada",
     ]
     assert plan.steps[1] == Write(
-        "/etc/apt/sources.list.d/rvs-mesh.list",
-        "deb [signed-by=/usr/share/keyrings/rvs-mesh-archive-keyring.gpg] "
+        "/etc/apt/sources.list.d/rvs-net.list",
+        "deb [signed-by=/usr/share/keyrings/rvs-net-archive-keyring.gpg] "
         f"{BASE}/apt unstable main\n",
     )
     assert plan.notes == [
-        "Start the tray from the application menu, or: systemctl --user enable --now rvs-mesh-tray",
-        "Then join a Mesh network: rvs mesh up",
+        "Start the tray from the application menu, or: systemctl --user enable --now rvs-net-tray",
+        "Then join a private network: rvs net up",
     ]
 
 
@@ -741,32 +745,32 @@ def test_the_dnf_plan(unpinned) -> None:
     plan = plan_for(system(FEDORA), tray=True)
     assert [fetch.url for fetch in plan.fetches] == [RPM_KEY_URL]
     assert steps(plan) == [
-        "install -D -m 0644 <rvs-mesh.asc> /etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-mesh",
-        "rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-mesh",
-        "Write /etc/yum.repos.d/rvs-mesh.repo:",
-        "dnf install --assumeyes rvs-mesh rvs-mesh-tray",
-        "systemctl enable --now rvs-meshd",
-        "rvs-mesh set --operator=ada",
+        "install -D -m 0644 <rvs-net.asc> /etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-net",
+        "rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-net",
+        "Write /etc/yum.repos.d/rvs-net.repo:",
+        "dnf install --assumeyes rvs-net rvs-net-tray",
+        "systemctl enable --now rvs-netd",
+        "rvs-net set --operator=ada",
     ]
     # The repository's key is the checked local copy: dnf never fetches a key itself.
     assert plan.steps[2] == Write(
-        "/etc/yum.repos.d/rvs-mesh.repo",
-        "[rvs-mesh]\nname=Ravenstash Mesh\n"
+        "/etc/yum.repos.d/rvs-net.repo",
+        "[rvs-net]\nname=Ravenstash Private Networks\n"
         f"baseurl={BASE}/rpm/stable/$basearch\n"
         "enabled=1\ngpgcheck=1\nrepo_gpgcheck=1\n"
-        "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-mesh\n",
+        "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-net\n",
     )
 
 
 def test_the_zypper_plan(unpinned) -> None:
     plan = plan_for(system(OPENSUSE), track="unstable")
     assert steps(plan) == [
-        "install -D -m 0644 <rvs-mesh.asc> /etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-mesh",
-        "rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-mesh",
-        "Write /etc/zypp/repos.d/rvs-mesh.repo:",
-        "zypper --non-interactive refresh rvs-mesh",
-        "zypper --non-interactive install rvs-mesh",
-        "systemctl enable --now rvs-meshd",
+        "install -D -m 0644 <rvs-net.asc> /etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-net",
+        "rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-rvs-net",
+        "Write /etc/zypp/repos.d/rvs-net.repo:",
+        "zypper --non-interactive refresh rvs-net",
+        "zypper --non-interactive install rvs-net",
+        "systemctl enable --now rvs-netd",
     ]
     write = plan.steps[2]
     assert isinstance(write, Write)
@@ -782,11 +786,11 @@ def test_the_apk_plan(unpinned) -> None:
         (APK_KEY_URL, "its SHA-256 must be a pinned one")
     ]
     assert steps(plan) == [
-        "install -D -m 0644 <rvs-mesh-1.rsa.pub> /etc/apk/keys/rvs-mesh-1.rsa.pub",
-        "Add to /etc/apk/repositories (in place of an earlier Mesh line):",
-        "apk add --update-cache rvs-mesh",
-        "rc-update add rvs-meshd default",
-        "rc-service rvs-meshd start",
+        "install -D -m 0644 <rvs-net-1.rsa.pub> /etc/apk/keys/rvs-net-1.rsa.pub",
+        "Add to /etc/apk/repositories (in place of an earlier Private Networks line):",
+        "apk add --update-cache rvs-net",
+        "rc-update add rvs-netd default",
+        "rc-service rvs-netd start",
     ]
     assert plan.steps[1] == AddLine("/etc/apk/repositories", f"{BASE}/apk/stable", f"{BASE}/apk/")
 
@@ -796,13 +800,13 @@ def test_the_pacman_plan_before_and_after_the_manifest(unpinned) -> None:
     plan = plan_for(sys, tray=True)
     assert [fetch.url for fetch in plan.fetches] == [f"{BASE}/stable/manifest.json", RPM_KEY_URL]
     assert steps(plan) == [
-        "pacman-key --add <rvs-mesh.asc>",
+        "pacman-key --add <rvs-net.asc>",
         "pacman-key --lsign-key FINGERPRINT",
         "pacman -U --noconfirm "
-        f"{BASE}/arch/stable/rvs-mesh-VERSION-1-aarch64.pkg.tar.zst "
-        f"{BASE}/arch/stable/rvs-mesh-tray-VERSION-1-aarch64.pkg.tar.zst",
-        "systemctl enable --now rvs-meshd",
-        "rvs-mesh set --operator=ada",
+        f"{BASE}/arch/stable/rvs-net-VERSION-1-aarch64.pkg.tar.zst "
+        f"{BASE}/arch/stable/rvs-net-tray-VERSION-1-aarch64.pkg.tar.zst",
+        "systemctl enable --now rvs-netd",
+        "rvs-net set --operator=ada",
     ]
     assert install_plan.plan_lines(plan)[-1] == (
         "VERSION is the latest release of the stable track, read from its signed manifest."
@@ -810,7 +814,7 @@ def test_the_pacman_plan_before_and_after_the_manifest(unpinned) -> None:
     resolved = plan_for(sys, version=VERSION, fingerprints=[TEST_KEY_FINGERPRINT])
     assert steps(resolved)[1:3] == [
         f"pacman-key --lsign-key {TEST_KEY_FINGERPRINT}",
-        f"pacman -U --noconfirm {BASE}/arch/stable/rvs-mesh-{VERSION}-1-aarch64.pkg.tar.zst",
+        f"pacman -U --noconfirm {BASE}/arch/stable/rvs-net-{VERSION}-1-aarch64.pkg.tar.zst",
     ]
     assert "  Version:  0.2.0" in install_plan.plan_lines(resolved)
 
@@ -821,44 +825,44 @@ def test_the_archive_plan_with_systemd(unpinned) -> None:
     assert plan.service_files == "systemd"
     assert [fetch.url for fetch in plan.fetches] == [
         f"{BASE}/stable/manifest.json",
-        f"{BASE}/stable/rvs-mesh_VERSION_linux_amd64.tgz",
+        f"{BASE}/stable/rvs-net_VERSION_linux_amd64.tgz",
     ]
     assert steps(plan) == [
-        "install -D -m 0755 <archive/rvs-meshd> /usr/sbin/rvs-meshd",
-        "install -D -m 0755 <archive/rvs-mesh> /usr/bin/rvs-mesh",
-        "install -D -m 0644 <archive/systemd/rvs-meshd.service> /etc/systemd/system/rvs-meshd.service",
-        "install -D -m 0644 <archive/systemd/rvs-mesh-wait-online.service> "
-        "/etc/systemd/system/rvs-mesh-wait-online.service",
-        "install -D -m 0644 <archive/systemd/rvs-mesh-online.target> "
-        "/etc/systemd/system/rvs-mesh-online.target",
-        "install -D -m 0644 <archive/systemd/rvs-meshd.defaults> /etc/default/rvs-meshd"
-        "   (only if /etc/default/rvs-meshd does not exist)",
+        "install -D -m 0755 <archive/rvs-netd> /usr/sbin/rvs-netd",
+        "install -D -m 0755 <archive/rvs-net> /usr/bin/rvs-net",
+        "install -D -m 0644 <archive/systemd/rvs-netd.service> /etc/systemd/system/rvs-netd.service",
+        "install -D -m 0644 <archive/systemd/rvs-net-wait-online.service> "
+        "/etc/systemd/system/rvs-net-wait-online.service",
+        "install -D -m 0644 <archive/systemd/rvs-net-online.target> "
+        "/etc/systemd/system/rvs-net-online.target",
+        "install -D -m 0644 <archive/systemd/rvs-netd.defaults> /etc/default/rvs-netd"
+        "   (only if /etc/default/rvs-netd does not exist)",
         "systemctl daemon-reload",
-        "systemctl enable --now rvs-meshd",
+        "systemctl enable --now rvs-netd",
     ]
     assert (
-        "  Note:     Gentoo Linux has no Mesh package repository, so rvs installs the release archive."
-        in install_plan.plan_lines(plan)
+        "  Note:     Gentoo Linux has no Private Networks package repository, "
+        "so rvs installs the release archive." in install_plan.plan_lines(plan)
     )
 
 
 def test_the_archive_plan_with_openrc_and_without_a_service_manager(unpinned) -> None:
     plan = plan_for(system(GENTOO, service="openrc", machine="armv7l"))
     assert plan.service_files == "openrc"
-    assert plan.fetches[1].url == f"{BASE}/stable/rvs-mesh_VERSION_linux_arm.tgz"
+    assert plan.fetches[1].url == f"{BASE}/stable/rvs-net_VERSION_linux_arm.tgz"
     assert steps(plan)[2:] == [
-        "install -D -m 0755 <archive/openrc/rvs-meshd> /etc/init.d/rvs-meshd",
-        "install -D -m 0644 <archive/openrc/rvs-meshd.confd> /etc/conf.d/rvs-meshd"
-        "   (only if /etc/conf.d/rvs-meshd does not exist)",
-        "rc-update add rvs-meshd default",
-        "rc-service rvs-meshd start",
+        "install -D -m 0755 <archive/openrc/rvs-netd> /etc/init.d/rvs-netd",
+        "install -D -m 0644 <archive/openrc/rvs-netd.confd> /etc/conf.d/rvs-netd"
+        "   (only if /etc/conf.d/rvs-netd does not exist)",
+        "rc-update add rvs-netd default",
+        "rc-service rvs-netd start",
     ]
     # An Alpine container: OpenRC's files, nothing started.
     container = plan_for(system(ALPINE, service=None), method="archive")
     assert container.service_files == "openrc"
     assert not any(step.startswith("rc-") for step in steps(container))
     assert container.notes[0].startswith("No running systemd or OpenRC was found")
-    assert "sudo rvs-meshd --state=/var/lib/rvs-mesh/rvs-meshd.state" in container.notes[0]
+    assert "sudo rvs-netd --state=/var/lib/rvs-net/rvs-netd.state" in container.notes[0]
     plain = plan_for(system(GENTOO, service=None))
     assert plain.service_files == "systemd"
     assert "systemctl daemon-reload" not in steps(plain)
@@ -868,12 +872,13 @@ def test_the_archive_plan_with_openrc_and_without_a_service_manager(unpinned) ->
 def test_a_tray_without_a_running_daemon_or_user_is_a_next_step(unpinned) -> None:
     plan = plan_for(system(service=None), tray=True)
     assert plan.notes[1] == (
-        "Let your desktop user manage Mesh from the tray: sudo rvs-mesh set --operator=$USER"
+        "Let your desktop user manage Private Networks from the tray: "
+        "sudo rvs-net set --operator=$USER"
     )
     plan = plan_for(system(root=True, user=None), tray=True)
     assert not any("operator" in step for step in steps(plan))
     assert plan.notes[0] == (
-        "Let your desktop user manage Mesh from the tray: rvs-mesh set --operator=$USER"
+        "Let your desktop user manage Private Networks from the tray: rvs-net set --operator=$USER"
     )
 
 
@@ -883,7 +888,7 @@ def test_a_tray_without_a_running_daemon_or_user_is_a_next_step(unpinned) -> Non
 def test_the_tray_needs_a_tray_package(unpinned, sys: System, what: str) -> None:
     with pytest.raises(CodeError) as caught:
         plan_for(sys, tray=True)
-    assert caught.value.code == "MeshInstallUnsupported"
+    assert caught.value.code == "NetInstallUnsupported"
     assert what in caught.value.message
 
 
@@ -898,7 +903,7 @@ def test_the_plan_as_json(unpinned) -> None:
         "root": False,
     }
     assert data["method"] == "apk"
-    assert data["packages"] == ["rvs-mesh"]
+    assert data["packages"] == ["rvs-net"]
     assert data["downloads"] == [{"url": APK_KEY_URL, "check": "its SHA-256 must be a pinned one"}]
     assert data["steps"][0] == {
         "run": [
@@ -907,8 +912,8 @@ def test_the_plan_as_json(unpinned) -> None:
             "-D",
             "-m",
             "0644",
-            "<rvs-mesh-1.rsa.pub>",
-            "/etc/apk/keys/rvs-mesh-1.rsa.pub",
+            "<rvs-net-1.rsa.pub>",
+            "/etc/apk/keys/rvs-net-1.rsa.pub",
         ]
     }
     assert data["steps"][1] == {
@@ -916,7 +921,7 @@ def test_the_plan_as_json(unpinned) -> None:
         "line": f"{BASE}/apk/stable",
         "replaces": f"{BASE}/apk/",
     }
-    assert data["missing_keys"] == ["Alpine key for the Mesh APK repository"]
+    assert data["missing_keys"] == ["Alpine key for the Private Networks APK repository"]
     archive = install_plan.plan_json(plan_for(system(GENTOO)))
     assert {
         "run": [
@@ -925,13 +930,13 @@ def test_the_plan_as_json(unpinned) -> None:
             "-D",
             "-m",
             "0644",
-            "<archive/systemd/rvs-meshd.defaults>",
-            "/etc/default/rvs-meshd",
+            "<archive/systemd/rvs-netd.defaults>",
+            "/etc/default/rvs-netd",
         ],
-        "unless_exists": "/etc/default/rvs-meshd",
+        "unless_exists": "/etc/default/rvs-netd",
     } in archive["steps"]
     write = install_plan.plan_json(plan_for(system()))["steps"][1]
-    assert write["write"] == "/etc/apt/sources.list.d/rvs-mesh.list"
+    assert write["write"] == "/etc/apt/sources.list.d/rvs-net.list"
 
 
 def test_commands_are_quoted_for_a_shell() -> None:
@@ -958,41 +963,41 @@ def queries(monkeypatch, answers: dict[str, tuple[int, str]]) -> list[list[str]]
     [
         (
             system(),
-            {"rvs-mesh": (0, "ii  0.2.0-1\n"), "rvs-mesh-tray": (1, "")},
+            {"rvs-net": (0, "ii  0.2.0-1\n"), "rvs-net-tray": (1, "")},
             install_plan.Installed("apt", "0.2.0-1", False),
         ),
-        (system(), {"rvs-mesh": (0, "rc  0.2.0-1\n")}, None),
+        (system(), {"rvs-net": (0, "rc  0.2.0-1\n")}, None),
         (
             system(FEDORA),
-            {"rvs-mesh": (0, "0.2.0-1"), "rvs-mesh-tray": (0, "0.2.0-1")},
+            {"rvs-net": (0, "0.2.0-1"), "rvs-net-tray": (0, "0.2.0-1")},
             install_plan.Installed("dnf", "0.2.0-1", True),
         ),
         (
             system(OPENSUSE),
-            {"rvs-mesh": (0, "0.2.0-1")},
+            {"rvs-net": (0, "0.2.0-1")},
             install_plan.Installed("zypper", "0.2.0-1", False),
         ),
         (
             system(ALPINE),
-            {"rvs-mesh": (0, "rvs-mesh\n")},
+            {"rvs-net": (0, "rvs-net\n")},
             install_plan.Installed("apk", None, False),
         ),
         (
             system(ARCH),
-            {"rvs-mesh": (0, "rvs-mesh 0.2.0-1\n")},
+            {"rvs-net": (0, "rvs-net 0.2.0-1\n")},
             install_plan.Installed("pacman", "0.2.0-1", False),
         ),
-        (system(GENTOO), {"rvs-mesh": (0, "")}, None),
+        (system(GENTOO), {"rvs-net": (0, "")}, None),
     ],
 )
 def test_an_installed_package_is_found(monkeypatch, tmp_path, sys, answers, found) -> None:
-    monkeypatch.setattr(install_plan, "DAEMON_PATHS", (str(tmp_path / "rvs-meshd"),))
+    monkeypatch.setattr(install_plan, "DAEMON_PATHS", (str(tmp_path / "rvs-netd"),))
     queries(monkeypatch, answers)
     assert install_plan.installed(sys) == found
 
 
 def test_an_archive_install_is_found_by_its_daemon(monkeypatch, tmp_path) -> None:
-    daemon = tmp_path / "rvs-meshd"
+    daemon = tmp_path / "rvs-netd"
     daemon.write_text("", encoding="utf-8")
     monkeypatch.setattr(install_plan, "DAEMON_PATHS", (str(daemon),))
     queries(monkeypatch, {})
@@ -1005,7 +1010,7 @@ def test_package_queries_run_read_only_tools(monkeypatch, tmp_path) -> None:
     tool.write_text('#!/bin/sh\necho "ii  0.2.0-1"\n', encoding="utf-8")
     tool.chmod(0o755)
     monkeypatch.setattr(install_plan, "SYSTEM_DIRECTORIES", (str(tmp_path),))
-    assert install_plan._query(["dpkg-query", "--show", "rvs-mesh"]) == (0, "ii  0.2.0-1\n")
+    assert install_plan._query(["dpkg-query", "--show", "rvs-net"]) == (0, "ii  0.2.0-1\n")
     assert install_plan._query(["missing-tool"]) == (127, "")
     tool.write_bytes(b"\x7fELF not really")
     assert install_plan._query(["dpkg-query"])[0] != 0
@@ -1016,16 +1021,16 @@ def test_package_queries_run_read_only_tools(monkeypatch, tmp_path) -> None:
     [
         (
             "apt",
-            "Upgrade it with: sudo apt-get update && sudo apt-get install --only-upgrade rvs-mesh",
+            "Upgrade it with: sudo apt-get update && sudo apt-get install --only-upgrade rvs-net",
         ),
-        ("dnf", "Upgrade it with: sudo dnf upgrade --refresh rvs-mesh"),
-        ("zypper", "Upgrade it with: sudo zypper refresh && sudo zypper update rvs-mesh"),
-        ("apk", "Upgrade it with: sudo apk upgrade --update-cache rvs-mesh"),
+        ("dnf", "Upgrade it with: sudo dnf upgrade --refresh rvs-net"),
+        ("zypper", "Upgrade it with: sudo zypper refresh && sudo zypper update rvs-net"),
+        ("apk", "Upgrade it with: sudo apk upgrade --update-cache rvs-net"),
         (
             "pacman",
-            f"Upgrade it with: sudo pacman -U {BASE}/arch/stable/rvs-mesh-VERSION-1-x86_64.pkg.tar.zst",
+            f"Upgrade it with: sudo pacman -U {BASE}/arch/stable/rvs-net-VERSION-1-x86_64.pkg.tar.zst",
         ),
-        ("archive", "Upgrade it with: sudo rvs-mesh update"),
+        ("archive", "Upgrade it with: sudo rvs-net update"),
     ],
 )
 def test_the_upgrade_path_goes_through_the_package_manager(found: str, line: str) -> None:
@@ -1046,16 +1051,16 @@ def test_the_upgrade_path_adds_the_tray_when_asked(monkeypatch) -> None:
         )
 
     assert lines("apt", False) == [
-        "Upgrade it with: apt-get update && apt-get install --only-upgrade rvs-mesh",
-        "Add the tray with: apt-get install rvs-mesh-tray",
+        "Upgrade it with: apt-get update && apt-get install --only-upgrade rvs-net",
+        "Add the tray with: apt-get install rvs-net-tray",
     ]
-    assert lines("dnf", True) == ["Upgrade it with: dnf upgrade --refresh rvs-mesh rvs-mesh-tray"]
-    assert lines("zypper", False)[1] == "Add the tray with: zypper install rvs-mesh-tray"
+    assert lines("dnf", True) == ["Upgrade it with: dnf upgrade --refresh rvs-net rvs-net-tray"]
+    assert lines("zypper", False)[1] == "Add the tray with: zypper install rvs-net-tray"
     assert lines("pacman", False)[1:] == [
         f"VERSION is the latest release in {BASE}/unstable/manifest.json (Arch packages come without a repository database).",
-        f"Add the tray with: pacman -U {BASE}/arch/unstable/rvs-mesh-tray-VERSION-1-x86_64.pkg.tar.zst",
+        f"Add the tray with: pacman -U {BASE}/arch/unstable/rvs-net-tray-VERSION-1-x86_64.pkg.tar.zst",
     ]
-    assert lines("dnf", False)[1] == "Add the tray with: dnf install rvs-mesh-tray"
+    assert lines("dnf", False)[1] == "Add the tray with: dnf install rvs-net-tray"
     assert len(lines("apk", False)) == 1
 
 
@@ -1092,7 +1097,7 @@ class Host:
         self.runs.append(list(argv))
         # Read what a step installs while it is still staged.
         for argument in argv:
-            if "rvs-mesh-install-" in argument and Path(argument).is_file():
+            if "rvs-net-install-" in argument and Path(argument).is_file():
                 self.staged[argv[-1]] = Path(argument).read_bytes()
         return self.exit_codes.get(len(self.runs), ChildStatus(exit_code=0))
 
@@ -1105,16 +1110,16 @@ def host(monkeypatch, tmp_path):
     return make
 
 
-def serve(mesh_env, files: dict[str, bytes]) -> None:
+def serve(net_env, files: dict[str, bytes]) -> None:
     for url, content in files.items():
-        mesh_env.code.mock.add_response(method="GET", url=url, content=content)
+        net_env.code.mock.add_response(method="GET", url=url, content=content)
 
 
-def test_install_with_apt_checks_the_key_then_runs_each_step(mesh_env, host, pinned) -> None:
+def test_install_with_apt_checks_the_key_then_runs_each_step(net_env, host, pinned) -> None:
     machine = host()
-    serve(mesh_env, {KEYRING_URL: KEYRING})
+    serve(net_env, {KEYRING_URL: KEYRING})
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 0, result.output
     assert machine.runs == [
@@ -1125,7 +1130,7 @@ def test_install_with_apt_checks_the_key_then_runs_each_step(mesh_env, host, pin
             "-m",
             "0644",
             machine.runs[0][5],
-            "/usr/share/keyrings/rvs-mesh-archive-keyring.gpg",
+            "/usr/share/keyrings/rvs-net-archive-keyring.gpg",
         ],
         [
             "/usr/bin/sudo",
@@ -1134,76 +1139,76 @@ def test_install_with_apt_checks_the_key_then_runs_each_step(mesh_env, host, pin
             "-m",
             "0644",
             machine.runs[1][5],
-            "/etc/apt/sources.list.d/rvs-mesh.list",
+            "/etc/apt/sources.list.d/rvs-net.list",
         ],
         ["/usr/bin/sudo", "/usr/bin/apt-get", "update"],
-        ["/usr/bin/sudo", "/usr/bin/apt-get", "install", "--yes", "rvs-mesh"],
-        ["/usr/bin/sudo", "/usr/bin/systemctl", "enable", "--now", "rvs-meshd"],
+        ["/usr/bin/sudo", "/usr/bin/apt-get", "install", "--yes", "rvs-net"],
+        ["/usr/bin/sudo", "/usr/bin/systemctl", "enable", "--now", "rvs-netd"],
     ]
-    assert machine.staged["/usr/share/keyrings/rvs-mesh-archive-keyring.gpg"] == KEYRING
+    assert machine.staged["/usr/share/keyrings/rvs-net-archive-keyring.gpg"] == KEYRING
     assert (
-        machine.staged["/etc/apt/sources.list.d/rvs-mesh.list"]
+        machine.staged["/etc/apt/sources.list.d/rvs-net.list"]
         == (
-            f"deb [signed-by=/usr/share/keyrings/rvs-mesh-archive-keyring.gpg] {BASE}/apt stable main\n"
+            f"deb [signed-by=/usr/share/keyrings/rvs-net-archive-keyring.gpg] {BASE}/apt stable main\n"
         ).encode()
     )
     # The staging directory is gone afterwards.
     assert not Path(machine.runs[0][5]).exists()
-    assert "Installed the Mesh client." in result.stdout
-    assert "Then join a Mesh network: rvs mesh up" in result.stdout
+    assert "Installed the Private Networks client." in result.stdout
+    assert "Then join a private network: rvs net up" in result.stdout
     assert "Step 3: sudo apt-get update" in result.stderr
 
 
-def test_install_refuses_a_key_that_is_not_pinned_before_any_step(mesh_env, host, pinned) -> None:
+def test_install_refuses_a_key_that_is_not_pinned_before_any_step(net_env, host, pinned) -> None:
     machine = host()
-    serve(mesh_env, {KEYRING_URL: key_packets(OTHER_KEY_BODY)})
+    serve(net_env, {KEYRING_URL: key_packets(OTHER_KEY_BODY)})
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 1
     assert machine.runs == []
-    assert "is not the pinned Mesh key" in result.stderr
+    assert "is not the pinned Private Networks key" in result.stderr
     assert "Nothing was installed." in result.stderr
 
 
 def test_install_without_pinned_keys_fails_closed_before_downloading(
-    mesh_env, host, unpinned
+    net_env, host, unpinned
 ) -> None:
     machine = host()
 
-    result = mesh_env.invoke("install", "--yes", root_json=True)
+    result = net_env.invoke("install", "--yes", root_json=True)
 
     assert result.exit_code == 1
     error = json.loads(result.stderr.strip().splitlines()[-1])
-    assert error["code"] == "MeshKeyNotPinned"
+    assert error["code"] == "NetKeyNotPinned"
     assert machine.runs == []
-    assert mesh_env.code.mock.get_requests() == []
+    assert net_env.code.mock.get_requests() == []
 
 
-def test_a_dry_run_downloads_and_changes_nothing(mesh_env, host, monkeypatch, unpinned) -> None:
+def test_a_dry_run_downloads_and_changes_nothing(net_env, host, monkeypatch, unpinned) -> None:
     machine = host()
     monkeypatch.setattr(installer.tempfile, "mkdtemp", lambda **_: pytest.fail("staged files"))
 
-    result = mesh_env.invoke("install", "--dry-run", "--tray")
+    result = net_env.invoke("install", "--dry-run", "--tray")
 
     assert result.exit_code == 0, result.output
     assert machine.runs == []
-    assert mesh_env.code.mock.get_requests() == []
+    assert net_env.code.mock.get_requests() == []
     assert "Then it runs, as root, through sudo:" in result.stdout
-    assert "sudo apt-get install --yes rvs-mesh rvs-mesh-tray" in result.stdout
+    assert "sudo apt-get install --yes rvs-net rvs-net-tray" in result.stdout
     assert result.stdout.endswith(
         "Afterwards:\n"
         "  Start the tray from the application menu, or: "
-        "systemctl --user enable --now rvs-mesh-tray\n"
-        "  Then join a Mesh network: rvs mesh up\n"
+        "systemctl --user enable --now rvs-net-tray\n"
+        "  Then join a private network: rvs net up\n"
     )
     assert "the install would stop before it downloads anything" in " ".join(result.stderr.split())
 
 
-def test_a_dry_run_with_pinned_keys_as_json(mesh_env, host, pinned) -> None:
+def test_a_dry_run_with_pinned_keys_as_json(net_env, host, pinned) -> None:
     host(system(FEDORA, tools=frozenset({"dnf", "rpm"})))
 
-    result = mesh_env.invoke("install", "--dry-run", root_json=True)
+    result = net_env.invoke("install", "--dry-run", root_json=True)
 
     assert result.exit_code == 0, result.output
     data = json.loads(result.stdout)
@@ -1213,35 +1218,37 @@ def test_a_dry_run_with_pinned_keys_as_json(mesh_env, host, pinned) -> None:
 
 
 @pytest.mark.parametrize(("kernel", "name"), [("windows", "Windows"), ("darwin", "macOS")])
-def test_windows_and_macos_have_no_installer_yet(mesh_env, host, kernel: str, name: str) -> None:
+def test_windows_and_macos_have_no_installer_yet(net_env, host, kernel: str, name: str) -> None:
     machine = host(System(kernel=kernel, machine="x86_64"))
 
-    result = mesh_env.invoke("install", "--dry-run")
+    result = net_env.invoke("install", "--dry-run")
 
     assert result.exit_code == 1
-    assert f"The Mesh installer is not available for {name} yet" in " ".join(result.stderr.split())
+    assert f"The Private Networks installer is not available for {name} yet" in " ".join(
+        result.stderr.split()
+    )
     assert machine.runs == []
 
 
-def test_an_installed_client_is_reported_with_its_upgrade_path(mesh_env, host, monkeypatch) -> None:
+def test_an_installed_client_is_reported_with_its_upgrade_path(net_env, host, monkeypatch) -> None:
     machine = host()
-    queries(monkeypatch, {"rvs-mesh": (0, "ii  0.2.0-1"), "rvs-mesh-tray": (1, "")})
+    queries(monkeypatch, {"rvs-net": (0, "ii  0.2.0-1"), "rvs-net-tray": (1, "")})
 
-    result = mesh_env.invoke("install", "--tray")
+    result = net_env.invoke("install", "--tray")
 
     assert result.exit_code == 0, result.output
-    assert "The Mesh client 0.2.0-1 is already installed, with apt." in result.stdout
-    assert "sudo apt-get install --only-upgrade rvs-mesh" in result.stdout
-    assert "Add the tray with: sudo apt-get install rvs-mesh-tray" in result.stdout
+    assert "The Private Networks client 0.2.0-1 is already installed, with apt." in result.stdout
+    assert "sudo apt-get install --only-upgrade rvs-net" in result.stdout
+    assert "Add the tray with: sudo apt-get install rvs-net-tray" in result.stdout
     assert machine.runs == []
-    assert mesh_env.code.mock.get_requests() == []
+    assert net_env.code.mock.get_requests() == []
 
 
-def test_an_installed_client_as_json(mesh_env, host, monkeypatch) -> None:
+def test_an_installed_client_as_json(net_env, host, monkeypatch) -> None:
     host()
-    queries(monkeypatch, {"rvs-mesh": (0, "ii  0.2.0-1"), "rvs-mesh-tray": (0, "ii  0.2.0-1")})
+    queries(monkeypatch, {"rvs-net": (0, "ii  0.2.0-1"), "rvs-net-tray": (0, "ii  0.2.0-1")})
 
-    result = mesh_env.invoke("install", root_json=True)
+    result = net_env.invoke("install", root_json=True)
 
     assert result.exit_code == 0, result.output
     data = json.loads(result.stdout)
@@ -1249,58 +1256,58 @@ def test_an_installed_client_as_json(mesh_env, host, monkeypatch) -> None:
     assert any("--only-upgrade" in line for line in data["upgrade"])
 
 
-def test_install_needs_a_confirmation(mesh_env, host, pinned) -> None:
+def test_install_needs_a_confirmation(net_env, host, pinned) -> None:
     machine = host()
 
-    result = mesh_env.invoke("install")
+    result = net_env.invoke("install")
 
     assert result.exit_code == 1
     assert "pass --yes" in result.stderr
     # Refused before any download.
-    assert mesh_env.code.mock.get_requests() == []
+    assert net_env.code.mock.get_requests() == []
 
-    serve(mesh_env, {KEYRING_URL: KEYRING})
-    mesh_env.interactive()
-    declined = mesh_env.invoke("install", input="n\n")
+    serve(net_env, {KEYRING_URL: KEYRING})
+    net_env.interactive()
+    declined = net_env.invoke("install", input="n\n")
     assert declined.exit_code == 1
     assert "Nothing was installed." in declined.stderr
     assert machine.runs == []
 
 
-def test_an_interactive_install_asks_after_showing_the_plan(mesh_env, host, pinned) -> None:
+def test_an_interactive_install_asks_after_showing_the_plan(net_env, host, pinned) -> None:
     machine = host(system(ALPINE, service="openrc"))
     machine.files["/etc/apk/repositories"] = (
         f"https://dl-cdn.alpinelinux.org/alpine/v3.23/main\n{BASE}/apk/unstable\n"
     )
-    serve(mesh_env, {APK_KEY_URL: APK_KEY})
-    mesh_env.interactive()
+    serve(net_env, {APK_KEY_URL: APK_KEY})
+    net_env.interactive()
 
-    result = mesh_env.invoke("install", input="y\n")
+    result = net_env.invoke("install", input="y\n")
 
     assert result.exit_code == 0, result.output
     assert "Run these steps?" in result.stderr
-    assert machine.staged["/etc/apk/keys/rvs-mesh-1.rsa.pub"] == APK_KEY
-    # The earlier Mesh line gives way to the new track's.
+    assert machine.staged["/etc/apk/keys/rvs-net-1.rsa.pub"] == APK_KEY
+    # The earlier Private Networks line gives way to the new track's.
     assert (
         machine.staged["/etc/apk/repositories"]
         == (f"https://dl-cdn.alpinelinux.org/alpine/v3.23/main\n{BASE}/apk/stable\n").encode()
     )
     assert [run[1:] for run in machine.runs[2:]] == [
-        ["/usr/bin/apk", "add", "--update-cache", "rvs-mesh"],
-        ["/usr/bin/rc-update", "add", "rvs-meshd", "default"],
-        ["/usr/bin/rc-service", "rvs-meshd", "start"],
+        ["/usr/bin/apk", "add", "--update-cache", "rvs-net"],
+        ["/usr/bin/rc-update", "add", "rvs-netd", "default"],
+        ["/usr/bin/rc-service", "rvs-netd", "start"],
     ]
 
 
 def test_install_with_pacman_reads_the_version_from_the_signed_manifest(
-    mesh_env, host, pinned
+    net_env, host, pinned
 ) -> None:
     machine = host(system(ARCH, root=True, user=None))
     files = release()
-    del files[f"{BASE}/stable/rvs-mesh_{VERSION}_linux_amd64.tgz"]
-    serve(mesh_env, {**files, RPM_KEY_URL: ARMORED_KEY})
+    del files[f"{BASE}/stable/rvs-net_{VERSION}_linux_amd64.tgz"]
+    serve(net_env, {**files, RPM_KEY_URL: ARMORED_KEY})
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 0, result.output
     assert machine.runs[0][:2] == ["/usr/bin/pacman-key", "--add"]
@@ -1311,81 +1318,81 @@ def test_install_with_pacman_reads_the_version_from_the_signed_manifest(
             "/usr/bin/pacman",
             "-U",
             "--noconfirm",
-            f"{BASE}/arch/stable/rvs-mesh-{VERSION}-1-x86_64.pkg.tar.zst",
+            f"{BASE}/arch/stable/rvs-net-{VERSION}-1-x86_64.pkg.tar.zst",
         ],
-        ["/usr/bin/systemctl", "enable", "--now", "rvs-meshd"],
+        ["/usr/bin/systemctl", "enable", "--now", "rvs-netd"],
     ]
     assert f"  Version:  {VERSION}" in result.stdout
 
 
-def test_install_from_the_archive_checks_it_against_the_manifest(mesh_env, host, pinned) -> None:
+def test_install_from_the_archive_checks_it_against_the_manifest(net_env, host, pinned) -> None:
     machine = host(system(GENTOO))
-    machine.existing.add("/etc/default/rvs-meshd")
-    serve(mesh_env, release())
+    machine.existing.add("/etc/default/rvs-netd")
+    serve(net_env, release())
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 0, result.output
     installed = {
         run[-1]: machine.staged.get(run[-1]) for run in machine.runs if run[1].endswith("/install")
     }
-    assert installed["/usr/sbin/rvs-meshd"] == ARCHIVE_FILES["rvs-meshd"]
-    assert installed["/usr/bin/rvs-mesh"] == ARCHIVE_FILES["rvs-mesh"]
+    assert installed["/usr/sbin/rvs-netd"] == ARCHIVE_FILES["rvs-netd"]
+    assert installed["/usr/bin/rvs-net"] == ARCHIVE_FILES["rvs-net"]
     assert (
-        installed["/etc/systemd/system/rvs-meshd.service"]
-        == ARCHIVE_FILES["systemd/rvs-meshd.service"]
+        installed["/etc/systemd/system/rvs-netd.service"]
+        == ARCHIVE_FILES["systemd/rvs-netd.service"]
     )
     # An existing settings file is kept.
-    assert "/etc/default/rvs-meshd" not in installed
-    assert "/etc/default/rvs-meshd exists; keeping it." in result.stderr
+    assert "/etc/default/rvs-netd" not in installed
+    assert "/etc/default/rvs-netd exists; keeping it." in result.stderr
     assert machine.runs[-2:] == [
         ["/usr/bin/sudo", "/usr/bin/systemctl", "daemon-reload"],
-        ["/usr/bin/sudo", "/usr/bin/systemctl", "enable", "--now", "rvs-meshd"],
+        ["/usr/bin/sudo", "/usr/bin/systemctl", "enable", "--now", "rvs-netd"],
     ]
 
 
-def test_an_archive_that_is_not_the_signed_one_is_refused(mesh_env, host, pinned) -> None:
+def test_an_archive_that_is_not_the_signed_one_is_refused(net_env, host, pinned) -> None:
     machine = host(system(GENTOO))
     files = release()
-    files[f"{BASE}/stable/rvs-mesh_{VERSION}_linux_amd64.tgz"] = tgz({"rvs-mesh": b"evil"})
-    serve(mesh_env, files)
+    files[f"{BASE}/stable/rvs-net_{VERSION}_linux_amd64.tgz"] = tgz({"rvs-net": b"evil"})
+    serve(net_env, files)
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 1
     assert "larger than expected" in result.stderr or "does not match" in result.stderr
     assert machine.runs == []
 
 
-def test_a_release_without_this_platform_is_refused(mesh_env, host, pinned) -> None:
+def test_a_release_without_this_platform_is_refused(net_env, host, pinned) -> None:
     machine = host(system(GENTOO, machine="aarch64"))
     files = release()
-    del files[f"{BASE}/stable/rvs-mesh_{VERSION}_linux_amd64.tgz"]
-    serve(mesh_env, files)
+    del files[f"{BASE}/stable/rvs-net_{VERSION}_linux_amd64.tgz"]
+    serve(net_env, files)
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 1
     assert "has no archive for linux/arm64" in result.stderr
     assert machine.runs == []
 
 
-def test_a_failed_step_stops_the_install(mesh_env, host, pinned) -> None:
+def test_a_failed_step_stops_the_install(net_env, host, pinned) -> None:
     machine = host()
     machine.exit_codes[3] = ChildStatus(exit_code=100)
-    serve(mesh_env, {KEYRING_URL: KEYRING})
+    serve(net_env, {KEYRING_URL: KEYRING})
 
-    result = mesh_env.invoke("install", "--yes", root_json=True)
+    result = net_env.invoke("install", "--yes", root_json=True)
 
     assert result.exit_code == 1
     error = json.loads(result.stderr.strip().splitlines()[-1])
-    assert error["code"] == "MeshInstallFailed"
+    assert error["code"] == "NetInstallFailed"
     assert error["message"] == "Step 3 failed: sudo apt-get update (exit status 100)."
     assert len(machine.runs) == 3
 
 
 def test_a_step_stopped_by_a_signal_ends_rvs_the_same_way(
-    mesh_env, host, pinned, monkeypatch
+    net_env, host, pinned, monkeypatch
 ) -> None:
     machine = host()
     machine.exit_codes[4] = ChildStatus(signal=2)
@@ -1395,18 +1402,18 @@ def test_a_step_stopped_by_a_signal_ends_rvs_the_same_way(
         "exit_like",
         lambda status: ended.append(status) or (_ for _ in ()).throw(SystemExit(130)),
     )
-    serve(mesh_env, {KEYRING_URL: KEYRING})
+    serve(net_env, {KEYRING_URL: KEYRING})
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 130
     assert ended == [ChildStatus(signal=2)]
     assert "Step 4 failed" in result.stderr
 
 
-def test_a_missing_program_stops_the_install(mesh_env, host, pinned, monkeypatch) -> None:
+def test_a_missing_program_stops_the_install(net_env, host, pinned, monkeypatch) -> None:
     machine = host()
-    serve(mesh_env, {KEYRING_URL: KEYRING})
+    serve(net_env, {KEYRING_URL: KEYRING})
     original = install_plan.build_plan
 
     def with_a_missing_program(*args, **kwargs):
@@ -1416,17 +1423,17 @@ def test_a_missing_program_stops_the_install(mesh_env, host, pinned, monkeypatch
 
     monkeypatch.setattr(install_plan, "build_plan", with_a_missing_program)
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 1
     assert "Step 1 needs missing, which is not installed." in result.stderr
     assert machine.runs == []
 
 
-def test_without_root_or_sudo_the_install_stops(mesh_env, host, pinned) -> None:
+def test_without_root_or_sudo_the_install_stops(net_env, host, pinned) -> None:
     machine = host(system(tools=frozenset({"apt-get", "dpkg-query"})))
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 1
     assert "needs root, and sudo is not installed" in result.stderr
@@ -1440,28 +1447,28 @@ def test_without_root_or_sudo_the_install_stops(mesh_env, host, pinned) -> None:
         ({"content": b"x" * (1024 * 1024 + 1)}, "larger than expected"),
     ],
 )
-def test_a_failed_download_installs_nothing(mesh_env, host, pinned, answer, message) -> None:
+def test_a_failed_download_installs_nothing(net_env, host, pinned, answer, message) -> None:
     machine = host()
-    mesh_env.code.mock.add_response(method="GET", url=KEYRING_URL, **answer)
+    net_env.code.mock.add_response(method="GET", url=KEYRING_URL, **answer)
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 1
     assert message in result.stderr
     assert machine.runs == []
 
 
-def test_an_unreachable_server_installs_nothing(mesh_env, host, pinned) -> None:
+def test_an_unreachable_server_installs_nothing(net_env, host, pinned) -> None:
     import httpx2
 
     machine = host()
-    mesh_env.code.mock.add_exception(httpx2.ConnectError("no route"), url=KEYRING_URL)
+    net_env.code.mock.add_exception(httpx2.ConnectError("no route"), url=KEYRING_URL)
 
-    result = mesh_env.invoke("install", "--yes", root_json=True)
+    result = net_env.invoke("install", "--yes", root_json=True)
 
     assert result.exit_code == 1
     error = json.loads(result.stderr.strip().splitlines()[-1])
-    assert error["code"] == "MeshDownloadFailed"
+    assert error["code"] == "NetDownloadFailed"
     assert error["message"] == f"Could not download {KEYRING_URL}: no route. Nothing was installed."
     assert machine.runs == []
 
@@ -1475,34 +1482,34 @@ def test_system_files_are_read_as_text(tmp_path) -> None:
     assert installer._exists(str(path))
 
 
-def test_the_packages_url_can_be_overridden(mesh_env, host, pinned, monkeypatch) -> None:
+def test_the_packages_url_can_be_overridden(net_env, host, pinned, monkeypatch) -> None:
     machine = host()
-    monkeypatch.setenv("RVS_MESH_PACKAGES_URL", "https://mirror.example.test/mesh/")
-    mesh_env.code.mock.add_response(
+    monkeypatch.setenv("RVS_NET_PACKAGES_URL", "https://mirror.example.test/net/")
+    net_env.code.mock.add_response(
         method="GET",
-        url="https://mirror.example.test/mesh/apt/rvs-mesh-archive-keyring.gpg",
+        url="https://mirror.example.test/net/apt/rvs-net-archive-keyring.gpg",
         content=KEYRING,
     )
 
-    result = mesh_env.invoke("install", "--yes")
+    result = net_env.invoke("install", "--yes")
 
     assert result.exit_code == 0, result.output
-    assert machine.staged["/etc/apt/sources.list.d/rvs-mesh.list"].endswith(
-        b"https://mirror.example.test/mesh/apt stable main\n"
+    assert machine.staged["/etc/apt/sources.list.d/rvs-net.list"].endswith(
+        b"https://mirror.example.test/net/apt stable main\n"
     )
 
 
 @pytest.mark.parametrize(
-    "value", ["http://mirror.example.test/mesh", "https://x/mesh?a=b", "file:///tmp"]
+    "value", ["http://mirror.example.test/net", "https://x/net?a=b", "file:///tmp"]
 )
-def test_the_packages_url_must_be_https(mesh_env, host, monkeypatch, value: str) -> None:
+def test_the_packages_url_must_be_https(net_env, host, monkeypatch, value: str) -> None:
     host()
-    monkeypatch.setenv("RVS_MESH_PACKAGES_URL", value)
+    monkeypatch.setenv("RVS_NET_PACKAGES_URL", value)
 
-    result = mesh_env.invoke("install", "--dry-run")
+    result = net_env.invoke("install", "--dry-run")
 
     assert result.exit_code == 2
-    assert "RVS_MESH_PACKAGES_URL must be an https:// URL" in result.stderr
+    assert "RVS_NET_PACKAGES_URL must be an https:// URL" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1512,25 +1519,25 @@ def test_the_packages_url_must_be_https(mesh_env, host, monkeypatch, value: str)
         (["--method", "yum"], 'Invalid value "yum" for --method'),
     ],
 )
-def test_options_are_checked(mesh_env, host, arguments: list[str], message: str) -> None:
+def test_options_are_checked(net_env, host, arguments: list[str], message: str) -> None:
     host()
 
-    result = mesh_env.invoke("install", *arguments)
+    result = net_env.invoke("install", *arguments)
 
     assert result.exit_code == 2
     assert message in result.stderr
 
 
-def test_the_group_help_lists_install(mesh_env) -> None:
-    result = mesh_env.invoke("--help")
+def test_the_group_help_lists_install(net_env) -> None:
+    result = net_env.invoke("--help")
 
     assert result.exit_code == 0
     assert " install " in result.stdout
-    assert "Install the Mesh client on this Linux device" in result.stdout
+    assert "Install the Private Networks client on this Linux device" in result.stdout
 
 
 def test_a_missing_client_points_to_the_installer_only_with_pinned_keys(unpinned) -> None:
-    from rvs.mesh.client_program import install_hint
+    from rvs.net.client_program import install_hint
 
-    assert "mesh install" not in install_hint("linux")
-    assert "rvs-meshd" in install_hint("linux")
+    assert "net install" not in install_hint("linux")
+    assert "rvs-netd" in install_hint("linux")

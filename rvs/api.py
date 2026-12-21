@@ -3,9 +3,9 @@
 Every API resource lives below one API generation and one owning group:
 ``/v0/platform/...`` for platform identity and sign-in, and ``/v0/{product}/...``
 for product resources such as ``/v0/artifacts/...``, ``/v0/code/...``,
-``/v0/mesh/...``, and ``/v0/secrets/...``. Command modules pass group-relative
+``/v0/net/...``, and ``/v0/secrets/...``. Command modules pass group-relative
 paths to :func:`platform_path`, :func:`artifacts_path`, :func:`code_path`, or
-:func:`mesh_path`, or segments to :func:`secrets_path`; they never spell the
+:func:`net_path`, or segments to :func:`secrets_path`; they never spell the
 version or group segments themselves.
 """
 
@@ -22,14 +22,12 @@ API_STABILITY = "unstable"
 PLATFORM_GROUP = "platform"
 ARTIFACTS_PRODUCT = "artifacts"
 CODE_PRODUCT = "code"
-MESH_PRODUCT = "mesh"
+NET_PRODUCT = "net"
 SECRETS_PRODUCT = "secrets"
 API_ROUTE_RETIRED = "ApiRouteRetired"
 COLLECTION_PAGE_LIMIT = 100
 
-_GROUPS = frozenset(
-    {PLATFORM_GROUP, ARTIFACTS_PRODUCT, CODE_PRODUCT, MESH_PRODUCT, SECRETS_PRODUCT}
-)
+_GROUPS = frozenset({PLATFORM_GROUP, ARTIFACTS_PRODUCT, CODE_PRODUCT, NET_PRODUCT, SECRETS_PRODUCT})
 _ROOT_RESOURCES = frozenset({"meta"})
 _VERSION_SEGMENT = re.compile(r"v[0-9]+(?:(?:alpha|beta)[0-9]*)?")
 _MINT_TOKEN_PATH = re.compile(
@@ -50,7 +48,7 @@ def _relative(path: str) -> str:
     if first in _GROUPS:
         raise ValueError(
             "Ravenstash API resource paths must not embed a platform or product segment; "
-            "use platform_path, artifacts_path, code_path, mesh_path, or secrets_path"
+            "use platform_path, artifacts_path, code_path, net_path, or secrets_path"
         )
     return candidate
 
@@ -85,9 +83,9 @@ def code_path(path: str) -> str:
     return _grouped(CODE_PRODUCT, path)
 
 
-def mesh_path(path: str) -> str:
-    """Return a Mesh (device networks) product resource path."""
-    return _grouped(MESH_PRODUCT, path)
+def net_path(path: str) -> str:
+    """Return a Private Networks product resource path."""
+    return _grouped(NET_PRODUCT, path)
 
 
 def secrets_path(*segments: str) -> str:
@@ -151,7 +149,7 @@ def api_url(base_url: str, path: str) -> str:
     if parts[:2] != ["", API_VERSION] or not (grouped or root_resource):
         raise ValueError(
             "Build Ravenstash API paths with api_path, platform_path, artifacts_path, "
-            "code_path, mesh_path, or secrets_path"
+            "code_path, net_path, or secrets_path"
         )
     return f"{base_url.rstrip('/')}{path}"
 

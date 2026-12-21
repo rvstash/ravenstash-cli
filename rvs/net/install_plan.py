@@ -1,4 +1,4 @@
-"""How `rvs mesh install` sees this system, picks an install method, and plans its steps.
+"""How `rvs net install` sees this system, picks an install method, and plans its steps.
 
 A plan has three parts, shown in this order before anything runs:
 
@@ -36,12 +36,12 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
 
-INSTALL_UNSUPPORTED = "MeshInstallUnsupported"
+INSTALL_UNSUPPORTED = "NetInstallUnsupported"
 
 TRACKS = ("stable", "unstable")
 METHODS = ("auto", "apt", "dnf", "zypper", "apk", "pacman", "archive")
-DAEMON = "rvs-meshd"
-CLIENT = "rvs-mesh"
+DAEMON = "rvs-netd"
+CLIENT = "rvs-net"
 # Programs run as root are looked up here only, never in the caller's PATH.
 SYSTEM_DIRECTORIES = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
 # The PATH of every program the install runs: Linux's separator, whatever
@@ -79,13 +79,13 @@ _FAMILIES = (
 )
 _USER_RE = re.compile(r"[a-z_][a-z0-9_.-]{0,31}", re.ASCII)
 _ARCHIVE_SYSTEMD_UNITS = (
-    "rvs-meshd.service",
-    "rvs-mesh-wait-online.service",
-    "rvs-mesh-online.target",
+    "rvs-netd.service",
+    "rvs-net-wait-online.service",
+    "rvs-net-online.target",
 )
 _FOREGROUND = (
-    "rvs-meshd --state=/var/lib/rvs-mesh/rvs-meshd.state "
-    "--socket=/run/rvs-mesh/rvs-meshd.sock --port=41653"
+    "rvs-netd --state=/var/lib/rvs-net/rvs-netd.state "
+    "--socket=/run/rvs-net/rvs-netd.sock --port=41653"
 )
 # Where an install from the release archive, or by hand, puts the daemon.
 DAEMON_PATHS = (f"/usr/sbin/{DAEMON}", f"/usr/bin/{DAEMON}", f"/usr/local/sbin/{DAEMON}")
@@ -120,7 +120,7 @@ METHOD_INFO = {
 
 @dataclass(frozen=True)
 class System:
-    """What `rvs mesh install` knows about this device."""
+    """What `rvs net install` knows about this device."""
 
     kernel: str
     machine: str
@@ -239,12 +239,12 @@ def check_platform(system: System) -> None:
     if system.kernel != "linux":
         name = _OS_NAMES.get(system.kernel, system.kernel or "this operating system")
         raise unsupported(
-            f"The Mesh installer is not available for {name} yet; "
-            f"{identity.COMMAND} mesh install installs the Mesh client on Linux.",
+            f"The Private Networks installer is not available for {name} yet; "
+            f"{identity.COMMAND} net install installs the Private Networks client on Linux.",
         )
     if system.arch is None:
         raise unsupported(
-            f"Mesh has no client for the {system.machine} architecture; "
+            f"Private Networks has no client for the {system.machine} architecture; "
             "it supports x86-64, 64-bit Arm, and 32-bit Arm (ARMv6 and later)."
         )
 
@@ -274,7 +274,7 @@ def choose_method(system: System, requested: str) -> MethodChoice:
         problem = _problem(system, requested)
         if problem is not None:
             raise unsupported(
-                f"{identity.COMMAND} mesh install cannot use --method {requested} here: {problem}.",
+                f"{identity.COMMAND} net install cannot use --method {requested} here: {problem}.",
                 hint="Pass --method auto to pick the method that fits this system.",
             )
         return MethodChoice(requested)
@@ -286,12 +286,14 @@ def choose_method(system: System, requested: str) -> MethodChoice:
         reason = f"{problem}, so {identity.COMMAND} installs the release archive instead"
     else:
         reason = (
-            f"{system.name} has no Mesh package repository, "
+            f"{system.name} has no Private Networks package repository, "
             f"so {identity.COMMAND} installs the release archive"
         )
     problem = _problem(system, "archive")
     if problem is not None:  # pragma: no cover - check_platform already refused it
-        raise unsupported(f"{identity.COMMAND} mesh install cannot install Mesh here: {problem}.")
+        raise unsupported(
+            f"{identity.COMMAND} net install cannot install Private Networks here: {problem}."
+        )
     return MethodChoice("archive", reason)
 
 
@@ -367,7 +369,7 @@ class Plan:
 
     @property
     def packages(self) -> list[str]:
-        return [identity.MESH_PACKAGE, *([identity.MESH_TRAY_PACKAGE] if self.tray else [])]
+        return [identity.NET_PACKAGE, *([identity.NET_TRAY_PACKAGE] if self.tray else [])]
 
 
 def _install_file(staged: str, path: str, mode: str = "0644") -> Run:
@@ -381,14 +383,14 @@ def _install_new(staged: str, path: str) -> Run:
 
 def _repo_file(base: str, track: str, *, zypper: bool) -> str:
     lines = [
-        "[rvs-mesh]",
-        "name=Ravenstash Mesh",
+        "[rvs-net]",
+        "name=Ravenstash Private Networks",
         f"baseurl={base}/rpm/{track}/$basearch",
         "enabled=1",
         *(["autorefresh=1", "type=rpm-md"] if zypper else []),
         "gpgcheck=1",
         "repo_gpgcheck=1",
-        f"gpgkey=file://{identity.MESH_RPM_KEY_PATH}",
+        f"gpgkey=file://{identity.NET_RPM_KEY_PATH}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -425,47 +427,47 @@ def _key_check() -> str:
 def _package_steps(plan: Plan, fingerprints: Sequence[str] | None) -> None:
     base, track = plan.base, plan.track
     if plan.method == "apt":
-        keyring = identity.MESH_APT_KEYRING_NAME
+        keyring = identity.NET_APT_KEYRING_NAME
         plan.fetches.append(Fetch(f"{base}/apt/{keyring}", "openpgp-key", _key_check(), keyring))
         plan.steps += [
-            _install_file(keyring, identity.MESH_APT_KEYRING_PATH),
+            _install_file(keyring, identity.NET_APT_KEYRING_PATH),
             Write(
-                identity.MESH_APT_SOURCE_PATH,
-                f"deb [signed-by={identity.MESH_APT_KEYRING_PATH}] {base}/apt {track} main\n",
+                identity.NET_APT_SOURCE_PATH,
+                f"deb [signed-by={identity.NET_APT_KEYRING_PATH}] {base}/apt {track} main\n",
             ),
             Run(("apt-get", "update")),
             Run(("apt-get", "install", "--yes", *plan.packages)),
         ]
     elif plan.method in {"dnf", "zypper"}:
-        key = identity.MESH_RPM_KEY_NAME
+        key = identity.NET_RPM_KEY_NAME
         plan.fetches.append(Fetch(f"{base}/rpm/{key}", "openpgp-key", _key_check(), key))
         plan.steps += [
-            _install_file(key, identity.MESH_RPM_KEY_PATH),
-            Run(("rpm", "--import", identity.MESH_RPM_KEY_PATH)),
+            _install_file(key, identity.NET_RPM_KEY_PATH),
+            Run(("rpm", "--import", identity.NET_RPM_KEY_PATH)),
         ]
         if plan.method == "dnf":
             plan.steps += [
-                Write(identity.MESH_DNF_REPO_PATH, _repo_file(base, track, zypper=False)),
+                Write(identity.NET_DNF_REPO_PATH, _repo_file(base, track, zypper=False)),
                 Run(("dnf", "install", "--assumeyes", *plan.packages)),
             ]
         else:
             plan.steps += [
-                Write(identity.MESH_ZYPPER_REPO_PATH, _repo_file(base, track, zypper=True)),
-                Run(("zypper", "--non-interactive", "refresh", "rvs-mesh")),
+                Write(identity.NET_ZYPPER_REPO_PATH, _repo_file(base, track, zypper=True)),
+                Run(("zypper", "--non-interactive", "refresh", "rvs-net")),
                 Run(("zypper", "--non-interactive", "install", *plan.packages)),
             ]
     elif plan.method == "apk":
-        key = identity.MESH_APK_KEY_NAME
+        key = identity.NET_APK_KEY_NAME
         plan.fetches.append(
             Fetch(f"{base}/apk/{key}", "apk-key", "its SHA-256 must be a pinned one", key)
         )
         plan.steps += [
-            _install_file(key, identity.MESH_APK_KEY_PATH),
+            _install_file(key, identity.NET_APK_KEY_PATH),
             AddLine("/etc/apk/repositories", f"{base}/apk/{track}", f"{base}/apk/"),
             Run(("apk", "add", "--update-cache", *plan.packages)),
         ]
     else:  # pacman
-        key = identity.MESH_RPM_KEY_NAME
+        key = identity.NET_RPM_KEY_NAME
         plan.fetches += [
             _manifest_fetch(plan),
             Fetch(f"{base}/rpm/{key}", "openpgp-key", _key_check(), key),
@@ -482,7 +484,7 @@ def _archive_steps(plan: Plan) -> None:
     """Add the release archive's steps, with the systemd or the OpenRC service files."""
     goarch = plan.system.arch or "amd64"
     version = plan.version or "VERSION"
-    name = f"rvs-mesh_{version}_linux_{goarch}.tgz"
+    name = f"rvs-net_{version}_linux_{goarch}.tgz"
     plan.fetches += [
         _manifest_fetch(plan),
         Fetch(
@@ -544,10 +546,11 @@ def _start_steps(plan: Plan) -> None:
         plan.steps.append(Run((CLIENT, "set", f"--operator={plan.system.user}")))
     else:
         plan.notes.append(
-            f"Let your desktop user manage Mesh from the tray: {sudo}rvs-mesh set --operator=$USER"
+            "Let your desktop user manage Private Networks from the tray: "
+            f"{sudo}rvs-net set --operator=$USER"
         )
     plan.notes.append(
-        "Start the tray from the application menu, or: systemctl --user enable --now rvs-mesh-tray"
+        "Start the tray from the application menu, or: systemctl --user enable --now rvs-net-tray"
     )
 
 
@@ -561,7 +564,7 @@ def build_plan(
     version: str | None = None,
     fingerprints: Sequence[str] | None = None,
 ) -> Plan:
-    """The plan for installing Mesh with *choice*.
+    """The plan for installing Private Networks with *choice*.
 
     *version* is the track's latest release and *fingerprints* the keys found in
     the downloaded key file; without them, the plan shows placeholders.
@@ -570,7 +573,7 @@ def build_plan(
     if tray and not METHOD_INFO[choice.method].tray:
         what = "Alpine" if choice.method == "apk" else "the release archive"
         raise unsupported(
-            f"The Mesh tray comes as a deb, rpm, or Arch package; {what} has none.",
+            f"The Private Networks tray comes as a deb, rpm, or Arch package; {what} has none.",
             hint="Install without --tray.",
         )
     if choice.method == "archive":
@@ -578,7 +581,7 @@ def build_plan(
     else:
         _package_steps(plan, fingerprints)
     _start_steps(plan)
-    plan.notes.append(f"Then join a Mesh network: {identity.COMMAND} mesh up")
+    plan.notes.append(f"Then join a private network: {identity.COMMAND} net up")
     return plan
 
 
@@ -600,7 +603,7 @@ def step_lines(step: Step, *, sudo: bool) -> list[str]:
         return [line]
     if isinstance(step, Write):
         return [f"Write {step.path}:", *(f"  {line}" for line in step.content.splitlines())]
-    return [f"Add to {step.path} (in place of an earlier Mesh line):", f"  {step.line}"]
+    return [f"Add to {step.path} (in place of an earlier Private Networks line):", f"  {step.line}"]
 
 
 def plan_lines(plan: Plan, *, next_steps: bool = False) -> list[str]:
@@ -610,7 +613,7 @@ def plan_lines(plan: Plan, *, next_steps: bool = False) -> list[str]:
         system.service or "", "no service manager running"
     )
     lines = [
-        "Ravenstash Mesh install",
+        "Ravenstash Private Networks install",
         f"  System:   {system.name}, {system.arch}, {service}",
         f"  Method:   {plan.method}, {plan.track} track",
         f"  Packages: {', '.join(plan.packages)}",
@@ -679,7 +682,7 @@ def plan_json(plan: Plan, missing_keys: Sequence[str] = ()) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Installed:
-    """The Mesh client on this device: how it was installed, and its version."""
+    """The Private Networks client on this device: how it was installed, and its version."""
 
     method: str
     version: str | None
@@ -728,13 +731,13 @@ def _package_version(method: str, package: str) -> tuple[bool, str | None]:
 
 
 def installed(system: System) -> Installed | None:
-    """The installed Mesh client, if any: by package, else by its daemon's file."""
+    """The installed Private Networks client, if any: by package, else by its daemon's file."""
     for method, tool in _QUERY_TOOL.items():
         if tool not in system.tools or (tool == "rpm" and method not in system.tools):
             continue
-        found, version = _package_version(method, identity.MESH_PACKAGE)
+        found, version = _package_version(method, identity.NET_PACKAGE)
         if found:
-            tray, _ = _package_version(method, identity.MESH_TRAY_PACKAGE)
+            tray, _ = _package_version(method, identity.NET_TRAY_PACKAGE)
             return Installed(method, version, tray)
     for path in DAEMON_PATHS:
         if os.path.exists(path):
@@ -748,7 +751,7 @@ def upgrade_lines(
     """How to upgrade an installed client, and how to add the tray when asked for."""
     sudo = "" if system.root else "sudo "
     packages = " ".join(
-        [identity.MESH_PACKAGE, *([identity.MESH_TRAY_PACKAGE] if found.tray else [])]
+        [identity.NET_PACKAGE, *([identity.NET_TRAY_PACKAGE] if found.tray else [])]
     )
 
     def arch_url(package: str) -> str:
@@ -759,8 +762,8 @@ def upgrade_lines(
         "dnf": f"{sudo}dnf upgrade --refresh {packages}",
         "zypper": f"{sudo}zypper refresh && {sudo}zypper update {packages}",
         "apk": f"{sudo}apk upgrade --update-cache {packages}",
-        "pacman": f"{sudo}pacman -U {arch_url(identity.MESH_PACKAGE)}",
-        "archive": f"{sudo}rvs-mesh update",
+        "pacman": f"{sudo}pacman -U {arch_url(identity.NET_PACKAGE)}",
+        "archive": f"{sudo}rvs-net update",
     }
     lines = [f"Upgrade it with: {commands[found.method]}"]
     if found.method == "pacman":
@@ -769,7 +772,7 @@ def upgrade_lines(
             "(Arch packages come without a repository database)."
         )
     if tray and not found.tray and METHOD_INFO[found.method].tray:
-        name = identity.MESH_TRAY_PACKAGE
+        name = identity.NET_TRAY_PACKAGE
         add = {
             "apt": f"{sudo}apt-get install {name}",
             "dnf": f"{sudo}dnf install {name}",

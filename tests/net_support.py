@@ -1,17 +1,17 @@
-"""Shared harness for `rvs mesh` tests: Mesh objects, a fake API, and a fake rvs-mesh.
+"""Shared harness for `rvs net` tests: Private Networks objects, a fake API, and a fake rvs-net.
 
-Use the ``mesh_env`` fixture (from ``conftest.py``)::
+Use the ``net_env`` fixture (from ``conftest.py``)::
 
-    def test_list(mesh_env):
-        mesh_env.add("GET", "/v0/mesh/networks", params={"limit": 100}, json=page([network()]))
-        result = mesh_env.invoke("network", "list", "--json")
+    def test_list(net_env):
+        net_env.add("GET", "/v0/net/networks", params={"limit": 100}, json=page([network()]))
+        result = net_env.invoke("list", "--json")
         assert json.loads(result.stdout) == [network()]
 
 It is ``code_env``'s isolated profile and fake API (a real
 :class:`rvs.client.ApiClient` behind ``httpx2_mock``). ``fake_client`` puts an
-``rvs-mesh`` on ``PATH`` that logs its arguments, the registration key it was
-given and that file's mode, then exits with ``FAKE_MESH_EXIT``. It answers the
-two read-only queries of ``rvs mesh up`` (``status --json --peers=false`` and
+``rvs-net`` on ``PATH`` that logs its arguments, the registration key it was
+given and that file's mode, then exits with ``FAKE_NET_EXIT``. It answers the
+two read-only queries of ``rvs net up`` (``status --json --peers=false`` and
 ``debug prefs``) with what ``daemon`` set, logged apart in ``queries``; without
 an answer, it fails as when its service is not running.
 """
@@ -31,16 +31,16 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-NETWORK_REF = "mn_23456789"
-OTHER_NETWORK_REF = "mn_3456789a"
-DEVICE_REF = "md_abcdefgh2345"
-OTHER_DEVICE_REF = "md_bcdefghi2345"
-KEY_REF = "mk_k2m3n4p5"
+NETWORK_REF = "nw_23456789"
+OTHER_NETWORK_REF = "nw_3456789a"
+DEVICE_REF = "nd_abcdefgh2345"
+OTHER_DEVICE_REF = "nd_bcdefghi2345"
+KEY_REF = "nk_k2m3n4p5"
 NAMESPACE_REF = "in_abcdefgh"
 # Made up: the registration key prefix and the 34 characters of its alphabet.
-SECRET_PREFIX = "rvs-mesh-key-"
+SECRET_PREFIX = "rvs-net-key-"
 SECRET = SECRET_PREFIX + "0123456789abcdefghijkmnpqrstuvwxyz"
-# Mesh's grammar of a write's idempotency key.
+# Private Networks' grammar of a write's idempotency key.
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:-]{16,128}")
 
 __all__ = [
@@ -54,7 +54,7 @@ __all__ = [
     "OTHER_NETWORK_REF",
     "PERSONAL_REF",
     "SECRET",
-    "MeshEnv",
+    "NetEnv",
     "device",
     "error",
     "network",
@@ -64,12 +64,12 @@ __all__ = [
 
 
 def network(name: str = "corp", *, ref: str = NETWORK_REF, **overrides: Any) -> dict[str, Any]:
-    """A network as Mesh answers it."""
+    """A network as Private Networks answers it."""
     item: dict[str, Any] = {
         "ref": ref,
         "name": name,
-        "dns_label": f"{name}-{ref.removeprefix('mn_')}",
-        "dns_domain": f"{name}-{ref.removeprefix('mn_')}.mesh.example",
+        "dns_label": f"{name}-{ref.removeprefix('nw_')}",
+        "dns_domain": f"{name}-{ref.removeprefix('nw_')}.net.example",
         "account": {"ref": ORG_REF, "handle": "acme", "type": "organization"},
         "namespace": {"ref": NAMESPACE_REF, "name": "acme", "realm": "internal"},
         "state": "active",
@@ -93,12 +93,12 @@ def network(name: str = "corp", *, ref: str = NETWORK_REF, **overrides: Any) -> 
 def device(
     name: str = "laptop", *, ref: str = DEVICE_REF, ipv4: str = "100.64.1.2", **overrides: Any
 ) -> dict[str, Any]:
-    """A device as Mesh answers it."""
+    """A device as Private Networks answers it."""
     item: dict[str, Any] = {
         "ref": ref,
         "network_ref": NETWORK_REF,
         "given_name": name,
-        "dns_name": f"{name}.corp-23456789.mesh.example",
+        "dns_name": f"{name}.corp-23456789.net.example",
         "host_name": name.upper(),
         "os": "linux",
         "client_version": "1.92.0",
@@ -125,7 +125,7 @@ def device(
 
 
 def registration_key(*, ref: str = KEY_REF, **overrides: Any) -> dict[str, Any]:
-    """A registration key as Mesh answers it (never with its secret)."""
+    """A registration key as Private Networks answers it (never with its secret)."""
     item: dict[str, Any] = {
         "ref": ref,
         "network_ref": NETWORK_REF,
@@ -150,14 +150,14 @@ FAKE_CLIENT = """\
 import json, os, stat, sys
 
 arguments = sys.argv[1:]
-query = {"status --json --peers=false": "FAKE_MESH_STATUS", "debug prefs": "FAKE_MESH_PREFS"}.get(
+query = {"status --json --peers=false": "FAKE_NET_STATUS", "debug prefs": "FAKE_NET_PREFS"}.get(
     " ".join(arguments)
 )
 if query is not None:
-    with open(os.environ["FAKE_MESH_LOG"] + ".queries", "a", encoding="utf-8") as log:
+    with open(os.environ["FAKE_NET_LOG"] + ".queries", "a", encoding="utf-8") as log:
         log.write(json.dumps(arguments) + "\\n")
     if query not in os.environ:
-        print("failed to connect to the local Mesh service", file=sys.stderr)
+        print("failed to connect to the local Private Networks service", file=sys.stderr)
         sys.exit(1)
     print(os.environ[query])
     sys.exit(0)
@@ -169,21 +169,21 @@ for argument in arguments:
         record["key_mode"] = stat.S_IMODE(os.stat(path).st_mode)
         with open(path, encoding="utf-8") as handle:
             record["key"] = handle.read()
-with open(os.environ["FAKE_MESH_LOG"], "a", encoding="utf-8") as log:
+with open(os.environ["FAKE_NET_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(record) + "\\n")
-print("rvs-mesh ran", flush=True)
-sys.exit(int(os.environ.get("FAKE_MESH_EXIT", "0")))
+print("rvs-net ran", flush=True)
+sys.exit(int(os.environ.get("FAKE_NET_EXIT", "0")))
 """
 
 
-class MeshEnv:
-    """`code_env` with `rvs mesh` commands and an optional fake ``rvs-mesh``."""
+class NetEnv:
+    """`code_env` with `rvs net` commands and an optional fake ``rvs-net``."""
 
     def __init__(self, code_env: CodeEnv) -> None:
         self.code = code_env
         self.monkeypatch = code_env.monkeypatch
         self.tmp_path = code_env.tmp_path
-        self.log = code_env.tmp_path / "rvs-mesh.log"
+        self.log = code_env.tmp_path / "rvs-net.log"
 
     def add(self, method: str, path: str, **kwargs: Any) -> None:
         self.code.add(method, path, **kwargs)
@@ -217,29 +217,29 @@ class MeshEnv:
         from rvs.cli import app
 
         argv = ["--json"] if root_json else []
-        result = runner.invoke(app, [*argv, "mesh", *args], input=input)
+        result = runner.invoke(app, [*argv, "net", *args], input=input)
         output.set_json(False)
         return result
 
     def fake_client(self, exit_code: int = 0) -> Path:
-        """Put a fake ``rvs-mesh`` first on ``PATH``; return its directory."""
-        directory = self.tmp_path / "mesh-bin"
+        """Put a fake ``rvs-net`` first on ``PATH``; return its directory."""
+        directory = self.tmp_path / "net-bin"
         directory.mkdir(exist_ok=True)
-        program = directory / "rvs-mesh"
+        program = directory / "rvs-net"
         program.write_text(f"#!{sys.executable}\n{FAKE_CLIENT}", encoding="utf-8")
         program.chmod(program.stat().st_mode | stat.S_IXUSR)
         self.monkeypatch.setenv("PATH", f"{directory}{os.pathsep}/usr/bin{os.pathsep}/bin")
-        self.monkeypatch.setenv("FAKE_MESH_LOG", str(self.log))
-        self.monkeypatch.setenv("FAKE_MESH_EXIT", str(exit_code))
+        self.monkeypatch.setenv("FAKE_NET_LOG", str(self.log))
+        self.monkeypatch.setenv("FAKE_NET_EXIT", str(exit_code))
         return directory
 
     def daemon(self, status: Any = None, prefs: Any = None) -> None:
-        """What the fake ``rvs-mesh`` prints for ``status --json`` and ``debug prefs``.
+        """What the fake ``rvs-net`` prints for ``status --json`` and ``debug prefs``.
 
         An object is printed as JSON and a string as it is; ``None`` makes the
         query fail, as when the service is not running.
         """
-        for name, answer in (("FAKE_MESH_STATUS", status), ("FAKE_MESH_PREFS", prefs)):
+        for name, answer in (("FAKE_NET_STATUS", status), ("FAKE_NET_PREFS", prefs)):
             if answer is None:
                 self.monkeypatch.delenv(name, raising=False)
             else:
@@ -247,7 +247,7 @@ class MeshEnv:
                 self.monkeypatch.setenv(name, text)
 
     def queries(self) -> list[list[str]]:
-        """The read-only queries the fake ``rvs-mesh`` answered or refused, in order."""
+        """The read-only queries the fake ``rvs-net`` answered or refused, in order."""
         path = self.log.with_name(self.log.name + ".queries")
         if not path.exists():
             return []
@@ -259,7 +259,7 @@ class MeshEnv:
         self.monkeypatch.setenv("PATH", str(empty))
 
     def runs(self) -> list[dict[str, Any]]:
-        """What the fake ``rvs-mesh`` recorded, one entry per run."""
+        """What the fake ``rvs-net`` recorded, one entry per run."""
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]

@@ -1,25 +1,25 @@
-"""`rvs mesh dns`: a network's Mesh DNS settings, and `rvs-mesh dns status`."""
+"""`rvs net dns`: a network's Private Networks DNS settings, and `rvs-net dns status`."""
 
 import json
 import os
 
 import pytest
-from mesh_support import NETWORK_REF, error, network, page
-from rvs.mesh.dns import parse_record, parse_route
+from net_support import NETWORK_REF, error, network, page
+from rvs.net.dns import parse_record, parse_route
 
 
 POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX programs")
-NETWORKS = "/v0/mesh/networks"
+NETWORKS = "/v0/net/networks"
 DNS = f"{NETWORKS}/{NETWORK_REF}/dns"
 
 
 def dns_settings(**overrides):
-    """A network's Mesh DNS settings as Mesh answers them."""
+    """A network's Private Networks DNS settings as Private Networks answers them."""
     item = {
         "network_ref": NETWORK_REF,
         "version": 4,
         "label": "amber-falcon",
-        "domain": "amber-falcon.mesh.example",
+        "domain": "amber-falcon.net.example",
         "label_changeable": True,
         "label_changed_at": None,
         "enabled": True,
@@ -56,9 +56,9 @@ def test_routes_and_records_parse() -> None:
 # ── get ──────────────────────────────────────────────────────────────────────
 
 
-def test_get_shows_the_settings_routes_and_records(mesh_env) -> None:
-    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
-    mesh_env.add(
+def test_get_shows_the_settings_routes_and_records(net_env) -> None:
+    net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+    net_env.add(
         "GET",
         DNS,
         json=dns_settings(
@@ -69,38 +69,38 @@ def test_get_shows_the_settings_routes_and_records(mesh_env) -> None:
         ),
     )
 
-    result = mesh_env.invoke("dns", "get")
+    result = net_env.invoke("dns", "get")
 
     assert result.exit_code == 0, result.output
     for text in (
         "amber-falcon",
         "change it once",
-        "DEVICE.amber-falcon.mesh.example",
+        "DEVICE.amber-falcon.net.example",
         "9.9.9.9 (fallbacks)",
         "corp.example",
         "100.64.0.2:5353",
-        "db.amber-falcon.mesh.example",
+        "db.amber-falcon.net.example",
         "100.64.0.9",
     ):
         assert text in result.stdout, text
 
 
-def test_get_prints_the_servers_object_as_json(mesh_env) -> None:
+def test_get_prints_the_servers_object_as_json(net_env) -> None:
     settings = dns_settings(
         enabled=False, label_changeable=False, label_changed_at="2026-12-10T00:00:00Z"
     )
-    mesh_env.add("GET", DNS, json=settings)
+    net_env.add("GET", DNS, json=settings)
 
-    result = mesh_env.invoke("dns", "get", "--network", NETWORK_REF, "--json")
+    result = net_env.invoke("dns", "get", "--network", NETWORK_REF, "--json")
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == settings
     # A network reference needs no lookup.
-    assert not mesh_env.requests("GET", NETWORKS)
+    assert not net_env.requests("GET", NETWORKS)
 
 
-def test_get_says_when_mesh_dns_is_off_and_the_label_changed(mesh_env) -> None:
-    mesh_env.add(
+def test_get_says_when_net_dns_is_off_and_the_label_changed(net_env) -> None:
+    net_env.add(
         "GET",
         DNS,
         json=dns_settings(
@@ -112,18 +112,18 @@ def test_get_says_when_mesh_dns_is_off_and_the_label_changed(mesh_env) -> None:
         ),
     )
 
-    result = mesh_env.invoke("dns", "get", "--network", NETWORK_REF)
+    result = net_env.invoke("dns", "get", "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
-    assert "off (devices get no Mesh DNS settings)" in result.stdout
+    assert "off (devices get no Private Networks DNS settings)" in result.stdout
     assert "changed 2026-12-10" in result.stdout
     assert "1.1.1.1" in result.stdout and "fallbacks" not in result.stdout
 
 
-def test_get_without_resolvers_keeps_each_devices_own(mesh_env) -> None:
-    mesh_env.add("GET", DNS, json=dns_settings(label_changeable=False))
+def test_get_without_resolvers_keeps_each_devices_own(net_env) -> None:
+    net_env.add("GET", DNS, json=dns_settings(label_changeable=False))
 
-    result = mesh_env.invoke("dns", "get", "--network", NETWORK_REF)
+    result = net_env.invoke("dns", "get", "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
     assert "none (each device's own)" in result.stdout
@@ -133,26 +133,24 @@ def test_get_without_resolvers_keeps_each_devices_own(mesh_env) -> None:
 # ── labels ───────────────────────────────────────────────────────────────────
 
 
-def test_labels_lists_free_labels(mesh_env) -> None:
-    mesh_env.add(
-        "GET", f"{DNS}/label-suggestions", json={"labels": ["quiet-harbor", "azure-otter"]}
-    )
+def test_labels_lists_free_labels(net_env) -> None:
+    net_env.add("GET", f"{DNS}/label-suggestions", json={"labels": ["quiet-harbor", "azure-otter"]})
 
-    result = mesh_env.invoke("dns", "labels", "--network", NETWORK_REF)
+    result = net_env.invoke("dns", "labels", "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
     assert "quiet-harbor" in result.stdout and "azure-otter" in result.stdout
-    assert "rvs mesh dns set --label" in result.stderr
+    assert "rvs net dns set --label" in result.stderr
 
 
-def test_labels_as_json_and_when_none_are_free(mesh_env) -> None:
-    mesh_env.add("GET", f"{DNS}/label-suggestions", json={"labels": ["quiet-harbor"]})
-    result = mesh_env.invoke("dns", "labels", "--network", NETWORK_REF, root_json=True)
+def test_labels_as_json_and_when_none_are_free(net_env) -> None:
+    net_env.add("GET", f"{DNS}/label-suggestions", json={"labels": ["quiet-harbor"]})
+    result = net_env.invoke("dns", "labels", "--network", NETWORK_REF, root_json=True)
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {"labels": ["quiet-harbor"]}
 
-    mesh_env.add("GET", f"{DNS}/label-suggestions", json={"labels": []})
-    result = mesh_env.invoke("dns", "labels", "--network", NETWORK_REF)
+    net_env.add("GET", f"{DNS}/label-suggestions", json={"labels": []})
+    result = net_env.invoke("dns", "labels", "--network", NETWORK_REF)
     assert result.exit_code == 0, result.output
     assert "No free labels" in result.stderr
 
@@ -160,12 +158,12 @@ def test_labels_as_json_and_when_none_are_free(mesh_env) -> None:
 # ── set ──────────────────────────────────────────────────────────────────────
 
 
-def test_set_sends_only_what_changes(mesh_env) -> None:
+def test_set_sends_only_what_changes(net_env) -> None:
     changed = dns_settings(override_local_dns=True, resolvers=["9.9.9.9", "1.1.1.1"], version=5)
-    mesh_env.add("GET", DNS, json=dns_settings())
-    mesh_env.add("PATCH", DNS, json=changed)
+    net_env.add("GET", DNS, json=dns_settings())
+    net_env.add("PATCH", DNS, json=changed)
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "dns",
         "set",
         "--network",
@@ -189,7 +187,7 @@ def test_set_sends_only_what_changes(mesh_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.write_json("PATCH", DNS) == {
+    assert net_env.write_json("PATCH", DNS) == {
         "expected_version": 4,
         "label": "quiet-harbor",
         "enabled": True,
@@ -202,14 +200,14 @@ def test_set_sends_only_what_changes(mesh_env) -> None:
             {"name": "db", "type": "AAAA", "value": "fdd2:10c2:5cbe:1::9"},
         ],
     }
-    assert f"Changed the Mesh DNS settings of {NETWORK_REF}" in result.stdout
+    assert f"Changed the Private Networks DNS settings of {NETWORK_REF}" in result.stdout
 
 
-def test_set_clears_lists_and_turns_mesh_dns_off(mesh_env) -> None:
-    mesh_env.add("GET", DNS, json=dns_settings(version=9))
-    mesh_env.add("PATCH", DNS, json=dns_settings(enabled=False, version=10))
+def test_set_clears_lists_and_turns_net_dns_off(net_env) -> None:
+    net_env.add("GET", DNS, json=dns_settings(version=9))
+    net_env.add("PATCH", DNS, json=dns_settings(enabled=False, version=10))
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "dns",
         "set",
         "--network",
@@ -224,7 +222,7 @@ def test_set_clears_lists_and_turns_mesh_dns_off(mesh_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.write_json("PATCH", DNS) == {
+    assert net_env.write_json("PATCH", DNS) == {
         "expected_version": 9,
         "enabled": False,
         "override_local_dns": False,
@@ -249,12 +247,12 @@ def test_set_clears_lists_and_turns_mesh_dns_off(mesh_env) -> None:
         (("--record", "=1.2.3.4"), "NAME=ADDRESS"),
     ],
 )
-def test_set_usage_errors_send_nothing(mesh_env, arguments, message) -> None:
-    result = mesh_env.invoke("dns", "set", "--network", NETWORK_REF, *arguments)
+def test_set_usage_errors_send_nothing(net_env, arguments, message) -> None:
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, *arguments)
 
     assert result.exit_code == 2, result.output
     assert message in result.stderr
-    assert not mesh_env.requests()
+    assert not net_env.requests()
 
 
 # ── Refusals ─────────────────────────────────────────────────────────────────
@@ -286,16 +284,16 @@ def test_set_usage_errors_send_nothing(mesh_env, arguments, message) -> None:
         ({"reason": "dns_duplicate_route"}, "not valid", "--route domain once"),
     ],
 )
-def test_dns_validation_errors_get_a_hint(mesh_env, details, shown, hint) -> None:
-    mesh_env.add("GET", DNS, json=dns_settings())
-    mesh_env.add(
+def test_dns_validation_errors_get_a_hint(net_env, details, shown, hint) -> None:
+    net_env.add("GET", DNS, json=dns_settings())
+    net_env.add(
         "PATCH",
         DNS,
         status=422,
         json=error("ValidationFailed", "The request is not valid.", details),
     )
 
-    result = mesh_env.invoke("dns", "set", "--network", NETWORK_REF, "--resolver", "x")
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--resolver", "x")
 
     assert result.exit_code == 1
     assert shown in result.stderr
@@ -305,93 +303,91 @@ def test_dns_validation_errors_get_a_hint(mesh_env, details, shown, hint) -> Non
 @pytest.mark.parametrize(
     ("code", "details", "hint"),
     [
-        ("NameConflict", {"reason": "dns_label"}, "rvs mesh dns labels"),
+        ("NameConflict", {"reason": "dns_label"}, "rvs net dns labels"),
         ("NameConflict", {"reason": "device_name"}, "rename one of them"),
         ("DnsLabelAlreadyChanged", None, "changes only once"),
     ],
 )
-def test_label_and_name_conflicts_get_a_hint(mesh_env, code, details, hint) -> None:
-    mesh_env.add("GET", DNS, json=dns_settings())
-    mesh_env.add("PATCH", DNS, status=409, json=error(code, "Refused by Mesh.", details))
+def test_label_and_name_conflicts_get_a_hint(net_env, code, details, hint) -> None:
+    net_env.add("GET", DNS, json=dns_settings())
+    net_env.add("PATCH", DNS, status=409, json=error(code, "Refused by Private Networks.", details))
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "dns", "set", "--network", NETWORK_REF, "--label", "quiet-harbor", root_json=True
     )
 
     assert result.exit_code == 1
     envelope = _envelope(result)
     assert envelope["code"] == code
-    assert envelope["message"] == "Refused by Mesh."
+    assert envelope["message"] == "Refused by Private Networks."
     assert hint in envelope["hint"]
 
 
-def test_other_name_conflicts_keep_the_server_answer(mesh_env) -> None:
-    mesh_env.add("GET", DNS, json=dns_settings())
-    mesh_env.add(
-        "PATCH", DNS, status=409, json=error("NameConflict", "The name is already in use.")
-    )
+def test_other_name_conflicts_keep_the_server_answer(net_env) -> None:
+    net_env.add("GET", DNS, json=dns_settings())
+    net_env.add("PATCH", DNS, status=409, json=error("NameConflict", "The name is already in use."))
 
-    result = mesh_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", root_json=True)
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", root_json=True)
 
     assert result.exit_code == 1
     assert _envelope(result)["code"] == "NameConflict"
 
 
-def test_a_change_made_meanwhile_is_refused_with_a_hint(mesh_env) -> None:
-    mesh_env.add("GET", DNS, json=dns_settings(version=7))
-    mesh_env.add(
+def test_a_change_made_meanwhile_is_refused_with_a_hint(net_env) -> None:
+    net_env.add("GET", DNS, json=dns_settings(version=7))
+    net_env.add(
         "PATCH",
         DNS,
         status=409,
         json=error("DnsVersionConflict", "The DNS settings changed since you read them."),
     )
 
-    result = mesh_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", root_json=True)
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", root_json=True)
 
     assert result.exit_code == 1
-    assert mesh_env.write_json("PATCH", DNS) == {"expected_version": 7, "enabled": False}
+    assert net_env.write_json("PATCH", DNS) == {"expected_version": 7, "enabled": False}
     envelope = _envelope(result)
     assert envelope["code"] == "DnsVersionConflict"
-    assert "rvs mesh dns get" in envelope["hint"]
+    assert "rvs net dns get" in envelope["hint"]
 
 
-def test_settings_without_a_version_are_an_invalid_response(mesh_env) -> None:
+def test_settings_without_a_version_are_an_invalid_response(net_env) -> None:
     settings = dns_settings()
     del settings["version"]
-    mesh_env.add("GET", DNS, json=settings)
+    net_env.add("GET", DNS, json=settings)
 
-    result = mesh_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", root_json=True)
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", root_json=True)
 
     assert result.exit_code == 1
     assert _envelope(result)["code"] == "InvalidResponse"
-    assert not mesh_env.requests("PATCH")
+    assert not net_env.requests("PATCH")
 
 
 # ── status ───────────────────────────────────────────────────────────────────
 
 
 @POSIX
-def test_status_runs_rvs_mesh_dns_status_with_every_argument(mesh_env) -> None:
-    mesh_env.fake_client(exit_code=4)
+def test_status_runs_rvs_net_dns_status_with_every_argument(net_env) -> None:
+    net_env.fake_client(exit_code=4)
 
-    result = mesh_env.invoke("dns", "status", "--all", "--json", "--help")
+    result = net_env.invoke("dns", "status", "--all", "--json", "--help")
 
     assert result.exit_code == 4
-    assert mesh_env.runs() == [{"arguments": ["dns", "status", "--all", "--json", "--help"]}]
-    assert not mesh_env.requests()
+    assert net_env.runs() == [{"arguments": ["dns", "status", "--all", "--json", "--help"]}]
+    assert not net_env.requests()
 
 
-def test_status_needs_rvs_mesh(mesh_env) -> None:
-    mesh_env.no_client()
+def test_status_needs_rvs_net(net_env) -> None:
+    net_env.no_client()
 
-    result = mesh_env.invoke("dns", "status")
+    result = net_env.invoke("dns", "status")
 
     assert result.exit_code == 1
-    assert "rvs-mesh is not installed" in result.stderr
+    assert "rvs-net is not installed" in result.stderr
 
 
-def test_the_dns_group_lists_its_commands(mesh_env) -> None:
-    result = mesh_env.invoke("dns", "--help")
+def test_the_dns_group_lists_its_commands(net_env) -> None:
+    result = net_env.invoke("dns", "--help")
 
     assert result.exit_code == 0
     for name in ("get", "set", "labels", "status"):

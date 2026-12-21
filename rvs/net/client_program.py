@@ -1,25 +1,25 @@
-"""Finding and running ``rvs-mesh``, the command-line program of the Mesh client.
+"""Finding and running ``rvs-net``, the command-line program of the client.
 
-``rvs-mesh`` runs through the shared process runner (:mod:`rvs.subprocesses`),
+``rvs-net`` runs through the shared process runner (:mod:`rvs.subprocesses`),
 as every wrapped tool does: it stays in the terminal's foreground job, signals
 reach it once, and its exit status (or the signal that ended it) becomes
 ``rvs``'s own. It gets the environment of a wrapped tool, without the
 credentials ``rvs`` signs in with.
 
-``rvs mesh up`` hands ``rvs-mesh up`` its one-use registration key as
+``rvs net up`` hands ``rvs-net up`` its one-use registration key as
 ``--auth-key=file:PATH``, and the network's control server as
 ``--login-server`` unless the arguments name one: the key is never on a command line, where other
 local users could read it, nor in the environment. The file is readable by its
-owner only, and is removed when ``rvs-mesh`` ends, also when a signal stops it.
+owner only, and is removed when ``rvs-net`` ends, also when a signal stops it.
 
-Before it mints a key, ``rvs mesh up`` asks the Mesh service what this device
-is signed in to (:func:`current_sign_in`): ``rvs-mesh status --json`` for its
-state, network, and node key, and ``rvs-mesh debug prefs`` for its control
+Before it mints a key, ``rvs net up`` asks the client's service what this device
+is signed in to (:func:`current_sign_in`): ``rvs-net status --json`` for its
+state, network, and node key, and ``rvs-net debug prefs`` for its control
 server. Both only read; an answer that is missing, unreadable, or incomplete
 means that a new key is needed, as before.
 
-When ``rvs-mesh`` is missing, the hint says how to install the client on this
-operating system: ``rvs mesh install`` on Linux once this build pins the Mesh
+When ``rvs-net`` is missing, the hint says how to install the client on this
+operating system: ``rvs net install`` on Linux once this build pins the client's
 keys, else the client package installed by hand; the portable client on
 Windows. macOS has no client yet.
 """
@@ -47,7 +47,7 @@ from ..subprocesses import (
     spawn_and_wait,
     terminate_after_cleanup,
 )
-from .errors import MESH_CLIENT_NOT_FOUND, CodeError
+from .errors import NET_CLIENT_NOT_FOUND, CodeError
 
 
 if TYPE_CHECKING:
@@ -56,14 +56,14 @@ if TYPE_CHECKING:
     import typer
 
 
-CLIENT_PROGRAM = "rvs-mesh"
-CLIENT_SERVICE = "rvs-meshd"
+CLIENT_PROGRAM = "rvs-net"
+CLIENT_SERVICE = "rvs-netd"
 # Where the portable Windows client lives.
-WINDOWS_CLIENT_FOLDER = r"%LOCALAPPDATA%\Ravenstash\Mesh"
-_GET_THE_CLIENT = "Mesh is in private beta; Ravenstash support gives you the client."
+WINDOWS_CLIENT_FOLDER = r"%LOCALAPPDATA%\Ravenstash\Private Networks"
+_GET_THE_CLIENT = "Private Networks is in private beta; Ravenstash support gives you the client."
 INSTALLER_HINT = (
-    f"Install the Ravenstash Mesh client ({CLIENT_PROGRAM} and its service, {CLIENT_SERVICE}) "
-    f"with `{COMMAND} mesh install`, then run this command again."
+    f"Install the Ravenstash Private Networks client ({CLIENT_PROGRAM} and its service, "
+    f"{CLIENT_SERVICE}) with `{COMMAND} net install`, then run this command again."
 )
 LINUX_HINT = (
     f"{_GET_THE_CLIENT} Install its package ({CLIENT_PROGRAM}, with its service {CLIENT_SERVICE}) "
@@ -75,16 +75,16 @@ WINDOWS_HINT = (
     f"Start {CLIENT_SERVICE}.exe as an administrator (it needs that only to create its "
     "network adapter), then run this command again."
 )
-MACOS_HINT = "The Ravenstash Mesh client is not available for macOS yet."
-# The options of `rvs-mesh up` that carry a registration key, and the control server.
+MACOS_HINT = "The Ravenstash Private Networks client is not available for macOS yet."
+# The options of `rvs-net up` that carry a registration key, and the control server.
 _KEY_OPTIONS = frozenset({"-auth-key", "--auth-key", "-authkey", "--authkey"})
 _LOGIN_SERVER_OPTIONS = frozenset({"-login-server", "--login-server"})
 _REAUTH_OPTIONS = frozenset({"-force-reauth", "--force-reauth"})
-# The values that turn off a boolean option of `rvs-mesh` (Go's strconv.ParseBool).
+# The values that turn off a boolean option of `rvs-net` (Go's strconv.ParseBool).
 _FALSE_VALUES = frozenset({"0", "f", "F", "false", "FALSE", "False"})
 # An http(s) origin without a path, as the server names its control server.
 _CONTROL_URL_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?", re.ASCII)
-# What `rvs mesh up` reads from the Mesh service before it mints a key.
+# What `rvs net up` reads from the client's service before it mints a key.
 STATUS_QUERY = ("status", "--json", "--peers=false")
 PREFS_QUERY = ("debug", "prefs")
 _QUERY_TIMEOUT_SECONDS = 15.0
@@ -93,7 +93,7 @@ _SIGNED_IN_STATES = frozenset({"Running", "Starting", "Stopped"})
 
 
 def _installer_works() -> bool:
-    """Whether this build pins a key that `rvs mesh install` can install with."""
+    """Whether this build pins a key that `rvs net install` can install with."""
     from . import install_trust
 
     kinds = (install_trust.OPENPGP, install_trust.APK, install_trust.RELEASE_ROOTS)
@@ -101,7 +101,7 @@ def _installer_works() -> bool:
 
 
 def install_hint(platform: str | None = None) -> str:
-    """How to install the Mesh client on *platform* (``sys.platform`` by default)."""
+    """How to install the Private Networks client on *platform* (``sys.platform`` by default)."""
     platform = sys.platform if platform is None else platform
     if platform == "win32":
         return WINDOWS_HINT
@@ -113,12 +113,12 @@ def install_hint(platform: str | None = None) -> str:
 
 
 def client_program() -> str:
-    """The absolute path of ``rvs-mesh`` on ``PATH``; stop when it is missing."""
+    """The absolute path of ``rvs-net`` on ``PATH``; stop when it is missing."""
     program = find_program(CLIENT_PROGRAM)
     if program is None:
         raise CodeError(
             f"{CLIENT_PROGRAM} is not installed, or not on PATH.",
-            code=MESH_CLIENT_NOT_FOUND,
+            code=NET_CLIENT_NOT_FOUND,
             hint=install_hint(),
         )
     return program
@@ -127,7 +127,7 @@ def client_program() -> str:
 def control_url(answer: dict[str, Any]) -> str | None:
     """The control server a new registration key's answer names, if any.
 
-    It goes to ``rvs-mesh up`` as ``--login-server``; anything but an http(s)
+    It goes to ``rvs-net up`` as ``--login-server``; anything but an http(s)
     origin without a path is refused.
     """
     value = answer.get("control_url")
@@ -154,17 +154,17 @@ def _passes(arguments: Sequence[str], options: frozenset[str]) -> bool:
 
 
 def passes_a_key(arguments: Sequence[str]) -> bool:
-    """Whether *arguments* give ``rvs-mesh up`` a registration key of their own."""
+    """Whether *arguments* give ``rvs-net up`` a registration key of their own."""
     return _passes(arguments, _KEY_OPTIONS)
 
 
 def passes_a_login_server(arguments: Sequence[str]) -> bool:
-    """Whether *arguments* give ``rvs-mesh up`` a control server of their own."""
+    """Whether *arguments* give ``rvs-net up`` a control server of their own."""
     return _passes(arguments, _LOGIN_SERVER_OPTIONS)
 
 
 def given_login_server(arguments: Sequence[str]) -> str | None:
-    """The control server *arguments* give ``rvs-mesh up``, the last one when several do."""
+    """The control server *arguments* give ``rvs-net up``, the last one when several do."""
     value = None
     index = 0
     while index < len(arguments) and arguments[index] != "--":
@@ -182,9 +182,9 @@ def given_login_server(arguments: Sequence[str]) -> str | None:
 
 
 def forces_reauth(arguments: Sequence[str]) -> bool:
-    """Whether *arguments* make ``rvs-mesh up`` sign in again (``--force-reauth``).
+    """Whether *arguments* make ``rvs-net up`` sign in again (``--force-reauth``).
 
-    As in ``rvs-mesh``, ``--force-reauth=false`` turns it off and the last one counts.
+    As in ``rvs-net``, ``--force-reauth=false`` turns it off and the last one counts.
     """
     forced = False
     for argument in arguments:
@@ -210,7 +210,7 @@ def dns_domain(value: object) -> str | None:
 
 @dataclass(frozen=True)
 class SignIn:
-    """What the Mesh service reports about this device's sign-in."""
+    """What the client's service reports about this device's sign-in."""
 
     # The DNS domain of the network the device is signed in to (see dns_domain).
     domain: str
@@ -257,7 +257,7 @@ def _key_expired(self_status: dict[str, Any], now: datetime) -> bool:
 
 
 def current_sign_in(program: str, *, now: datetime | None = None) -> SignIn | None:
-    """This device's sign-in, when the Mesh service reports one it can use as it is.
+    """This device's sign-in, when the client's service reports one it can use as it is.
 
     ``None`` whenever a new registration key is needed or the answers cannot
     tell: the service is not running or answers something else; the device
@@ -285,12 +285,12 @@ def current_sign_in(program: str, *, now: datetime | None = None) -> SignIn | No
     return SignIn(domain=domain, control_url=control)
 
 
-# Where a command keeps the arguments it passes to ``rvs-mesh`` unchanged.
-FORWARDED_KEY = "rvs_mesh_forwarded"
+# Where a command keeps the arguments it passes to ``rvs-net`` unchanged.
+FORWARDED_KEY = "rvs_net_forwarded"
 
 
 class ForwardCommand(TyperCommand):
-    """A command whose every argument goes to ``rvs-mesh`` unchanged (:func:`forwarded`)."""
+    """A command whose every argument goes to ``rvs-net`` unchanged (:func:`forwarded`)."""
 
     def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
         ctx.meta[FORWARDED_KEY] = list(args)
@@ -298,7 +298,7 @@ class ForwardCommand(TyperCommand):
 
 
 def forwarded(ctx: typer.Context) -> list[str]:
-    """The arguments a command passes to ``rvs-mesh`` unchanged."""
+    """The arguments a command passes to ``rvs-net`` unchanged."""
     return list(ctx.meta.get(FORWARDED_KEY, []))
 
 
@@ -312,7 +312,7 @@ def run(program: str, arguments: Sequence[str]) -> None:
 @contextmanager
 def key_file(secret: str) -> Iterator[Path]:
     """A file that holds *secret*, readable by its owner only, removed on exit."""
-    directory = Path(tempfile.mkdtemp(prefix="rvs-mesh-"))
+    directory = Path(tempfile.mkdtemp(prefix="rvs-net-"))
     try:
         path = directory / "auth-key"
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -326,7 +326,7 @@ def key_file(secret: str) -> Iterator[Path]:
 def run_up(
     program: str, secret: str, arguments: Sequence[str], *, login_server: str | None = None
 ) -> None:
-    """Run ``rvs-mesh up`` with the registration key *secret* and *arguments*.
+    """Run ``rvs-net up`` with the registration key *secret* and *arguments*.
 
     *login_server*, when given, goes first as ``--login-server``.
     """

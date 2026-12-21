@@ -1,15 +1,15 @@
-"""`rvs mesh route`: a Mesh network's subnet routes and exit nodes.
+"""`rvs net route`: a private network's subnet routes and exit nodes.
 
-A device offers the networks behind it as subnet routes (``rvs-mesh set
+A device offers the networks behind it as subnet routes (``rvs-net set
 --advertise-routes=10.1.0.0/24``) and offers to send other devices' internet
 traffic as an exit node (``--advertise-exit-node``). A route carries traffic
-only while its device advertises it and it is approved, by a Mesh Admin or by
+only while its device advertises it and it is approved, by a Network Admin or by
 the policy's ``autoApprovers``; the access policy decides who may use it. When
 several devices advertise one route, one serves it and the others stand by.
 
 ``list`` shows the routes and exit nodes of the devices you see: every device
-for Mesh Admins, your own otherwise. ``approve`` and ``revoke`` change one
-device's approvals (Mesh Admins). An approval may come before the device
+for Network Admins, your own otherwise. ``approve`` and ``revoke`` change one
+device's approvals (Network Admins). An approval may come before the device
 advertises the route. Revoking an advertised route keeps the policy from
 approving it again until the device stops advertising it.
 """
@@ -37,11 +37,11 @@ from .context import (
     write,
 )
 from .device import device_argument
-from .errors import UsageError, mesh_command
+from .errors import UsageError, net_command
 
 
 app = CodeTyper(
-    name="route", help="Approve and revoke a Mesh network's subnet routes and exit nodes."
+    name="route", help="Approve and revoke a private network's subnet routes and exit nodes."
 )
 
 EXIT_NODE = "the exit node"
@@ -150,15 +150,15 @@ def _change(
     if not prefixes and not exit_node:
         raise UsageError(
             f"Nothing to {verb}: pass a ROUTE, --exit-node, or both.",
-            hint=f"For example: {COMMAND} mesh route {verb} {device} 10.1.0.0/24",
+            hint=f"For example: {COMMAND} net route {verb} {device} 10.1.0.0/24",
         )
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    network_ref = resolve_network(mesh, network, fetch=False)["ref"]
-    # The answer names the device: an md_... ID needs no read first.
-    found = resolve_device(mesh, network_ref, device, fetch=False)
+    net = context(profile, account)
+    network_ref = resolve_network(net, network, fetch=False)["ref"]
+    # The answer names the device: an nd_... ID needs no read first.
+    found = resolve_device(net, network_ref, device, fetch=False)
     changed = write(
-        mesh,
+        net,
         "POST",
         network_path(network_ref, "devices", found["ref"], "routes", verb),
         {"routes": prefixes, "exit_node": exit_node},
@@ -173,18 +173,18 @@ def _change(
 
 
 @app.command("list")
-@mesh_command
+@net_command
 def route_list(
     network: str | None = network_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """List a network's subnet routes and exit nodes: every device's for Mesh Admins."""
+    """List a network's subnet routes and exit nodes: every device's for Network Admins."""
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    network_ref = resolve_network(mesh, network, fetch=False)["ref"]
-    items = list_all(mesh, network_path(network_ref, "routes"))
+    net = context(profile, account)
+    network_ref = resolve_network(net, network, fetch=False)["ref"]
+    items = list_all(net, network_path(network_ref, "routes"))
     if as_json:
         render.print_json(items)
         return
@@ -193,7 +193,7 @@ def route_list(
     if not routes and not exit_nodes:
         output.note(
             "No subnet routes or exit nodes. A device advertises them with "
-            "`rvs-mesh set --advertise-routes=CIDR[,CIDR]` or `--advertise-exit-node`."
+            "`rvs-net set --advertise-routes=CIDR[,CIDR]` or `--advertise-exit-node`."
         )
         return
     if routes:
@@ -203,7 +203,7 @@ def route_list(
 
 
 @app.command("approve")
-@mesh_command
+@net_command
 def route_approve(
     device: str = device_argument(),
     routes: list[str] | None = _routes_argument(),
@@ -213,7 +213,7 @@ def route_approve(
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Approve a device's subnet routes or exit node (Mesh Admins).
+    """Approve a device's subnet routes or exit node (Network Admins).
 
     A route carries traffic while the device advertises it and it is approved;
     you may approve it before the device advertises it.
@@ -222,7 +222,7 @@ def route_approve(
 
 
 @app.command("revoke")
-@mesh_command
+@net_command
 def route_revoke(
     device: str = device_argument(),
     routes: list[str] | None = _routes_argument(),
@@ -232,7 +232,7 @@ def route_revoke(
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Revoke a device's subnet routes or exit node (Mesh Admins).
+    """Revoke a device's subnet routes or exit node (Network Admins).
 
     While the device still advertises a revoked route, the policy's
     autoApprovers do not approve it again.

@@ -1,12 +1,13 @@
-"""`rvs mesh dns`: a network's Mesh DNS settings, and this device's DNS.
+"""`rvs net dns`: a network's Private Networks DNS settings, and this device's DNS.
 
-Mesh names devices ``DEVICE.LABEL.<Mesh domain>``, where the network's label is
-two random words that a Mesh Admin may change once. ``get`` shows a network's
-Mesh DNS settings and ``set`` changes them through the Ravenstash API: any Mesh
-role reads them, Mesh Admins change them. ``set`` reads the settings first and
+Private Networks names devices ``DEVICE.LABEL.<network domain>``, where the
+network's label is two random words that a Network Admin may change once. ``get``
+shows a network's Private Networks DNS settings and ``set`` changes them through
+the Ravenstash API: any role in the network reads them, Network Admins change
+them. ``set`` reads the settings first and
 sends the version it read, so the server refuses the change
 (``DnsVersionConflict``) when someone changed them in between. ``labels`` lists
-free labels for the one label change. ``status`` runs ``rvs-mesh dns status``
+free labels for the one label change. ``status`` runs ``rvs-net dns status``
 with every argument unchanged and needs no sign-in.
 """
 
@@ -29,12 +30,12 @@ from .context import (
     resolve_network,
     write,
 )
-from .errors import UsageError, mesh_command
+from .errors import UsageError, net_command
 
 
 app = CodeTyper(
     name="dns",
-    help="Manage a Mesh network's DNS: names, resolvers, split DNS, and extra records.",
+    help="Manage a private network's DNS: names, resolvers, split DNS, and extra records.",
 )
 
 
@@ -43,7 +44,7 @@ def dns_path(network_ref: str, *parts: str) -> str:
 
 
 def parse_route(value: str) -> dict[str, Any]:
-    """``DOMAIN=RESOLVER[,RESOLVER...]`` as a Mesh split DNS route."""
+    """``DOMAIN=RESOLVER[,RESOLVER...]`` as a Private Networks split DNS route."""
     domain, separator, resolvers = value.partition("=")
     addresses = [item.strip() for item in resolvers.split(",") if item.strip()]
     if not separator or not domain.strip() or not addresses:
@@ -78,18 +79,18 @@ def _list_change(
 
 
 @app.command("get")
-@mesh_command
+@net_command
 def dns_get(
     network: str | None = network_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Show a network's Mesh DNS settings."""
+    """Show a network's Private Networks DNS settings."""
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    target = resolve_network(mesh, network, fetch=False)
-    settings = mesh.client.get(dns_path(target["ref"])).json()
+    net = context(profile, account)
+    target = resolve_network(net, network, fetch=False)
+    settings = net.client.get(dns_path(target["ref"])).json()
     if as_json:
         render.print_json(settings)
         return
@@ -97,18 +98,18 @@ def dns_get(
 
 
 @app.command("labels")
-@mesh_command
+@net_command
 def dns_labels(
     network: str | None = network_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """List free labels a Mesh Admin may give the network, once."""
+    """List free labels a Network Admin may give the network, once."""
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    target = resolve_network(mesh, network, fetch=False)
-    offered = mesh.client.get(dns_path(target["ref"], "label-suggestions")).json()
+    net = context(profile, account)
+    target = resolve_network(net, network, fetch=False)
+    offered = net.client.get(dns_path(target["ref"], "label-suggestions")).json()
     if as_json:
         render.print_json(offered)
         return
@@ -117,17 +118,20 @@ def dns_labels(
         output.note("No free labels right now; try again.")
         return
     render.label_list(labels)
-    output.note(f"Change the label once with `{COMMAND} mesh dns set --label LABEL`.")
+    output.note(f"Change the label once with `{COMMAND} net dns set --label LABEL`.")
 
 
 @app.command("set")
-@mesh_command
+@net_command
 def dns_set(
     network: str | None = network_option(),
     enabled: bool | None = typer.Option(
         None,
         "--enable/--disable",
-        help="Turn Mesh DNS on or off. Off, devices get no Mesh DNS settings; the others are kept.",
+        help=(
+            "Turn Private Networks DNS on or off. Off, devices get no Private Networks DNS "
+            "settings; the others are kept."
+        ),
         show_default=False,
     ),
     override_local_dns: bool | None = typer.Option(
@@ -170,7 +174,7 @@ def dns_set(
         "--record",
         metavar="NAME=ADDRESS",
         help=(
-            "Extra record NAME.LABEL.<Mesh domain>: A for an IPv4 address, AAAA for IPv6. "
+            "Extra record NAME.LABEL.<network domain>: A for an IPv4 address, AAAA for IPv6. "
             "Repeat; replaces the list."
         ),
     ),
@@ -179,13 +183,13 @@ def dns_set(
         None,
         "--label",
         metavar="LABEL",
-        help=f"New network label, from `{COMMAND} mesh dns labels`. A network's label changes once.",
+        help=f"New network label, from `{COMMAND} net dns labels`. A network's label changes once.",
     ),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Change a network's Mesh DNS settings (Mesh Admins).
+    """Change a network's Private Networks DNS settings (Network Admins).
 
     Each list option replaces the network's whole list; --clear-... empties it.
     Options you leave out keep their values.
@@ -215,18 +219,18 @@ def dns_set(
             "--route, --search-domain, --record, a --clear-... option, or --label."
         )
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    target = resolve_network(mesh, network, fetch=False)
-    current = mesh.client.get(dns_path(target["ref"])).json()
+    net = context(profile, account)
+    target = resolve_network(net, network, fetch=False)
+    current = net.client.get(dns_path(target["ref"])).json()
     version = current.get("version") if isinstance(current, dict) else None
     if not isinstance(version, int) or isinstance(version, bool):
-        raise ValueError("the Mesh DNS settings have no version")
+        raise ValueError("the Private Networks DNS settings have no version")
     payload["expected_version"] = version
-    changed = write(mesh, "PATCH", dns_path(target["ref"]), payload)
+    changed = write(net, "PATCH", dns_path(target["ref"]), payload)
     if as_json:
         render.print_json(changed)
         return
-    output.success(f"Changed the Mesh DNS settings of {label(target)}.")
+    output.success(f"Changed the Private Networks DNS settings of {label(target)}.")
     render.dns_view(changed)
 
 
@@ -236,11 +240,11 @@ def dns_set(
     context_settings={"help_option_names": []},
     add_help_option=False,
 )
-@mesh_command
+@net_command
 def dns_status(ctx: typer.Context) -> None:
-    """Show this device's DNS: Mesh names, resolvers, split DNS, and search domains.
+    """Show this device's DNS: Private Networks names, resolvers, split DNS, and search domains.
 
-    Runs `rvs-mesh dns status` with the same arguments, such as --all or --json.
+    Runs `rvs-net dns status` with the same arguments, such as --all or --json.
     """
     client_program.run(
         client_program.client_program(), ["dns", "status", *client_program.forwarded(ctx)]

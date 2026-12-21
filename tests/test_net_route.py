@@ -1,9 +1,9 @@
-"""`rvs mesh route`: a network's subnet routes and exit nodes, and their approvals."""
+"""`rvs net route`: a network's subnet routes and exit nodes, and their approvals."""
 
 import json
 
 import pytest
-from mesh_support import (
+from net_support import (
     DEVICE_REF,
     NETWORK_REF,
     OTHER_DEVICE_REF,
@@ -12,10 +12,10 @@ from mesh_support import (
     network,
     page,
 )
-from rvs.mesh.route import parse_route
+from rvs.net.route import parse_route
 
 
-NETWORKS = "/v0/mesh/networks"
+NETWORKS = "/v0/net/networks"
 NETWORK = f"{NETWORKS}/{NETWORK_REF}"
 ROUTES = f"{NETWORK}/routes"
 DEVICES = f"{NETWORK}/devices"
@@ -49,7 +49,7 @@ def route(
     blocked: bool = False,
     by: dict | None = None,
 ) -> dict:
-    """A device's subnet route as Mesh answers it."""
+    """A device's subnet route as Private Networks answers it."""
     return {
         "prefix": prefix,
         "advertised": advertised,
@@ -86,7 +86,7 @@ def on(item: dict, name: str = "laptop", ref: str = DEVICE_REF, connected: bool 
 
 
 def routed_device(**overrides) -> dict:
-    """A device with the route fields of Mesh's answer."""
+    """A device with the route fields of Private Networks' answer."""
     fields = {
         "routes": [],
         "exit_node": exit_node(),
@@ -122,9 +122,9 @@ def test_routes_parse_as_canonical_prefixes(value, expected) -> None:
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
-def test_list_shows_routes_and_exit_nodes(mesh_env) -> None:
-    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
-    mesh_env.add(
+def test_list_shows_routes_and_exit_nodes(net_env) -> None:
+    net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+    net_env.add(
         "GET",
         ROUTES,
         params={"limit": 100},
@@ -137,12 +137,12 @@ def test_list_shows_routes_and_exit_nodes(mesh_env) -> None:
                         by=approval("policy", policy_version=3),
                     ),
                     "exit-box",
-                    "md_y",
+                    "nd_y",
                 ),
                 on(
                     exit_node(advertised=True, approved=True, by=approval(by_name="ada")),
                     "far-exit",
-                    "md_z",
+                    "nd_z",
                     connected=False,
                 ),
                 on(route("10.1.0.0/24", by=approval(by_name="ada"))),
@@ -151,13 +151,13 @@ def test_list_shows_routes_and_exit_nodes(mesh_env) -> None:
             "next",
         ),
     )
-    mesh_env.add(
+    net_env.add(
         "GET",
         ROUTES,
         params={"limit": 100, "cursor": "next"},
         json=page(
             [
-                on(route("10.2.0.0/24", primary=False, by=approval("credential")), "nas", "md_x"),
+                on(route("10.2.0.0/24", primary=False, by=approval("credential")), "nas", "nd_x"),
                 on(
                     route(
                         "10.3.0.0/24",
@@ -165,7 +165,7 @@ def test_list_shows_routes_and_exit_nodes(mesh_env) -> None:
                         by=approval("operator", by_name="support-jo"),
                     ),
                     "nas",
-                    "md_x",
+                    "nd_x",
                     connected=False,
                 ),
                 on(route("10.4.0.0/24", approved=False)),
@@ -175,7 +175,7 @@ def test_list_shows_routes_and_exit_nodes(mesh_env) -> None:
         ),
     )
 
-    result = mesh_env.invoke("route", "list")
+    result = net_env.invoke("route", "list")
 
     assert result.exit_code == 0, result.output
     lines = result.stdout.splitlines()
@@ -195,35 +195,35 @@ def test_list_shows_routes_and_exit_nodes(mesh_env) -> None:
     assert "support-jo" not in result.stdout
     assert "revoked" not in row("10.4.0.0/24")
     assert "revoked" in row("10.5.0.0/24")
-    assert "Mesh" in row("10.6.0.0/24")
+    assert "Private Networks" in row("10.6.0.0/24")
     assert "policy v3" in row("exit-box") and "yes" in row("exit-box")
     assert "no (offline)" in row("far-exit") and "ada (person)" in row("far-exit")
 
 
-def test_list_prints_the_servers_items_as_json(mesh_env) -> None:
+def test_list_prints_the_servers_items_as_json(net_env) -> None:
     items = [on(exit_node(advertised=True), connected=False), on(route())]
-    mesh_env.add("GET", ROUTES, params={"limit": 100}, json=page(items))
+    net_env.add("GET", ROUTES, params={"limit": 100}, json=page(items))
 
-    result = mesh_env.invoke("route", "list", "--network", NETWORK_REF, "--json")
+    result = net_env.invoke("route", "list", "--network", NETWORK_REF, "--json")
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == items
     # A network reference needs no lookup.
-    assert not mesh_env.requests("GET", NETWORKS)
+    assert not net_env.requests("GET", NETWORKS)
 
 
-def test_list_without_routes_says_how_a_device_offers_them(mesh_env) -> None:
-    mesh_env.add("GET", ROUTES, params={"limit": 100}, json=page([]))
+def test_list_without_routes_says_how_a_device_offers_them(net_env) -> None:
+    net_env.add("GET", ROUTES, params={"limit": 100}, json=page([]))
 
-    result = mesh_env.invoke("route", "list", "--network", NETWORK_REF)
+    result = net_env.invoke("route", "list", "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
     assert "No subnet routes or exit nodes" in result.stderr
     assert "--advertise-routes" in result.stderr
 
 
-def test_list_with_only_exit_nodes_or_only_routes(mesh_env) -> None:
-    mesh_env.add(
+def test_list_with_only_exit_nodes_or_only_routes(net_env) -> None:
+    net_env.add(
         "GET",
         ROUTES,
         params={"limit": 100},
@@ -236,9 +236,9 @@ def test_list_with_only_exit_nodes_or_only_routes(mesh_env) -> None:
             ]
         ),
     )
-    only_exit = mesh_env.invoke("route", "list", "--network", NETWORK_REF)
-    mesh_env.add("GET", ROUTES, params={"limit": 100}, json=page([on(route())]))
-    only_routes = mesh_env.invoke("route", "list", "--network", NETWORK_REF)
+    only_exit = net_env.invoke("route", "list", "--network", NETWORK_REF)
+    net_env.add("GET", ROUTES, params={"limit": 100}, json=page([on(route())]))
+    only_routes = net_env.invoke("route", "list", "--network", NETWORK_REF)
 
     assert only_exit.exit_code == 0, only_exit.output
     assert "Subnet routes" not in only_exit.stdout
@@ -247,10 +247,10 @@ def test_list_with_only_exit_nodes_or_only_routes(mesh_env) -> None:
     assert "Exit nodes" not in only_routes.stdout
 
 
-def test_an_unexpected_listing_is_an_invalid_response(mesh_env) -> None:
-    mesh_env.add("GET", ROUTES, params={"limit": 100}, json=[])
+def test_an_unexpected_listing_is_an_invalid_response(net_env) -> None:
+    net_env.add("GET", ROUTES, params={"limit": 100}, json=[])
 
-    result = mesh_env.invoke("route", "list", "--network", NETWORK_REF)
+    result = net_env.invoke("route", "list", "--network", NETWORK_REF)
 
     assert result.exit_code == 1
 
@@ -258,9 +258,9 @@ def test_an_unexpected_listing_is_an_invalid_response(mesh_env) -> None:
 # ── approve ──────────────────────────────────────────────────────────────────
 
 
-def test_approve_sends_canonical_routes_and_the_exit_node(mesh_env) -> None:
-    mesh_env.add("GET", DEVICES, params={"limit": 100}, json=page([routed_device()]))
-    mesh_env.add(
+def test_approve_sends_canonical_routes_and_the_exit_node(net_env) -> None:
+    net_env.add("GET", DEVICES, params={"limit": 100}, json=page([routed_device()]))
+    net_env.add(
         "POST",
         APPROVE,
         json=routed_device(
@@ -269,7 +269,7 @@ def test_approve_sends_canonical_routes_and_the_exit_node(mesh_env) -> None:
         ),
     )
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "route",
         "approve",
         "laptop",
@@ -282,7 +282,7 @@ def test_approve_sends_canonical_routes_and_the_exit_node(mesh_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.write_json("POST", APPROVE) == {
+    assert net_env.write_json("POST", APPROVE) == {
         "routes": ["10.1.0.0/24", "fd00:1::/64"],
         "exit_node": True,
     }
@@ -294,26 +294,26 @@ def test_approve_sends_canonical_routes_and_the_exit_node(mesh_env) -> None:
     assert "exit node" in result.stdout and "approved, not advertised" not in result.stdout
 
 
-def test_approve_only_the_exit_node_prints_the_device(mesh_env) -> None:
-    mesh_env.add(
+def test_approve_only_the_exit_node_prints_the_device(net_env) -> None:
+    net_env.add(
         "POST",
         APPROVE,
         json=routed_device(exit_node=exit_node(advertised=True, approved=True)),
     )
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "route", "approve", DEVICE_REF, "--exit-node", "--network", NETWORK_REF, "--json"
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.write_json("POST", APPROVE) == {"routes": [], "exit_node": True}
+    assert net_env.write_json("POST", APPROVE) == {"routes": [], "exit_node": True}
     assert json.loads(result.stdout)["exit_node"]["approved"] is True
 
 
-def test_approve_of_an_advertised_route_prints_the_device_routes(mesh_env) -> None:
-    mesh_env.add("POST", APPROVE, json=routed_device(routes=[route("192.168.1.0/24")]))
+def test_approve_of_an_advertised_route_prints_the_device_routes(net_env) -> None:
+    net_env.add("POST", APPROVE, json=routed_device(routes=[route("192.168.1.0/24")]))
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "route", "approve", DEVICE_REF, "192.168.1.0/24", "--network", NETWORK_REF
     )
 
@@ -323,15 +323,15 @@ def test_approve_of_an_advertised_route_prints_the_device_routes(mesh_env) -> No
     assert "does not advertise" not in result.stderr
 
 
-def test_approve_by_a_user_is_refused(mesh_env) -> None:
-    mesh_env.add(
+def test_approve_by_a_user_is_refused(net_env) -> None:
+    net_env.add(
         "POST",
         APPROVE,
         status=403,
-        json=error("AdminRequired", "Only a Mesh Admin of this network can make this change."),
+        json=error("AdminRequired", "Only a Network Admin of this network can make this change."),
     )
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "route", "approve", DEVICE_REF, "10.1.0.0/24", "--network", NETWORK_REF, root_json=True
     )
 
@@ -342,7 +342,7 @@ def test_approve_by_a_user_is_refused(mesh_env) -> None:
 @pytest.mark.parametrize(
     ("arguments", "message", "hint"),
     [
-        ((), "Nothing to approve", "rvs mesh route approve laptop 10.1.0.0/24"),
+        ((), "Nothing to approve", "rvs net route approve laptop 10.1.0.0/24"),
         (("0.0.0.0/0",), "0.0.0.0/0 is an exit route; pass --exit-node", "::/0"),
         (("::/0", "--exit-node"), "::/0 is an exit route", "--exit-node stands for"),
         (("10.1.0.5/24",), "host bits are set", "Pass 10.1.0.0/24."),
@@ -352,20 +352,20 @@ def test_approve_by_a_user_is_refused(mesh_env) -> None:
         (("corp.example/24",), "takes a CIDR prefix", "For example: 10.1.0.0/24"),
     ],
 )
-def test_approve_usage_errors_send_nothing(mesh_env, arguments, message, hint) -> None:
-    result = mesh_env.invoke("route", "approve", "laptop", *arguments, "--network", NETWORK_REF)
+def test_approve_usage_errors_send_nothing(net_env, arguments, message, hint) -> None:
+    result = net_env.invoke("route", "approve", "laptop", *arguments, "--network", NETWORK_REF)
 
     assert result.exit_code == 2, result.output
     assert message in result.stderr
     assert hint in result.stderr
-    assert not mesh_env.requests()
+    assert not net_env.requests()
 
 
 # ── revoke ───────────────────────────────────────────────────────────────────
 
 
-def test_revoke_says_when_the_policy_stays_blocked(mesh_env) -> None:
-    mesh_env.add(
+def test_revoke_says_when_the_policy_stays_blocked(net_env) -> None:
+    net_env.add(
         "POST",
         REVOKE,
         json=routed_device(
@@ -374,7 +374,7 @@ def test_revoke_says_when_the_policy_stays_blocked(mesh_env) -> None:
         ),
     )
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "route",
         "revoke",
         DEVICE_REF,
@@ -386,7 +386,7 @@ def test_revoke_says_when_the_policy_stays_blocked(mesh_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.write_json("POST", REVOKE) == {
+    assert net_env.write_json("POST", REVOKE) == {
         "routes": ["10.1.0.0/24", "10.9.0.0/24"],
         "exit_node": True,
     }
@@ -396,23 +396,23 @@ def test_revoke_says_when_the_policy_stays_blocked(mesh_env) -> None:
     assert "revoked" in result.stdout
 
 
-def test_revoke_of_one_route_names_it(mesh_env) -> None:
-    mesh_env.add(
+def test_revoke_of_one_route_names_it(net_env) -> None:
+    net_env.add(
         "POST",
         REVOKE,
         json=routed_device(routes=[route(approved=False, primary=False, blocked=True)]),
     )
 
-    result = mesh_env.invoke("route", "revoke", DEVICE_REF, "10.1.0.0/24", "--network", NETWORK_REF)
+    result = net_env.invoke("route", "revoke", DEVICE_REF, "10.1.0.0/24", "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
     assert "do not approve it again until the device stops advertising it" in result.stderr
 
 
-def test_revoke_of_an_unadvertised_route_prints_no_table(mesh_env) -> None:
-    mesh_env.add("POST", REVOKE, json=routed_device())
+def test_revoke_of_an_unadvertised_route_prints_no_table(net_env) -> None:
+    net_env.add("POST", REVOKE, json=routed_device())
 
-    result = mesh_env.invoke("route", "revoke", DEVICE_REF, "10.1.0.0/24", "--network", NETWORK_REF)
+    result = net_env.invoke("route", "revoke", DEVICE_REF, "10.1.0.0/24", "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
     assert "Revoked 10.1.0.0/24 on device laptop" in result.stdout
@@ -420,12 +420,12 @@ def test_revoke_of_an_unadvertised_route_prints_no_table(mesh_env) -> None:
     assert "still advertises" not in result.stderr
 
 
-def test_revoke_needs_something_to_revoke(mesh_env) -> None:
-    result = mesh_env.invoke("route", "revoke", "laptop", "--network", NETWORK_REF)
+def test_revoke_needs_something_to_revoke(net_env) -> None:
+    result = net_env.invoke("route", "revoke", "laptop", "--network", NETWORK_REF)
 
     assert result.exit_code == 2
     assert "Nothing to revoke" in result.stderr
-    assert not mesh_env.requests()
+    assert not net_env.requests()
 
 
 # ── Refusals ─────────────────────────────────────────────────────────────────
@@ -439,16 +439,16 @@ def test_revoke_needs_something_to_revoke(mesh_env) -> None:
             error(
                 "RouteNotAllowed",
                 "This route cannot be approved in this network.",
-                {"reason": "mesh_addresses"},
+                {"reason": "net_addresses"},
             ),
             "RouteNotAllowed",
-            "Mesh's own addresses",
+            "the network's own addresses",
         ),
         (
             409,
             error(
                 "LimitExceeded",
-                "A Mesh limit was reached.",
+                "A Private Networks limit was reached.",
                 {"limit": "routes_per_device", "maximum": 256},
             ),
             "LimitExceeded",
@@ -476,32 +476,32 @@ def test_revoke_needs_something_to_revoke(mesh_env) -> None:
         ),
     ],
 )
-def test_route_refusals_keep_the_code_and_get_a_hint(mesh_env, status, body, code, shown) -> None:
-    mesh_env.add("POST", APPROVE, status=status, json=body)
+def test_route_refusals_keep_the_code_and_get_a_hint(net_env, status, body, code, shown) -> None:
+    net_env.add("POST", APPROVE, status=status, json=body)
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "route", "approve", DEVICE_REF, "100.64.0.0/24", "--network", NETWORK_REF
     )
 
     assert result.exit_code == 1
     assert shown in result.stderr
 
-    mesh_env.add("POST", APPROVE, status=status, json=body)
-    as_json = mesh_env.invoke(
+    net_env.add("POST", APPROVE, status=status, json=body)
+    as_json = net_env.invoke(
         "route", "approve", DEVICE_REF, "100.64.0.0/24", "--network", NETWORK_REF, root_json=True
     )
     assert _envelope(as_json)["code"] == code
 
 
-def test_other_route_refusals_keep_the_server_answer(mesh_env) -> None:
-    mesh_env.add(
+def test_other_route_refusals_keep_the_server_answer(net_env) -> None:
+    net_env.add(
         "POST",
         APPROVE,
         status=422,
         json=error("RouteNotAllowed", "This route cannot be approved in this network."),
     )
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "route", "approve", DEVICE_REF, "10.1.0.0/24", "--network", NETWORK_REF, root_json=True
     )
 
@@ -514,8 +514,8 @@ def test_other_route_refusals_keep_the_server_answer(mesh_env) -> None:
 # ── Devices ──────────────────────────────────────────────────────────────────
 
 
-def test_device_get_shows_routes_exit_node_and_peer_relay(mesh_env) -> None:
-    mesh_env.add(
+def test_device_get_shows_routes_exit_node_and_peer_relay(net_env) -> None:
+    net_env.add(
         "GET",
         f"{DEVICES}/{DEVICE_REF}",
         json=routed_device(
@@ -535,7 +535,7 @@ def test_device_get_shows_routes_exit_node_and_peer_relay(mesh_env) -> None:
         ),
     )
 
-    result = mesh_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
+    result = net_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
     shown = " ".join(result.stdout.split())
@@ -554,8 +554,8 @@ def test_device_get_shows_routes_exit_node_and_peer_relay(mesh_env) -> None:
     assert any("Peer relay" in line and "on" in line for line in result.stdout.splitlines())
 
 
-def test_device_get_of_an_offline_device_without_routes(mesh_env) -> None:
-    mesh_env.add(
+def test_device_get_of_an_offline_device_without_routes(net_env) -> None:
+    net_env.add(
         "GET",
         f"{DEVICES}/{DEVICE_REF}",
         json=routed_device(
@@ -566,7 +566,7 @@ def test_device_get_of_an_offline_device_without_routes(mesh_env) -> None:
         ),
     )
 
-    result = mesh_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
+    result = net_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
     assert "10.1.0.0/24 (offline; approved by person)" in " ".join(result.stdout.split())
@@ -575,8 +575,8 @@ def test_device_get_of_an_offline_device_without_routes(mesh_env) -> None:
     assert any("Uses exit node" in line and "none" in line for line in lines)
 
 
-def test_the_route_group_lists_its_commands(mesh_env) -> None:
-    result = mesh_env.invoke("route", "--help")
+def test_the_route_group_lists_its_commands(net_env) -> None:
+    result = net_env.invoke("route", "--help")
 
     assert result.exit_code == 0
     for name in ("list", "approve", "revoke"):

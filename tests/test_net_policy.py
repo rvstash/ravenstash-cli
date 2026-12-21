@@ -1,11 +1,11 @@
-"""`rvs mesh policy get|test|apply`: a network's access policy."""
+"""`rvs net policy get|test|apply`: a network's access policy."""
 
 import json
 
-from mesh_support import NETWORK_REF, error, network, page
+from net_support import NETWORK_REF, error, network, page
 
 
-NETWORKS = "/v0/mesh/networks"
+NETWORKS = "/v0/net/networks"
 POLICY = f"{NETWORKS}/{NETWORK_REF}/policy"
 TEXT = '{\n  // Engineers reach the CI runners.\n  "grants": []\n}\n'
 
@@ -50,14 +50,14 @@ def _preview(**overrides) -> dict:
         base_version=3,
         changes=[
             {
-                "src": {"ref": "md_abcdefgh2345", "name": "laptop"},
-                "dst": {"ref": "md_bcdefghi2345", "name": "ci"},
+                "src": {"ref": "nd_abcdefgh2345", "name": "laptop"},
+                "dst": {"ref": "nd_bcdefghi2345", "name": "ci"},
                 "gained": ["tcp:22"],
                 "lost": [],
             },
             {
-                "src": {"ref": "md_bcdefghi2345", "name": "ci"},
-                "dst": {"ref": "md_abcdefgh2345", "name": "laptop"},
+                "src": {"ref": "nd_bcdefghi2345", "name": "ci"},
+                "dst": {"ref": "nd_abcdefgh2345", "name": "laptop"},
                 "gained": [],
                 "lost": ["*"],
             },
@@ -79,22 +79,22 @@ def _file(tmp_path, text: str = TEXT):
 # ── get ──────────────────────────────────────────────────────────────────────
 
 
-def test_get_prints_only_the_text_on_stdout(mesh_env) -> None:
-    mesh_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
-    mesh_env.add("GET", POLICY, json=_policy())
+def test_get_prints_only_the_text_on_stdout(net_env) -> None:
+    net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+    net_env.add("GET", POLICY, json=_policy())
 
-    result = mesh_env.invoke("policy", "get")
+    result = net_env.invoke("policy", "get")
 
     assert result.exit_code == 0, result.output
     assert result.stdout == TEXT
     assert "Policy version 3 by ada: Lock down CI" in result.stderr
 
 
-def test_get_a_version_into_a_file(mesh_env, tmp_path) -> None:
-    mesh_env.add("GET", f"{POLICY}/versions/2", json=_policy(2, message=None))
+def test_get_a_version_into_a_file(net_env, tmp_path) -> None:
+    net_env.add("GET", f"{POLICY}/versions/2", json=_policy(2, message=None))
     target = tmp_path / "out.hujson"
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "policy", "get", "--network", NETWORK_REF, "--version", "2", "-o", str(target)
     )
 
@@ -104,21 +104,21 @@ def test_get_a_version_into_a_file(mesh_env, tmp_path) -> None:
     assert f"Wrote it to {target}" in result.stderr
 
 
-def test_get_into_a_file_with_json_writes_the_file_too(mesh_env, tmp_path) -> None:
-    mesh_env.add("GET", POLICY, json=_policy())
+def test_get_into_a_file_with_json_writes_the_file_too(net_env, tmp_path) -> None:
+    net_env.add("GET", POLICY, json=_policy())
     target = tmp_path / "out.hujson"
 
-    result = mesh_env.invoke("policy", "get", "--network", NETWORK_REF, "-o", str(target), "--json")
+    result = net_env.invoke("policy", "get", "--network", NETWORK_REF, "-o", str(target), "--json")
 
     assert result.exit_code == 0, result.output
     assert target.read_text(encoding="utf-8") == TEXT
     assert json.loads(result.stdout)["version"] == 3
 
 
-def test_get_a_version_no_longer_kept_says_why(mesh_env) -> None:
-    mesh_env.add("GET", f"{POLICY}/versions/2", status=404, json=error("NotFound", "Not found."))
+def test_get_a_version_no_longer_kept_says_why(net_env) -> None:
+    net_env.add("GET", f"{POLICY}/versions/2", status=404, json=error("NotFound", "Not found."))
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "policy", "get", "--network", NETWORK_REF, "--version", "2", root_json=True
     )
 
@@ -129,10 +129,10 @@ def test_get_a_version_no_longer_kept_says_why(mesh_env) -> None:
     assert "newest policy versions" in reported["hint"]
 
 
-def test_get_the_version_in_force_keeps_the_server_refusal(mesh_env) -> None:
-    mesh_env.add("GET", POLICY, status=404, json=error("NotFound", "Not found."))
+def test_get_the_version_in_force_keeps_the_server_refusal(net_env) -> None:
+    net_env.add("GET", POLICY, status=404, json=error("NotFound", "Not found."))
 
-    result = mesh_env.invoke("policy", "get", "--network", NETWORK_REF, root_json=True)
+    result = net_env.invoke("policy", "get", "--network", NETWORK_REF, root_json=True)
 
     assert result.exit_code == 1
     reported = json.loads(result.stderr.strip().splitlines()[-1])
@@ -140,21 +140,21 @@ def test_get_the_version_in_force_keeps_the_server_refusal(mesh_env) -> None:
     assert "policy version" not in reported["message"]
 
 
-def test_get_json_prints_the_server_object(mesh_env) -> None:
-    mesh_env.add("GET", POLICY, json=_policy())
+def test_get_json_prints_the_server_object(net_env) -> None:
+    net_env.add("GET", POLICY, json=_policy())
 
-    result = mesh_env.invoke("policy", "get", "--network", NETWORK_REF, "--json")
+    result = net_env.invoke("policy", "get", "--network", NETWORK_REF, "--json")
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == _policy()
 
 
-def test_get_by_someone_not_an_admin_is_refused(mesh_env) -> None:
-    mesh_env.add(
-        "GET", POLICY, status=403, json=error("AdminRequired", "Only a Mesh Admin can do this.")
+def test_get_by_someone_not_an_admin_is_refused(net_env) -> None:
+    net_env.add(
+        "GET", POLICY, status=403, json=error("AdminRequired", "Only a Network Admin can do this.")
     )
 
-    result = mesh_env.invoke("policy", "get", "--network", NETWORK_REF, root_json=True)
+    result = net_env.invoke("policy", "get", "--network", NETWORK_REF, root_json=True)
 
     assert result.exit_code == 1
     assert json.loads(result.stderr.strip().splitlines()[-1])["code"] == "AdminRequired"
@@ -163,29 +163,29 @@ def test_get_by_someone_not_an_admin_is_refused(mesh_env) -> None:
 # ── test ─────────────────────────────────────────────────────────────────────
 
 
-def test_test_sends_the_file_and_saves_nothing(mesh_env, tmp_path) -> None:
-    mesh_env.add("POST", f"{POLICY}/validate", json=_check(warnings=["user:zed names nobody"]))
+def test_test_sends_the_file_and_saves_nothing(net_env, tmp_path) -> None:
+    net_env.add("POST", f"{POLICY}/validate", json=_check(warnings=["user:zed names nobody"]))
 
-    result = mesh_env.invoke("policy", "test", _file(tmp_path), "--network", NETWORK_REF)
+    result = net_env.invoke("policy", "test", _file(tmp_path), "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("POST", f"{POLICY}/validate") == {"text": TEXT}
+    assert net_env.request_json("POST", f"{POLICY}/validate") == {"text": TEXT}
     assert "valid; 2 test(s) passed" in result.stdout
     assert "user:zed names nobody" in result.stderr
-    assert not mesh_env.requests("PUT")
+    assert not net_env.requests("PUT")
 
 
-def test_test_reads_standard_input(mesh_env) -> None:
-    mesh_env.add("POST", f"{POLICY}/validate", json=_check())
+def test_test_reads_standard_input(net_env) -> None:
+    net_env.add("POST", f"{POLICY}/validate", json=_check())
 
-    result = mesh_env.invoke("policy", "test", "-", "--network", NETWORK_REF, input=TEXT)
+    result = net_env.invoke("policy", "test", "-", "--network", NETWORK_REF, input=TEXT)
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.request_json("POST", f"{POLICY}/validate") == {"text": TEXT}
+    assert net_env.request_json("POST", f"{POLICY}/validate") == {"text": TEXT}
 
 
-def test_test_names_errors_and_failed_tests(mesh_env, tmp_path) -> None:
-    mesh_env.add(
+def test_test_names_errors_and_failed_tests(net_env, tmp_path) -> None:
+    net_env.add(
         "POST",
         f"{POLICY}/validate",
         json=_check(
@@ -209,7 +209,7 @@ def test_test_names_errors_and_failed_tests(mesh_env, tmp_path) -> None:
         ),
     )
 
-    result = mesh_env.invoke("policy", "test", _file(tmp_path), "--network", NETWORK_REF)
+    result = net_env.invoke("policy", "test", _file(tmp_path), "--network", NETWORK_REF)
 
     assert result.exit_code == 1
     assert 'line 3, column 12: unknown group "group:x"' in result.stderr
@@ -220,10 +220,10 @@ def test_test_names_errors_and_failed_tests(mesh_env, tmp_path) -> None:
     assert "1 error(s), 1 failed test(s)" in result.stderr
 
 
-def test_test_json_prints_the_result_and_the_error(mesh_env, tmp_path) -> None:
-    mesh_env.add("POST", f"{POLICY}/validate", json=_check(False, error_count=1))
+def test_test_json_prints_the_result_and_the_error(net_env, tmp_path) -> None:
+    net_env.add("POST", f"{POLICY}/validate", json=_check(False, error_count=1))
 
-    result = mesh_env.invoke("policy", "test", _file(tmp_path), "--network", NETWORK_REF, "--json")
+    result = net_env.invoke("policy", "test", _file(tmp_path), "--network", NETWORK_REF, "--json")
 
     assert result.exit_code == 1
     assert json.loads(result.stdout)["valid"] is False
@@ -231,60 +231,60 @@ def test_test_json_prints_the_result_and_the_error(mesh_env, tmp_path) -> None:
     assert envelope["code"] == "PolicyInvalid"
 
 
-def test_an_empty_file_is_a_usage_error(mesh_env, tmp_path) -> None:
-    result = mesh_env.invoke("policy", "test", _file(tmp_path, "  \n"), "--network", NETWORK_REF)
+def test_an_empty_file_is_a_usage_error(net_env, tmp_path) -> None:
+    result = net_env.invoke("policy", "test", _file(tmp_path, "  \n"), "--network", NETWORK_REF)
 
     assert result.exit_code == 2
-    assert not mesh_env.requests()
+    assert not net_env.requests()
 
 
 # ── apply ────────────────────────────────────────────────────────────────────
 
 
-def test_apply_previews_asks_and_saves_from_the_previewed_version(mesh_env, tmp_path) -> None:
-    mesh_env.add("POST", f"{POLICY}/preview", json=_preview())
-    mesh_env.add("PUT", POLICY, json=_policy(4))
+def test_apply_previews_asks_and_saves_from_the_previewed_version(net_env, tmp_path) -> None:
+    net_env.add("POST", f"{POLICY}/preview", json=_preview())
+    net_env.add("PUT", POLICY, json=_policy(4))
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "policy", "apply", _file(tmp_path), "--network", NETWORK_REF, "-m", "Lock down CI", "--yes"
     )
 
     assert result.exit_code == 0, result.output
-    assert mesh_env.write_json("PUT", POLICY) == {
+    assert net_env.write_json("PUT", POLICY) == {
         "text": TEXT,
         "expected_version": 3,
         "message": "Lock down CI",
     }
     assert "1 device pair(s) gain access, 1 lose access" in result.stderr
-    assert "+ laptop (md_abcdefgh2345) -> ci (md_bcdefghi2345): tcp:22" in result.stderr
-    assert "- ci (md_bcdefghi2345) -> laptop (md_abcdefgh2345): *" in result.stderr
+    assert "+ laptop (nd_abcdefgh2345) -> ci (nd_bcdefghi2345): tcp:22" in result.stderr
+    assert "- ci (nd_bcdefghi2345) -> laptop (nd_abcdefgh2345): *" in result.stderr
     assert f"Saved policy version 4 of {NETWORK_REF}" in result.stdout
 
 
-def test_apply_without_a_terminal_needs_yes(mesh_env, tmp_path) -> None:
-    mesh_env.add("POST", f"{POLICY}/preview", json=_preview())
+def test_apply_without_a_terminal_needs_yes(net_env, tmp_path) -> None:
+    net_env.add("POST", f"{POLICY}/preview", json=_preview())
 
-    result = mesh_env.invoke("policy", "apply", _file(tmp_path), "--network", NETWORK_REF)
+    result = net_env.invoke("policy", "apply", _file(tmp_path), "--network", NETWORK_REF)
 
     assert result.exit_code == 1
     assert "--yes" in result.stderr
-    assert not mesh_env.requests("PUT")
+    assert not net_env.requests("PUT")
 
 
-def test_apply_dry_run_saves_nothing(mesh_env, tmp_path) -> None:
-    mesh_env.add("POST", f"{POLICY}/preview", json=_preview())
+def test_apply_dry_run_saves_nothing(net_env, tmp_path) -> None:
+    net_env.add("POST", f"{POLICY}/preview", json=_preview())
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "policy", "apply", _file(tmp_path), "--network", NETWORK_REF, "--dry-run", "--json"
     )
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["pairs_lost"] == 1
-    assert not mesh_env.requests("PUT")
+    assert not net_env.requests("PUT")
 
 
-def test_apply_stops_on_an_invalid_policy(mesh_env, tmp_path) -> None:
-    mesh_env.add(
+def test_apply_stops_on_an_invalid_policy(net_env, tmp_path) -> None:
+    net_env.add(
         "POST",
         f"{POLICY}/preview",
         json=_preview(
@@ -292,23 +292,23 @@ def test_apply_stops_on_an_invalid_policy(mesh_env, tmp_path) -> None:
         ),
     )
 
-    result = mesh_env.invoke("policy", "apply", _file(tmp_path), "--network", NETWORK_REF, "--yes")
+    result = net_env.invoke("policy", "apply", _file(tmp_path), "--network", NETWORK_REF, "--yes")
 
     assert result.exit_code == 1
     assert "line 1, column 1: bad" in result.stderr
-    assert not mesh_env.requests("PUT")
+    assert not net_env.requests("PUT")
 
 
-def test_apply_reports_a_version_saved_meanwhile(mesh_env, tmp_path) -> None:
-    mesh_env.add("POST", f"{POLICY}/preview", json=_preview())
-    mesh_env.add(
+def test_apply_reports_a_version_saved_meanwhile(net_env, tmp_path) -> None:
+    net_env.add("POST", f"{POLICY}/preview", json=_preview())
+    net_env.add(
         "PUT",
         POLICY,
         status=409,
         json=error("PolicyVersionConflict", "Another policy version was saved since."),
     )
 
-    result = mesh_env.invoke(
+    result = net_env.invoke(
         "policy", "apply", _file(tmp_path), "--network", NETWORK_REF, "--yes", root_json=True
     )
 
@@ -318,13 +318,13 @@ def test_apply_reports_a_version_saved_meanwhile(mesh_env, tmp_path) -> None:
     assert "again" in envelope["hint"]
 
 
-def test_apply_of_the_policy_in_force_changes_nothing(mesh_env, tmp_path) -> None:
-    mesh_env.add(
+def test_apply_of_the_policy_in_force_changes_nothing(net_env, tmp_path) -> None:
+    net_env.add(
         "POST", f"{POLICY}/preview", json=_preview(changes=[], pairs_gained=0, pairs_lost=0)
     )
-    mesh_env.add("PUT", POLICY, json=_policy(3))
+    net_env.add("PUT", POLICY, json=_policy(3))
 
-    result = mesh_env.invoke("policy", "apply", _file(tmp_path), "--network", NETWORK_REF, "--yes")
+    result = net_env.invoke("policy", "apply", _file(tmp_path), "--network", NETWORK_REF, "--yes")
 
     assert result.exit_code == 0, result.output
     assert "no device pair gains or loses access" in result.stderr

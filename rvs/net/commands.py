@@ -1,17 +1,20 @@
-"""The `rvs mesh` command group: this device's Mesh client, and Mesh administration.
+"""The `rvs net` command group: private networks, and this device's client.
 
-``install`` installs the Mesh client on Linux (:mod:`.install`).
-``up`` mints a one-use registration key and runs ``rvs-mesh up`` with it; when
-``rvs-mesh up`` fails or is interrupted, it revokes that key. A device that the
-Mesh service reports signed in to the network already, on the same control
-server, gets no new key: ``up`` runs ``rvs-mesh up`` without one. Without
-``--network``, that network is also the default among the account's networks.
-A device signed in to another network stops ``up`` before it mints a key:
-``rvs-mesh up`` keeps a sign-in without ``--force-reauth``.
+``rvs network`` is a hidden alias of the group (see :mod:`rvs.cli`).
+``create``, ``list``, ``get``, ``set``, and ``delete`` manage the networks
+themselves (:mod:`.network`); there is no ``network`` subgroup.
+``install`` installs the Private Networks client on Linux (:mod:`.install`).
+``up`` mints a one-use registration key and runs ``rvs-net up`` with it; when
+``rvs-net up`` fails or is interrupted, it revokes that key. A device that
+``rvs-netd`` reports signed in to the network already, on the same control
+server, gets no new key: ``up`` runs ``rvs-net up`` without one.
+Without ``--network``, that network is also the default among the account's
+networks. A device signed in to another network stops ``up`` before it mints a
+key: ``rvs-net up`` keeps a sign-in without ``--force-reauth``.
 ``down``, ``status``, ``ping``, ``netcheck``, ``ip``, and ``logout`` run the
-``rvs-mesh`` command of the same name with every argument unchanged, ``--help``
-included. ``network``, ``device``, ``key``, ``policy``, ``dns``, and ``route``
-call the Ravenstash API (``dns status`` runs ``rvs-mesh dns status``).
+``rvs-net`` command of the same name with every argument unchanged, ``--help``
+included. The network commands and ``device``, ``key``, ``policy``, ``dns``, and
+``route`` call the Ravenstash API (``dns status`` runs ``rvs-net dns status``).
 """
 
 from typing import TYPE_CHECKING, Any
@@ -20,7 +23,7 @@ import typer
 from typer.core import TyperCommand
 
 from .. import output
-from ..api import mesh_path
+from ..api import net_path
 from ..client import ApiError
 from ..code.cli import CodeTyper
 from ..identity import COMMAND
@@ -38,16 +41,16 @@ from .context import (
     profile_option,
     resolve_network,
 )
-from .errors import UsageError, mesh_command
+from .errors import UsageError, net_command
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-# `rvs mesh up` on a device signed in to another network: rvs-mesh up would keep it.
-SIGNED_IN_ELSEWHERE = "MeshSignedInElsewhere"
-# `rvs mesh up`'s own options: whether each takes a value.
+# `rvs net up` on a device signed in to another network: rvs-net up would keep it.
+SIGNED_IN_ELSEWHERE = "NetSignedInElsewhere"
+# `rvs net up`'s own options: whether each takes a value.
 _UP_OPTIONS = {"--network": True, "--account": True, "--profile": True, "--ephemeral": False}
 _HELP_OPTIONS = frozenset({"--help", "-h"})
 # Revoking the minted key after a failure must not hold up the command for long.
@@ -55,10 +58,10 @@ _REVOKE_TIMEOUT_SECONDS = 10.0
 
 
 def split_up_arguments(arguments: list[str]) -> tuple[list[str], list[str]]:
-    """Split `rvs mesh up`'s arguments into its own options and those of ``rvs-mesh up``.
+    """Split `rvs net up`'s arguments into its own options and those of ``rvs-net up``.
 
     The own options may appear anywhere before a ``--``; everything else keeps
-    its order. A ``--`` and what follows it go to ``rvs-mesh up``.
+    its order. A ``--`` and what follows it go to ``rvs-net up``.
     """
     own: list[str] = []
     rest: list[str] = []
@@ -81,7 +84,7 @@ def split_up_arguments(arguments: list[str]) -> tuple[list[str], list[str]]:
 
 
 class UpCommand(TyperCommand):
-    """`rvs mesh up`: parses its own options; the others go to ``rvs-mesh up``."""
+    """`rvs net up`: parses its own options; the others go to ``rvs-net up``."""
 
     def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
         own, rest = split_up_arguments(args)
@@ -90,20 +93,23 @@ class UpCommand(TyperCommand):
 
 
 app = CodeTyper(
-    name="mesh",
+    name="net",
     help=(
-        "Join this device to Ravenstash Mesh networks, and manage networks, devices, "
+        "Join this device to Ravenstash private networks, and manage networks, devices, "
         "registration keys, and access policies."
     ),
 )
 
 
-app.command("install")(install.mesh_install)
+# The network commands come first: `rvs net create|list|get|set|delete`.
+for _name, _function in network.COMMANDS:
+    app.command(_name)(_function)
+app.command("install")(install.net_install)
 
 
 @app.command("up", cls=UpCommand)
-@mesh_command
-def mesh_up(
+@net_command
+def net_up(
     ctx: typer.Context,
     network: str | None = network_option(),
     ephemeral: bool = typer.Option(
@@ -114,60 +120,60 @@ def mesh_up(
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Join this device to a Mesh network, or bring it up again.
+    """Join this device to a private network, or bring it up again.
 
     Mints a short-lived, one-use registration key with your sign-in and runs
-    `rvs-mesh up` with it; the device belongs to you. Without --network, an
+    `rvs-net up` with it; the device belongs to you. Without --network, an
     account with several networks uses the one this device is signed in to,
-    else asks. When `rvs-mesh status` shows this device signed in to the network
+    else asks. When `rvs-net status` shows this device signed in to the network
     already, on the same control server and with a key that has not expired, it
-    runs `rvs-mesh up` without a new key; signed in to another network, it stops,
-    since `rvs-mesh up` would keep that one. --force-reauth, which also goes to
-    `rvs-mesh up`, and --ephemeral always mint a key. Every other option goes to `rvs-mesh up` unchanged, such as
-    --hostname NAME, --ssh, or --accept-routes. The key never appears on a
-    command line: `rvs-mesh up` reads it from a file only you can read, removed
-    when it ends. The network's control server goes to `rvs-mesh up` as
-    --login-server, unless you pass one. When `rvs-mesh up` fails or is
+    runs `rvs-net up` without a new key; signed in to another network, it stops,
+    since `rvs-net up` would keep that one. --force-reauth, which also goes to
+    `rvs-net up`, and --ephemeral always mint a key. Every other option goes to
+    `rvs-net up` unchanged, such as --hostname NAME, --ssh, or --accept-routes.
+    The key never appears on a command line: `rvs-net up` reads it from a file
+    only you can read, removed when it ends. The network's control server goes to `rvs-net up` as
+    --login-server, unless you pass one. When `rvs-net up` fails or is
     interrupted, the minted key is revoked.
     """
     arguments = forwarded(ctx)
     if client_program.passes_a_key(arguments):
         raise UsageError(
-            f"{COMMAND} mesh up mints its own registration key; it takes no --auth-key.",
-            hint="To join with a key of your own, run `rvs-mesh up --auth-key ...`.",
+            f"{COMMAND} net up mints its own registration key; it takes no --auth-key.",
+            hint="To join with a key of your own, run `rvs-net up --auth-key ...`.",
         )
     program = client_program.client_program()
-    mesh = context(profile, account)
+    net = context(profile, account)
     sign_in = None
     if not ephemeral and not client_program.forces_reauth(arguments):
         sign_in = client_program.current_sign_in(program)
     # The network's DNS domain tells whether the device is signed in to it; without
     # --network, the network it is signed in to is the default among several.
     target = resolve_network(
-        mesh,
+        net,
         network,
         fetch=sign_in is not None,
         prefer=None if sign_in is None else lambda item: _in_network(item, sign_in),
     )
     if sign_in is not None and _in_another_network(target, sign_in):
-        # rvs-mesh up keeps the sign-in a device has: a new key would go unused.
+        # rvs-net up keeps the sign-in a device has: a new key would go unused.
         raise UsageError(
-            f"This device is signed in to another Mesh network ({sign_in.domain}); "
+            f"This device is signed in to another private network ({sign_in.domain}); "
             f"{client_program.CLIENT_PROGRAM} up keeps that sign-in.",
             code=SIGNED_IN_ELSEWHERE,
             hint=f"Pass --force-reauth to move it to {label(target)}.",
         )
-    if sign_in is not None and _signed_in_to(mesh, target, sign_in, arguments):
+    if sign_in is not None and _signed_in_to(net, target, sign_in, arguments):
         output.note(
-            f"This device is signed in to Mesh network {label(target)} already; bringing it up "
+            f"This device is signed in to private network {label(target)} already; bringing it up "
             "without a new registration key. Pass --force-reauth to register it again."
         )
         if not client_program.passes_a_login_server(arguments):
-            # The server it is signed in to, as it holds it: rvs-mesh up keeps it unchanged.
+            # The server it is signed in to, as it holds it: rvs-net up keeps it unchanged.
             arguments = [f"--login-server={sign_in.control_url}", *arguments]
         client_program.run(program, ["up", *arguments])
         return
-    minted = create_registration_key(mesh, target["ref"], {"ephemeral": ephemeral}, mint=True)
+    minted = create_registration_key(net, target["ref"], {"ephemeral": ephemeral}, mint=True)
     try:
         secret = minted.get("secret")
         if not isinstance(secret, str) or not secret:
@@ -175,28 +181,28 @@ def mesh_up(
         login_server = None
         if not client_program.passes_a_login_server(arguments):
             login_server = client_program.control_url(minted)
-        output.note(f"Joining Mesh network {label(target)} with a one-use registration key.")
+        output.note(f"Joining private network {label(target)} with a one-use registration key.")
         client_program.run_up(program, secret, arguments, login_server=login_server)
     except BaseException:
-        # rvs-mesh up failed, was interrupted, or never ran: the key must not stay usable.
-        revoke_minted_key(mesh, target["ref"], minted)
+        # rvs-net up failed, was interrupted, or never ran: the key must not stay usable.
+        revoke_minted_key(net, target["ref"], minted)
         raise
 
 
 def _signed_in_to(
-    mesh: Context, target: dict[str, Any], sign_in: client_program.SignIn, arguments: list[str]
+    net: Context, target: dict[str, Any], sign_in: client_program.SignIn, arguments: list[str]
 ) -> bool:
     """Whether *sign_in* is to the network *target* on the control server ``up`` would use.
 
-    That server is the one the arguments name, else the one Mesh names
-    (``GET /meta``). When either side is unknown, the answer is no.
+    That server is the one the arguments name, else the one the Ravenstash API
+    names (``GET /v0/net/meta``). When either side is unknown, the answer is no.
     """
     if not _in_network(target, sign_in):
         return False
     if client_program.passes_a_login_server(arguments):
         wanted = client_program.given_login_server(arguments)
     else:
-        wanted = _control_server(mesh)
+        wanted = _control_server(net)
     return wanted is not None and client_program.same_control_server(wanted, sign_in.control_url)
 
 
@@ -211,10 +217,10 @@ def _in_another_network(network: dict[str, Any], sign_in: client_program.SignIn)
     return domain is not None and domain != sign_in.domain
 
 
-def _control_server(mesh: Context) -> str | None:
-    """The control server Mesh's devices sign in to, or ``None`` when Mesh does not say."""
+def _control_server(net: Context) -> str | None:
+    """The control server devices sign in to, or ``None`` when the service does not say."""
     try:
-        answer = mesh.client.get(mesh_path("meta")).json()
+        answer = net.client.get(net_path("meta")).json()
     except ApiError, ValueError:
         return None
     if not isinstance(answer, dict):
@@ -225,10 +231,10 @@ def _control_server(mesh: Context) -> str | None:
         return None
 
 
-def revoke_minted_key(mesh: Context, network_ref: str, minted: dict[str, Any]) -> None:
+def revoke_minted_key(net: Context, network_ref: str, minted: dict[str, Any]) -> None:
     """Revoke a minted key that did not join this device; on failure, only say so.
 
-    Best effort: the error that made ``rvs mesh up`` fail is what the command
+    Best effort: the error that made ``rvs net up`` fail is what the command
     reports, and an unused minted key expires on its own within minutes.
     """
     key = minted.get("key")
@@ -237,7 +243,7 @@ def revoke_minted_key(mesh: Context, network_ref: str, minted: dict[str, Any]) -
         output.warn("The one-use registration key could not be revoked; it expires on its own.")
         return
     try:
-        mesh.client.delete(
+        net.client.delete(
             network_path(network_ref, "registration-keys", ref), timeout=_REVOKE_TIMEOUT_SECONDS
         )
     except Exception, KeyboardInterrupt:
@@ -247,22 +253,22 @@ def revoke_minted_key(mesh: Context, network_ref: str, minted: dict[str, Any]) -
 
 
 def _forwarder(command: str, summary: str) -> Callable[..., None]:
-    @mesh_command
+    @net_command
     def forward(ctx: typer.Context) -> None:
         client_program.run(client_program.client_program(), [command, *forwarded(ctx)])
 
-    forward.__name__ = f"mesh_{command}"
-    forward.__doc__ = f"{summary}\n\nRuns `rvs-mesh {command}` with the same arguments."
+    forward.__name__ = f"net_{command}"
+    forward.__doc__ = f"{summary}\n\nRuns `rvs-net {command}` with the same arguments."
     return forward
 
 
 _FORWARDED_COMMANDS = (
-    ("down", "Disconnect this device from its Mesh network; it stays registered."),
-    ("status", "Show this device's Mesh connection and its peers."),
-    ("ping", "Ping a Mesh peer by name or address, over Mesh."),
-    ("netcheck", "Check this device's network conditions for Mesh."),
-    ("ip", "Show this device's Mesh addresses, or a peer's."),
-    ("logout", "Sign this device out of its Mesh network and remove its key."),
+    ("down", "Disconnect this device from its private network; it stays registered."),
+    ("status", "Show this device's private network connection and its peers."),
+    ("ping", "Ping a peer by name or address, over the private network."),
+    ("netcheck", "Check this device's network conditions for Private Networks."),
+    ("ip", "Show this device's private network addresses, or a peer's."),
+    ("logout", "Sign this device out of its private network and remove its key."),
 )
 
 for _command, _summary in _FORWARDED_COMMANDS:
@@ -273,7 +279,6 @@ for _command, _summary in _FORWARDED_COMMANDS:
         add_help_option=False,
     )(_forwarder(_command, _summary))
 
-app.add_typer(network.app, name="network")
 app.add_typer(device.app, name="device")
 app.add_typer(key.app, name="key")
 app.add_typer(policy.app, name="policy")
@@ -282,12 +287,12 @@ app.add_typer(route.app, name="route")
 
 
 def command_names() -> list[str]:
-    """Every command of `rvs mesh`, for tests and documentation checks."""
+    """Every command of `rvs net`, for tests and documentation checks."""
     return [
+        *(name for name, _ in network.COMMANDS),
         "install",
         "up",
         *(name for name, _ in _FORWARDED_COMMANDS),
-        "network",
         "device",
         "key",
         "policy",

@@ -1,7 +1,9 @@
-"""`rvs mesh network`: list, show, create, change, and delete Mesh networks.
+"""`rvs net create|list|get|set|delete`: manage private networks.
 
-Creating, changing, and deleting a network needs a Mesh Admin of the
-network's namespace; reading one needs a role in it.
+These commands create, list, show, change, and delete networks. They sit at the
+top of `rvs net`, in no group of their own (:data:`COMMANDS`). Creating,
+changing, and deleting a network needs a Network Admin of the network's
+namespace; reading one needs a role in it.
 """
 
 from typing import Any
@@ -10,7 +12,7 @@ import typer
 
 from .. import output
 from ..client import ApiError
-from ..code.cli import CodeTyper, confirm_typed_name, yes_option
+from ..code.cli import confirm_typed_name, yes_option
 from ..identity import COMMAND
 from . import render
 from .context import (
@@ -26,12 +28,10 @@ from .context import (
     resolve_network,
     write,
 )
-from .errors import UsageError, mesh_command
+from .errors import UsageError, net_command
 
 
-app = CodeTyper(name="network", help="Manage Mesh networks.")
-
-NETWORK_ARGUMENT_HELP = "The network's name or mn_... ID. Default: the account's only network."
+NETWORK_ARGUMENT_HELP = "The network's name or nw_... ID. Default: the account's only network."
 
 
 def _network_argument() -> Any:
@@ -42,7 +42,7 @@ def _device_approval_option() -> Any:
     return typer.Option(
         None,
         "--device-approval/--no-device-approval",
-        help="Whether a Mesh Admin must approve each new device.",
+        help="Whether a Network Admin must approve each new device.",
         show_default=False,
     )
 
@@ -85,46 +85,43 @@ def _settings(
     return body
 
 
-@app.command("list")
-@mesh_command
+@net_command
 def network_list(
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """List the Mesh networks of the account that you have a role in."""
+    """List the private networks of the account that you have a role in."""
     as_json = render.use_json(json_output)
     networks = list_networks(context(profile, account))
     if as_json:
         render.print_json(networks)
         return
     if not networks:
-        output.note(f"No Mesh networks. Create one with `{COMMAND} mesh network create NAME`.")
+        output.note(f"No private networks. Create one with `{COMMAND} net create NAME`.")
         return
     render.network_table(networks)
 
 
-@app.command("get")
-@mesh_command
+@net_command
 def network_get(
     network: str | None = _network_argument(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Show a Mesh network: its settings, addresses, and your role."""
+    """Show a private network: its settings, addresses, and your role."""
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
+    net = context(profile, account)
     # A listed network is the whole network, as a read of it answers.
-    found = resolve_network(mesh, network)
+    found = resolve_network(net, network)
     if as_json:
         render.print_json(found)
         return
     render.network_view(found)
 
 
-@app.command("create")
-@mesh_command
+@net_command
 def network_create(
     name: str = typer.Argument(
         ...,
@@ -144,22 +141,22 @@ def network_create(
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Create a Mesh network.
+    """Create a private network.
 
     Device approval is on by default for organizations and off for personal
     accounts. Without --key-expiry-days, device keys last Ravenstash's default.
     """
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    target = resolve_namespace(mesh, namespace)
+    net = context(profile, account)
+    target = resolve_namespace(net, namespace)
     payload: dict[str, Any] = {"name": name, "namespace_ref": target["ref"]}
     payload.update(_settings(device_approval, key_expiry_days, ipv4_pool))
     # The namespace's account acts; without one known, the server takes the
     # namespace's owner (a CLI sign-in) or the token's own account.
-    account_ref = (target.get("account") or {}).get("ref") or mesh.account_ref
+    account_ref = (target.get("account") or {}).get("ref") or net.account_ref
     params = {"account_ref": account_ref} if account_ref else None
     try:
-        created = write(mesh, "POST", networks_path(), payload, params=params)
+        created = write(net, "POST", networks_path(), payload, params=params)
     except ApiError as exc:
         if exc.status_code != 404 or not account_ref:
             raise
@@ -167,13 +164,12 @@ def network_create(
     if as_json:
         render.print_json(created)
         return
-    output.success(f"Created Mesh network {created.get('name')} ({created.get('ref')}).")
+    output.success(f"Created private network {created.get('name')} ({created.get('ref')}).")
     render.network_view(created)
-    output.note(f"Join this device with `{COMMAND} mesh up`.")
+    output.note(f"Join this device with `{COMMAND} net up`.")
 
 
-@app.command("set")
-@mesh_command
+@net_command
 def network_set(
     network: str | None = _network_argument(),
     new_name: str | None = typer.Option(None, "--name", metavar="NAME", help="New name."),
@@ -184,7 +180,7 @@ def network_set(
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Change a Mesh network's name or settings."""
+    """Change a private network's name or settings."""
     payload = _settings(device_approval, key_expiry_days, ipv4_pool)
     if new_name is not None:
         payload["name"] = new_name
@@ -194,42 +190,52 @@ def network_set(
             "--key-expiry-days, or --ipv4-pool."
         )
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    target = resolve_network(mesh, network, fetch=False)
-    changed = write(mesh, "PATCH", network_path(target["ref"]), payload)
+    net = context(profile, account)
+    target = resolve_network(net, network, fetch=False)
+    changed = write(net, "PATCH", network_path(target["ref"]), payload)
     if as_json:
         render.print_json(changed)
         return
-    output.success(f"Changed Mesh network {changed.get('name')} ({changed.get('ref')}).")
+    output.success(f"Changed private network {changed.get('name')} ({changed.get('ref')}).")
     render.network_view(changed)
 
 
-@app.command("delete")
-@mesh_command
+@net_command
 def network_delete(
-    network: str = typer.Argument(..., metavar="NETWORK", help="The network's name or mn_... ID."),
+    network: str = typer.Argument(..., metavar="NETWORK", help="The network's name or nw_... ID."),
     yes: bool = yes_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Delete a Mesh network with its devices and registration keys.
+    """Delete a private network with its devices and registration keys.
 
     Its devices lose their connections at once. In a terminal, type the
     network's name to confirm; without one, pass --yes.
     """
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    found = resolve_network(mesh, network)
+    net = context(profile, account)
+    found = resolve_network(net, network)
     name = str(found.get("name") or found["ref"])
     if not yes and not as_json:
         output.warn(
             f"Deleting {name} removes its {found.get('device_count', 0)} devices and its "
             "registration keys."
         )
-    confirm_typed_name(name, action="delete Mesh network", yes=yes)
-    mesh.client.delete(network_path(found["ref"]))
+    confirm_typed_name(name, action="delete private network", yes=yes)
+    net.client.delete(network_path(found["ref"]))
     if as_json:
         render.print_json(found)
         return
-    output.success(f"Deleted Mesh network {name} ({found['ref']}).")
+    output.success(f"Deleted private network {name} ({found['ref']}).")
+
+
+# The network commands, in the order `rvs net --help` lists them; `rvs net`
+# registers them at its top level.
+COMMANDS = (
+    ("create", network_create),
+    ("list", network_list),
+    ("get", network_get),
+    ("set", network_set),
+    ("delete", network_delete),
+)

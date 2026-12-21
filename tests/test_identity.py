@@ -255,16 +255,16 @@ def test_identity_values_follow_the_naming_contract() -> None:
     assert identity.winget_package("v0") == "Ravenstash.RavenstashCLI.v0"
 
 
-def test_mesh_names_are_those_the_mesh_client_publishes() -> None:
-    # The Mesh client's rvsmesh constants (rvsmesh.go, linux.go) and its Linux docs.
-    assert identity.MESH_PACKAGES_URL == "https://releases.ravenstash.com/mesh"
-    assert (identity.MESH_PACKAGE, identity.MESH_TRAY_PACKAGE) == ("rvs-mesh", "rvs-mesh-tray")
-    assert identity.MESH_APT_KEYRING_PATH == "/usr/share/keyrings/rvs-mesh-archive-keyring.gpg"
-    assert identity.MESH_APT_SOURCE_PATH == "/etc/apt/sources.list.d/rvs-mesh.list"
-    assert identity.MESH_RPM_KEY_NAME == "rvs-mesh.asc"
-    assert identity.MESH_DNF_REPO_PATH == "/etc/yum.repos.d/rvs-mesh.repo"
-    assert identity.MESH_ZYPPER_REPO_PATH == "/etc/zypp/repos.d/rvs-mesh.repo"
-    assert identity.MESH_APK_KEY_PATH == "/etc/apk/keys/rvs-mesh-1.rsa.pub"
+def test_net_names_are_those_the_net_client_publishes() -> None:
+    # The Private Networks client's rvsnet constants (rvsnet.go, linux.go) and its Linux docs.
+    assert identity.NET_PACKAGES_URL == "https://releases.ravenstash.com/net"
+    assert (identity.NET_PACKAGE, identity.NET_TRAY_PACKAGE) == ("rvs-net", "rvs-net-tray")
+    assert identity.NET_APT_KEYRING_PATH == "/usr/share/keyrings/rvs-net-archive-keyring.gpg"
+    assert identity.NET_APT_SOURCE_PATH == "/etc/apt/sources.list.d/rvs-net.list"
+    assert identity.NET_RPM_KEY_NAME == "rvs-net.asc"
+    assert identity.NET_DNF_REPO_PATH == "/etc/yum.repos.d/rvs-net.repo"
+    assert identity.NET_ZYPPER_REPO_PATH == "/etc/zypp/repos.d/rvs-net.repo"
+    assert identity.NET_APK_KEY_PATH == "/etc/apk/keys/rvs-net-1.rsa.pub"
 
 
 def test_release_asset_names_follow_the_naming_contract() -> None:
@@ -1079,14 +1079,14 @@ def test_documentation_links_point_at_the_identity() -> None:
                 wrong.append(f"{path}: {flake}")
         for url in re.findall(r"https://releases\.ravenstash\.com[^\s`)\"']*", text):
             if not url.startswith(
-                (identity.APT_REPOSITORY_URL, identity.CHANNELS_URL, identity.MESH_PACKAGES_URL)
+                (identity.APT_REPOSITORY_URL, identity.CHANNELS_URL, identity.NET_PACKAGES_URL)
             ):
                 wrong.append(f"{path}: {url}")
         for keyring in re.findall(r"/etc/apt/[a-z.]+/[A-Za-z0-9_.-]+", text):
             if keyring not in {
                 identity.APT_KEYRING_PATH,
                 identity.APT_SOURCE_PATH,
-                identity.MESH_APT_SOURCE_PATH,
+                identity.NET_APT_SOURCE_PATH,
             }:
                 wrong.append(f"{path}: {keyring}")
 
@@ -1235,7 +1235,9 @@ USER_ENVIRONMENT = {
     r"RVS_NATIVE_TOKEN|RVS_NETRC|RVS_OCI_CONFIG|RVS_OCI_CREDENTIAL_FILE|RVS_EXECUTABLE": (
         "values the CLI hands to the native tools it wraps"
     ),
-    r"RVS_MESH_PACKAGES_URL": "where `rvs mesh install` finds the Mesh client, as the client does",
+    r"RVS_NET_PACKAGES_URL": (
+        "where `rvs net install` finds the Private Networks client, as the client does"
+    ),
     r"RVS_SECRETS_TRUST_LINK": "accepting a repository link without a stored trust record",
     # Not a variable: the heredoc delimiter prefix of GitHub Actions environment files.
     r"RVS_EOF_": "GitHub Actions heredoc delimiter",

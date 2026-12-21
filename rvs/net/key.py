@@ -1,10 +1,10 @@
-"""`rvs mesh key`: list, create, and revoke a network's registration keys.
+"""`rvs net key`: list, create, and revoke a network's registration keys.
 
 Registration keys let a device join a network without a browser, for servers
-and CI. They need a Mesh Admin, or a token whose access enrolls devices (role
+and CI. They need a Network Admin, or a token whose access enrolls devices (role
 ``enroll``): it creates tagged keys only and lists and revokes the keys it
 created. A key's secret is printed once, when it is created; Ravenstash keeps
-only a digest of it. `rvs mesh up` needs none of this: it mints its own
+only a digest of it. `rvs net up` needs none of this: it mints its own
 one-use key.
 """
 
@@ -30,10 +30,10 @@ from .context import (
     resolve_key,
     resolve_network,
 )
-from .errors import ADMIN_REQUIRED, CodeError, from_api_error, mesh_command
+from .errors import ADMIN_REQUIRED, CodeError, from_api_error, net_command
 
 
-app = CodeTyper(name="key", help="Manage a Mesh network's registration keys.")
+app = CodeTyper(name="key", help="Manage a private network's registration keys.")
 
 TAG_PREFIX = "tag:"
 
@@ -45,7 +45,7 @@ def tag(value: str) -> str:
 
 
 @app.command("list")
-@mesh_command
+@net_command
 def key_list(
     network: str | None = network_option(),
     account: str | None = account_option(),
@@ -54,19 +54,19 @@ def key_list(
 ) -> None:
     """List a network's registration keys, used and revoked ones included."""
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    keys = list_keys(mesh, resolve_network(mesh, network, fetch=False)["ref"])
+    net = context(profile, account)
+    keys = list_keys(net, resolve_network(net, network, fetch=False)["ref"])
     if as_json:
         render.print_json(keys)
         return
     if not keys:
-        output.note(f"No registration keys. Create one with `{COMMAND} mesh key create`.")
+        output.note(f"No registration keys. Create one with `{COMMAND} net key create`.")
         return
     render.key_table(keys)
 
 
 @app.command("create")
-@mesh_command
+@net_command
 def key_create(
     network: str | None = network_option(),
     description: str | None = typer.Option(
@@ -105,7 +105,7 @@ def key_create(
 
     The secret goes to standard output and everything else to standard error,
     so capturing the output in a shell variable keeps only the secret. Give it to
-    `rvs-mesh up --auth-key` on the device, with the network's control server as
+    `rvs-net up --auth-key` on the device, with the network's control server as
     --login-server, as the printed command shows.
 
     The key is revoked with the sign-in or token that created it: when you sign
@@ -113,8 +113,8 @@ def key_create(
     that joined with it stay. A key created in the web app has no such end.
     """
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    network_ref = resolve_network(mesh, network, fetch=False)["ref"]
+    net = context(profile, account)
+    network_ref = resolve_network(net, network, fetch=False)["ref"]
     payload: dict[str, Any] = {
         "reusable": reusable,
         "ephemeral": ephemeral,
@@ -125,7 +125,7 @@ def key_create(
     if description is not None:
         payload["description"] = description
     try:
-        created = create_registration_key(mesh, network_ref, payload)
+        created = create_registration_key(net, network_ref, payload)
     except ApiError as exc:
         if exc.code == ADMIN_REQUIRED and not payload["tags"]:
             raise _untagged_refused(exc) from exc
@@ -148,7 +148,7 @@ def key_create(
     output.console.print(secret, markup=False, highlight=False, soft_wrap=True)
 
 
-# Mesh revokes a key with the credential that created it (a CLI sign-in or a token);
+# The server revokes a key with the credential that created it (a CLI sign-in or a token);
 # a key created in a browser session stays until it expires or is revoked.
 _LIFETIME_NOTE = (
     f"The key stops working when this sign-in ends (`{COMMAND} auth logout`) or this token "
@@ -165,7 +165,7 @@ def _untagged_refused(exc: ApiError) -> CodeError:
         code=ADMIN_REQUIRED,
         hint=(
             "A token that enrolls devices (role enroll in "
-            f"`{COMMAND} mesh network list`) creates keys only with --tag."
+            f"`{COMMAND} net list`) creates keys only with --tag."
         ),
         http_status=exc.status_code,
         details=translated.details,
@@ -181,9 +181,9 @@ def _login_server(created: dict[str, Any]) -> str | None:
 
 
 @app.command("revoke")
-@mesh_command
+@net_command
 def key_revoke(
-    key: str = typer.Argument(..., metavar="KEY", help="The registration key's mk_... ID."),
+    key: str = typer.Argument(..., metavar="KEY", help="The registration key's nk_... ID."),
     network: str | None = network_option(),
     yes: bool = yes_option(),
     account: str | None = account_option(),
@@ -192,12 +192,12 @@ def key_revoke(
 ) -> None:
     """Revoke a registration key: it registers no more devices; registered ones stay."""
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    network_ref = resolve_network(mesh, network, fetch=False)["ref"]
-    found = resolve_key(mesh, network_ref, key)
+    net = context(profile, account)
+    network_ref = resolve_network(net, network, fetch=False)["ref"]
+    found = resolve_key(net, network_ref, key)
     described = f" ({found['description']})" if found.get("description") else ""
     path = network_path(network_ref, "registration-keys", found["ref"])
-    # A revoked key stays readable, as ``revoked``, until Mesh deletes it.
+    # A revoked key stays readable, as ``revoked``, until Private Networks deletes it.
     if found.get("state") == "revoked":
         if as_json:
             render.print_json(found)
@@ -205,17 +205,17 @@ def key_revoke(
         output.note(f"Registration key {found['ref']}{described} is already revoked.")
         return
     confirm(f"Revoke registration key {found['ref']}{described}?", yes=yes, what="Revoking a key")
-    mesh.client.delete(path)
+    net.client.delete(path)
     if as_json:
-        render.print_json(_revoked(mesh, path, found))
+        render.print_json(_revoked(net, path, found))
         return
     output.success(f"Revoked registration key {found['ref']}{described}.")
 
 
-def _revoked(mesh: Context, path: str, found: dict[str, Any]) -> dict[str, Any]:
+def _revoked(net: Context, path: str, found: dict[str, Any]) -> dict[str, Any]:
     """The key as the server shows it after the revocation; *found* when it cannot be read."""
     try:
-        shown = mesh.client.get(path).json()
+        shown = net.client.get(path).json()
     except ApiError:
         return found
     return shown if isinstance(shown, dict) else found

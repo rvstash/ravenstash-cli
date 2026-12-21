@@ -1,4 +1,4 @@
-"""How `rvs mesh install` installs the Mesh client on this Linux device.
+"""How `rvs net install` installs the Private Networks client on this Linux device.
 
 It detects the distribution and architecture, picks an install method, and
 plans the steps (:mod:`.install_plan`); ``--dry-run`` shows that plan and stops.
@@ -50,10 +50,10 @@ if TYPE_CHECKING:
     from .install_trust import ChannelManifest
 
 
-DOWNLOAD_FAILED = "MeshDownloadFailed"
-INSTALL_FAILED = "MeshInstallFailed"
+DOWNLOAD_FAILED = "NetDownloadFailed"
+INSTALL_FAILED = "NetInstallFailed"
 ROOT_REQUIRED = "RootRequired"
-PACKAGES_URL_VARIABLE = "RVS_MESH_PACKAGES_URL"
+PACKAGES_URL_VARIABLE = "RVS_NET_PACKAGES_URL"
 
 _KEY_LIMIT = 1024 * 1024
 _MANIFEST_LIMIT = 1024 * 1024
@@ -63,10 +63,10 @@ _URL_RE = re.compile(r"https://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~\
 
 
 def packages_url() -> str:
-    """The base URL of the Mesh repositories and releases: the variable's, or the default."""
+    """The base URL of the client's repositories and releases: the variable's, or the default."""
     value = os.environ.get(PACKAGES_URL_VARIABLE, "").strip()
     if not value:
-        return identity.MESH_PACKAGES_URL
+        return identity.NET_PACKAGES_URL
     if _URL_RE.fullmatch(value) is None:
         raise UsageError(
             f"{PACKAGES_URL_VARIABLE} must be an https:// URL without a query or fragment."
@@ -204,9 +204,9 @@ def _sudo(system: System) -> str | None:
     sudo = install_plan.system_program("sudo")
     if sudo is None:
         raise CodeError(
-            "Installing Mesh needs root, and sudo is not installed.",
+            "Installing Private Networks needs root, and sudo is not installed.",
             code=ROOT_REQUIRED,
-            hint=f"Run {identity.COMMAND} mesh install as root.",
+            hint=f"Run {identity.COMMAND} net install as root.",
         )
     return sudo
 
@@ -251,7 +251,7 @@ def _failed(number: int, text: str, status: ChildStatus) -> NoReturn:
         code=INSTALL_FAILED,
         hint=(
             "The steps before it are done. Fix the problem, "
-            f"then run {identity.COMMAND} mesh install again."
+            f"then run {identity.COMMAND} net install again."
         ),
     )
 
@@ -273,7 +273,7 @@ def run_steps(plan: Plan, staging: Path) -> None:
                 code=INSTALL_FAILED,
                 hint=(
                     "The steps before it are done. Install it, "
-                    f"then run {identity.COMMAND} mesh install again."
+                    f"then run {identity.COMMAND} net install again."
                 ),
             )
         command = [program, *argv[1:]]
@@ -289,7 +289,7 @@ def run_steps(plan: Plan, staging: Path) -> None:
 @contextmanager
 def staging_directory() -> Iterator[Path]:
     """A private directory for the checked downloads, removed afterwards."""
-    directory = Path(tempfile.mkdtemp(prefix="rvs-mesh-install-"))
+    directory = Path(tempfile.mkdtemp(prefix="rvs-net-install-"))
     try:
         yield directory
     finally:
@@ -315,13 +315,13 @@ def _report_installed(
         return
     how = "the release archive" if found.method == "archive" else found.method
     version = f" {found.version}" if found.version else ""
-    output.success(f"The Mesh client{version} is already installed, with {how}.")
+    output.success(f"The Private Networks client{version} is already installed, with {how}.")
     for line in lines:
         output.info(line)
 
 
 def install(*, track: str, tray: bool, method: str, dry_run: bool, yes: bool) -> None:
-    """Run `rvs mesh install` with its options."""
+    """Run `rvs net install` with its options."""
     track = choice(track, "--track", TRACKS)
     method = choice(method, "--method", METHODS)
     base = packages_url()
@@ -348,7 +348,10 @@ def install(*, track: str, tray: bool, method: str, dry_run: bool, yes: bool) ->
     _sudo(system)
     ask = should_ask(
         yes=yes,
-        refusal="Installing the Mesh client needs confirmation; pass --yes to confirm without a terminal.",
+        refusal=(
+            "Installing the Private Networks client needs confirmation; "
+            "pass --yes to confirm without a terminal."
+        ),
     )
     with staging_directory() as staging:
         found = check_downloads(plan, staging)
@@ -368,7 +371,7 @@ def install(*, track: str, tray: bool, method: str, dry_run: bool, yes: bool) ->
         if plan.service_files is not None:
             fetch_archive(plan, found, staging, plan.service_files)
         run_steps(plan, staging)
-    output.success("Installed the Mesh client.")
+    output.success("Installed the Private Networks client.")
     for note in plan.notes:
         output.info(note)
 

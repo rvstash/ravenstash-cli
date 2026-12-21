@@ -3,7 +3,7 @@
 import pytest
 import typer.rich_utils
 from code_support import CodeEnv
-from mesh_support import MeshEnv
+from net_support import NetEnv
 from rvs import client, output
 from rvs.account import commands as account_cmd
 from rvs.auth import control, credentials, migrations, os_keyring
@@ -161,6 +161,6 @@ def code_env(monkeypatch, tmp_path, httpx2_mock) -> CodeEnv:
 
 
 @pytest.fixture
-def mesh_env(code_env) -> MeshEnv:
-    """`code_env` for `rvs mesh` commands, with an optional fake rvs-mesh."""
-    return MeshEnv(code_env)
+def net_env(code_env) -> NetEnv:
+    """`code_env` for `rvs net` commands, with an optional fake rvs-net."""
+    return NetEnv(code_env)

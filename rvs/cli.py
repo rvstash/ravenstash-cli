@@ -18,8 +18,8 @@ from typer.core import TyperCommand, TyperGroup
 from .code import CODE_COMMANDS_HIDDEN
 from .identity import COMMAND, PACKAGE_NAME, PRODUCT_NAME
 from .installations import Installation, write_receipt
-from .mesh import MESH_COMMANDS_HIDDEN
 from .native import commands as native_commands
+from .net import NET_COMMANDS_HIDDEN
 from .oci import commands as oci_commands
 from .secrets import SECRETS_COMMANDS_HIDDEN
 
@@ -59,6 +59,11 @@ _HELP_PANELS = (
     SETUP_MAINTENANCE_PANEL,
 )
 _HELP_PANEL_ORDER = {panel: position for position, panel in enumerate(_HELP_PANELS)}
+
+_NET_HELP = (
+    "Join this device to Ravenstash private networks, and manage networks, devices, "
+    "registration keys, and access policies."
+)
 
 
 @dataclass(frozen=True)
@@ -135,13 +140,9 @@ LAZY_COMMANDS = (
         GIT_HOSTING_PANEL,
         hidden=CODE_COMMANDS_HIDDEN,
     ),
-    LazyCommand(
-        "mesh",
-        "Join this device to Ravenstash Mesh networks, and manage networks, devices, "
-        "registration keys, and access policies.",
-        NETWORKING_PANEL,
-        hidden=MESH_COMMANDS_HIDDEN,
-    ),
+    LazyCommand("net", _NET_HELP, NETWORKING_PANEL, hidden=NET_COMMANDS_HIDDEN),
+    # `rvs network` is the same group as `rvs net`, never listed in `rvs --help`.
+    LazyCommand("network", _NET_HELP, NETWORKING_PANEL, hidden=True),
     LazyCommand(
         "secrets",
         "Manage secrets: projects, environments, folders, and values.",
@@ -206,10 +207,10 @@ def _import(name: str) -> typer.Typer | Callable[..., Any]:
             from .code.commands import app as code_app
 
             return code_app
-        case "mesh":
-            from .mesh.commands import app as mesh_app
+        case "net" | "network":
+            from .net.commands import app as net_app
 
-            return mesh_app
+            return net_app
         case "secrets":
             from .secrets.commands import app as secrets_app
 

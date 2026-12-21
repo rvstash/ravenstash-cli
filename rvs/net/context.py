@@ -1,7 +1,7 @@
-"""The API client of `rvs mesh`, its paths, and what each command acts on.
+"""The API client of `rvs net`, its paths, and what each command acts on.
 
 Networks, devices, and registration keys are named by their stable references
-(``mn_...``, ``md_...``, ``mk_...``) or, for networks and devices, by name.
+(``nw_...``, ``nd_...``, ``nk_...``) or, for networks and devices, by name.
 Names are looked up in the acting account: ``--account`` first; an access
 token or CI workload then acts for its own account; otherwise
 ``RVS_ACCOUNT_REF``, the shell session, or the account chosen with
@@ -11,7 +11,7 @@ Calls on an existing network send no account: the server acts for the
 network's account. An account the credential cannot act for answers 404, as a
 missing network does.
 
-Mesh's listings are collections (``{items, next_cursor}``); the commands read
+Private Networks' listings are collections (``{items, next_cursor}``); the commands read
 every page.
 
 Every write carries an ``idempotency_key``, new for each command run and the
@@ -30,7 +30,7 @@ import typer
 
 from .. import config as cfg_mod
 from .. import output
-from ..api import collection_all, mesh_path, platform_path, segment
+from ..api import collection_all, net_path, platform_path, segment
 from ..auth import control
 from ..client import ApiClient, ApiError
 from ..code.cli import interactive
@@ -43,17 +43,17 @@ if TYPE_CHECKING:
 
 
 _REF_ID = r"[23456789abcdefghijkmnpqrstuvwxyz]{8}"
-# Mesh's own references (mn_, md_, mk_) take 8 to 12 characters after the prefix:
+# Private Networks' references (nw_, nd_, nk_) take 8 to 12 characters after the prefix:
 # devices have 12 today, networks and keys 8.
-_MESH_REF_ID = r"[23456789abcdefghijkmnpqrstuvwxyz]{8,12}"
-NETWORK_REF_RE = re.compile(rf"^mn_{_MESH_REF_ID}$")
-DEVICE_REF_RE = re.compile(rf"^md_{_MESH_REF_ID}$")
-KEY_REF_RE = re.compile(rf"^mk_{_MESH_REF_ID}$")
+_NET_REF_ID = r"[23456789abcdefghijkmnpqrstuvwxyz]{8,12}"
+NETWORK_REF_RE = re.compile(rf"^nw_{_NET_REF_ID}$")
+DEVICE_REF_RE = re.compile(rf"^nd_{_NET_REF_ID}$")
+KEY_REF_RE = re.compile(rf"^nk_{_NET_REF_ID}$")
 NAMESPACE_REF_RE = re.compile(rf"^in_{_REF_ID}$")
 _ACCOUNT_REF_RE = re.compile(rf"^ac_{_REF_ID}$")
 
 NETWORK_HELP = (
-    "Mesh network: its name or its mn_... reference. Default: the account's only "
+    "Private network: its name or its nw_... reference. Default: the account's only "
     "network (asked in a terminal when there are several)."
 )
 ACCOUNT_HELP = (
@@ -91,10 +91,10 @@ def context(profile: str | None, account: str | None = None) -> Context:
     """The signed-in API client of *profile* and the account names are looked up in."""
     profile_name = profile or cfg_mod.current_profile_name()
     account_ref = selected_account_ref(profile_name, account)
-    return Context(mesh_client(profile_name), profile_name, account_ref)
+    return Context(net_client(profile_name), profile_name, account_ref)
 
 
-def mesh_client(profile: str | None = None) -> ApiClient:
+def net_client(profile: str | None = None) -> ApiClient:
     """Return the signed-in API client of *profile*."""
     return ApiClient.from_profile(profile)
 
@@ -121,7 +121,7 @@ def selected_account_ref(profile_name: str, account: str | None = None) -> str |
 
 
 def new_idempotency_key() -> str:
-    """A new idempotency key: a hyphenated UUID4, inside Mesh's 16-128 character grammar."""
+    """A new idempotency key: a hyphenated UUID4, inside the API's 16-128 character grammar."""
     return str(uuid.uuid4())
 
 
@@ -133,11 +133,11 @@ def write(
     *,
     params: dict[str, Any] | None = None,
 ) -> Any:
-    """Send one Mesh write with a new idempotency key and return its JSON answer.
+    """Send one Private Networks write with a new idempotency key and return its JSON answer.
 
     The client retries the request on connection errors and on ``429`` and
-    ``503`` with the same body, and so the same key: Mesh then replays the first
-    answer (``replayed: true``) instead of running the write again.
+    ``503`` with the same body, and so the same key: the server then replays the
+    first answer (``replayed: true``) instead of running the write again.
     """
     payload = {**(body or {}), "idempotency_key": new_idempotency_key()}
     client = ctx.client
@@ -148,24 +148,24 @@ def write(
     elif method == "PUT":
         response = client.put(path, json=payload, params=params, idempotent=True)
     else:
-        raise ValueError(f"not a Mesh write method: {method}")
+        raise ValueError(f"not a Private Networks write method: {method}")
     return response.json()
 
 
 def networks_path() -> str:
-    return mesh_path("networks")
+    return net_path("networks")
 
 
 def network_path(network_ref: str, *parts: str) -> str:
-    """``/v0/mesh/networks/<ref>[/<part>...]``; each part is one encoded segment."""
-    return mesh_path("/".join(["networks", segment(network_ref), *(segment(p) for p in parts)]))
+    """``/v0/net/networks/<ref>[/<part>...]``; each part is one encoded segment."""
+    return net_path("/".join(["networks", segment(network_ref), *(segment(p) for p in parts)]))
 
 
 def list_all(ctx: Context, path: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Every item of a Mesh collection at *path*, following ``next_cursor`` to the end."""
+    """Every item of the collection at *path*, following ``next_cursor`` to the end."""
     items = collection_all(ctx.client, path, params)
     if not all(isinstance(item, dict) for item in items):
-        raise ValueError("the Mesh listing is not a list of objects")
+        raise ValueError("the Private Networks listing is not a list of objects")
     return items
 
 
@@ -183,9 +183,9 @@ def list_networks(ctx: Context) -> list[dict[str, Any]]:
 
 
 def account_not_found(exc: ApiError, account_ref: str) -> CodeError:
-    """The 404 Mesh answers for an account the credential cannot act for."""
+    """The 404 Private Networks answers for an account the credential cannot act for."""
     return CodeError(
-        f"This sign-in or token cannot use Mesh for account {account_ref}.",
+        f"This sign-in or token cannot use Private Networks for account {account_ref}.",
         code=NOT_FOUND,
         hint=(
             "Check --account and RVS_ACCOUNT_REF; an access token or CI workload acts only "
@@ -210,7 +210,7 @@ def resolve_network(
 ) -> dict[str, Any]:
     """The network *selector* names, or the account's only one when it is ``None``.
 
-    An ``mn_...`` reference is read from the server, or with ``fetch=False``
+    An ``nw_...`` reference is read from the server, or with ``fetch=False``
     returned as ``{"ref": ...}`` without a call. Without *selector*, an account
     with several networks gives the one network *prefer* accepts, else asks.
     """
@@ -223,9 +223,9 @@ def resolve_network(
     if selector is None:
         if not networks:
             raise CodeError(
-                "No Mesh network in this account.",
+                "No private network in this account.",
                 code=NOT_FOUND,
-                hint=f"Create one with `{COMMAND} mesh network create NAME`, or pass --account.",
+                hint=f"Create one with `{COMMAND} net create NAME`, or pass --account.",
             )
         if len(networks) == 1:
             return networks[0]
@@ -242,12 +242,12 @@ def resolve_network(
     matches = [item for item in networks if str(item.get("name", "")).casefold() == wanted]
     if not matches:
         raise CodeError(
-            f"No Mesh network {selector} in this account.",
+            f"No private network {selector} in this account.",
             code=NOT_FOUND,
-            hint=f"Run `{COMMAND} mesh network list` to see them, or pass --account.",
+            hint=f"Run `{COMMAND} net list` to see them, or pass --account.",
         )
     if len(matches) > 1:
-        return choose(matches, what="network", code=AMBIGUOUS_NETWORK, hint="Pass its mn_... ID.")
+        return choose(matches, what="network", code=AMBIGUOUS_NETWORK, hint="Pass its nw_... ID.")
     return matches[0]
 
 
@@ -263,7 +263,7 @@ def choose(
     choices = [describe(item) for item in items]
     if not interactive():
         raise UsageError(
-            f"Several Mesh {what}s match; choose one:",
+            f"Several {what}s match; choose one:",
             code=code,
             hint=hint,
             lines=choices,
@@ -291,9 +291,9 @@ def list_devices(ctx: Context, network_ref: str) -> list[dict[str, Any]]:
 def resolve_device(
     ctx: Context, network_ref: str, selector: str, *, fetch: bool = True
 ) -> dict[str, Any]:
-    """The device *selector* names: its ``md_...`` ID, its name, or one of its addresses.
+    """The device *selector* names: its ``nd_...`` ID, its name, or one of its addresses.
 
-    An ``md_...`` ID is read from the server, or with ``fetch=False`` returned
+    An ``nd_...`` ID is read from the server, or with ``fetch=False`` returned
     as ``{"ref": ...}`` without a call.
     """
     wanted = selector.strip()
@@ -315,10 +315,10 @@ def resolve_device(
         raise CodeError(
             f"No device {selector} in this network that you can see.",
             code=NOT_FOUND,
-            hint=f"Run `{COMMAND} mesh device list` to see them.",
+            hint=f"Run `{COMMAND} net device list` to see them.",
         )
     if len(matches) > 1:
-        return choose(matches, what="device", code=AMBIGUOUS_DEVICE, hint="Pass its md_... ID.")
+        return choose(matches, what="device", code=AMBIGUOUS_DEVICE, hint="Pass its nd_... ID.")
     return matches[0]
 
 
@@ -343,8 +343,8 @@ def resolve_key(ctx: Context, network_ref: str, selector: str) -> dict[str, Any]
     wanted = selector.strip()
     if not KEY_REF_RE.match(wanted):
         raise UsageError(
-            f'Invalid value "{selector}" for KEY: use the registration key\'s mk_... ID.',
-            hint=f"Run `{COMMAND} mesh key list` to see them.",
+            f'Invalid value "{selector}" for KEY: use the registration key\'s nk_... ID.',
+            hint=f"Run `{COMMAND} net key list` to see them.",
         )
     try:
         found = ctx.client.get(network_path(network_ref, "registration-keys", wanted)).json()
@@ -354,10 +354,10 @@ def resolve_key(ctx: Context, network_ref: str, selector: str) -> dict[str, Any]
         raise CodeError(
             f"No registration key {wanted} in this network.",
             code=NOT_FOUND,
-            hint=f"Run `{COMMAND} mesh key list` to see them.",
+            hint=f"Run `{COMMAND} net key list` to see them.",
         ) from None
     if not isinstance(found, dict):
-        raise ValueError("the Mesh registration key is not an object")
+        raise ValueError("the registration key is not an object")
     return found
 
 
@@ -367,8 +367,8 @@ def create_registration_key(
     """Create (or, with *mint*, mint) a registration key and return the answer with its secret.
 
     A replayed answer (``replayed: true``: a retry after the first answer was
-    lost) holds no secret, because Mesh never stores one. That key is revoked,
-    so no key whose secret nobody holds stays usable, and one more is created
+    lost) holds no secret, because the server never stores one. That key is
+    revoked, so no key whose secret nobody holds stays usable, and one more is created
     under a new idempotency key.
     """
     parts = ("registration-keys", "mint") if mint else ("registration-keys",)
@@ -462,7 +462,7 @@ __all__ = [
     "list_devices",
     "list_keys",
     "list_networks",
-    "mesh_client",
+    "net_client",
     "network_option",
     "network_path",
     "networks_path",

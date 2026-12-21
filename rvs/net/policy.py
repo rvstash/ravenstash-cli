@@ -1,10 +1,10 @@
-"""`rvs mesh policy`: read, test, and apply a Mesh network's access policy.
+"""`rvs net policy`: read, test, and apply a private network's access policy.
 
 A network's access policy is one HuJSON document (JSON with comments and
 trailing commas) in the policy grammar of Tailscale: ``grants``, ``acls``,
-``groups``, ``tagOwners``, ``hosts``, ``tests``, and the rest. Mesh keeps a
-network's newest saved versions (and always the one in force); older ones are
-deleted. Only Mesh Admins read and change it.
+``groups``, ``tagOwners``, ``hosts``, ``tests``, and the rest. Private Networks
+keeps a network's newest saved versions (and always the one in force); older ones are
+deleted. Only Network Admins read and change it.
 
 ``test`` asks the server whether a file is a valid policy whose ``tests`` hold,
 and saves nothing. ``apply`` shows which device pairs gain or lose access, asks,
@@ -35,10 +35,10 @@ from .context import (
     resolve_network,
     write,
 )
-from .errors import NOT_FOUND, CodeError, UsageError, mesh_command
+from .errors import NOT_FOUND, CodeError, UsageError, net_command
 
 
-app = CodeTyper(name="policy", help="Read, test, and apply a Mesh network's access policy.")
+app = CodeTyper(name="policy", help="Read, test, and apply a private network's access policy.")
 
 POLICY_INVALID = "PolicyInvalid"
 # How many access changes `apply` lists before it only counts them.
@@ -52,7 +52,7 @@ def _file_argument() -> Any:
 
 def _object(payload: Any, what: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
-        raise ValueError(f"the Mesh {what} is not an object")
+        raise ValueError(f"the Private Networks {what} is not an object")
     return payload
 
 
@@ -117,7 +117,7 @@ def _check_or_stop(result: dict[str, Any]) -> None:
     raise CodeError(
         f"The policy is not valid: {errors} error(s), {failed} failed test(s).",
         code=POLICY_INVALID,
-        hint=f"Fix the file and run `{COMMAND} mesh policy test FILE` again."
+        hint=f"Fix the file and run `{COMMAND} net policy test FILE` again."
         if errors or failed
         else None,
         details={"error_count": errors, "failed_test_count": failed},
@@ -145,7 +145,7 @@ def _changes(preview: dict[str, Any]) -> list[str]:
 
 
 @app.command("get")
-@mesh_command
+@net_command
 def policy_get(
     network: str | None = network_option(),
     version: int | None = typer.Option(
@@ -169,15 +169,15 @@ def policy_get(
     not found.
     """
     as_json = render.use_json(json_output)
-    mesh = context(profile, account)
-    network_ref = resolve_network(mesh, network, fetch=False)["ref"]
+    net = context(profile, account)
+    network_ref = resolve_network(net, network, fetch=False)["ref"]
     path = (
         network_path(network_ref, "policy")
         if version is None
         else network_path(network_ref, "policy", "versions", str(version))
     )
     try:
-        policy = _object(mesh.client.get(path).json(), "policy")
+        policy = _object(net.client.get(path).json(), "policy")
     except ApiError as exc:
         if version is None or exc.status_code != 404:
             raise
@@ -187,12 +187,12 @@ def policy_get(
             http_status=404,
             hint=(
                 "A network keeps only its newest policy versions; older ones are deleted. "
-                f"`{COMMAND} mesh policy get` prints the version in force."
+                f"`{COMMAND} net policy get` prints the version in force."
             ),
         ) from None
     text = policy.get("text")
     if not isinstance(text, str):
-        raise ValueError("the Mesh policy has no text")
+        raise ValueError("the Private Networks policy has no text")
     if output_file is not None:
         try:
             output_file.write_text(text, encoding="utf-8")
@@ -216,7 +216,7 @@ def policy_get(
 
 
 @app.command("test")
-@mesh_command
+@net_command
 def policy_test(
     file: str = _file_argument(),
     network: str | None = network_option(),
@@ -232,10 +232,10 @@ def policy_test(
     """
     as_json = render.use_json(json_output)
     text = _read(file)
-    mesh = context(profile, account)
-    network_ref = resolve_network(mesh, network, fetch=False)["ref"]
+    net = context(profile, account)
+    network_ref = resolve_network(net, network, fetch=False)["ref"]
     result = _object(
-        mesh.client.post(
+        net.client.post(
             network_path(network_ref, "policy", "validate"), json={"text": text}, idempotent=True
         ).json(),
         "policy check",
@@ -248,7 +248,7 @@ def policy_test(
 
 
 @app.command("apply")
-@mesh_command
+@net_command
 def policy_apply(
     file: str = _file_argument(),
     network: str | None = network_option(),
@@ -275,11 +275,11 @@ def policy_apply(
     """
     as_json = render.use_json(json_output)
     text = _read(file)
-    mesh = context(profile, account)
-    target = resolve_network(mesh, network, fetch=False)
+    net = context(profile, account)
+    target = resolve_network(net, network, fetch=False)
     network_ref = target["ref"]
     preview = _object(
-        mesh.client.post(
+        net.client.post(
             network_path(network_ref, "policy", "preview"), json={"text": text}, idempotent=True
         ).json(),
         "policy preview",
@@ -289,7 +289,7 @@ def policy_apply(
     _check_or_stop(preview)
     base = preview.get("base_version")
     if not isinstance(base, int):
-        raise ValueError("the Mesh policy preview has no base version")
+        raise ValueError("the Private Networks policy preview has no base version")
     if not as_json:
         gained, lost = preview.get("pairs_gained", 0), preview.get("pairs_lost", 0)
         if not gained and not lost:
@@ -314,7 +314,7 @@ def policy_apply(
     body: dict[str, Any] = {"text": text, "expected_version": base}
     if message is not None:
         body["message"] = message
-    saved = _object(write(mesh, "PUT", network_path(network_ref, "policy"), body), "policy")
+    saved = _object(write(net, "PUT", network_path(network_ref, "policy"), body), "policy")
     if as_json:
         render.print_json(saved)
         return

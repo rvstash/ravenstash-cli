@@ -1,10 +1,10 @@
-"""The Mesh values `rvs mesh` repeats from the server, pinned to the server's documented values.
+"""The values `rvs net` repeats from the server, pinned to the server's documented values.
 
 `rvs` cannot import the server's own definitions: the reference grammar of the
-public API's references (``mn_``, ``md_`` and ``mk_`` take 8 to 12 characters
-of the unique-ID alphabet, the account and namespace references 8) and Mesh's
-address ranges (every pool inside 100.64.0.0/10, new
-networks from 100.112.0.0/12). When the server changes one of them, change it
+public API's references (``nw_``, ``nd_`` and ``nk_`` take 8 to 12 characters
+of the unique-ID alphabet, the account and namespace references 8) and Private
+Networks' address ranges (every pool inside 100.64.0.0/10, new networks from
+100.112.0.0/12). When the server changes one of them, change it
 here and in the code that repeats it, in one commit.
 """
 
@@ -12,18 +12,18 @@ import ipaddress
 import re
 
 import pytest
-from rvs.mesh import client_program, context, dns, errors, network
-from rvs.mesh.errors import UsageError
+from rvs.net import client_program, context, dns, errors, network
+from rvs.net.errors import UsageError
 
 
 ALPHABET = "23456789abcdefghijkmnpqrstuvwxyz"
 REFERENCES = {
-    "mn": (context.NETWORK_REF_RE, 8, 12),
-    "md": (context.DEVICE_REF_RE, 8, 12),
-    "mk": (context.KEY_REF_RE, 8, 12),
+    "nw": (context.NETWORK_REF_RE, 8, 12),
+    "nd": (context.DEVICE_REF_RE, 8, 12),
+    "nk": (context.KEY_REF_RE, 8, 12),
     "in": (context.NAMESPACE_REF_RE, 8, 8),
 }
-MESH_IPV4_RANGE = ipaddress.ip_network("100.64.0.0/10")
+NET_IPV4_RANGE = ipaddress.ip_network("100.64.0.0/10")
 DEFAULT_IPV4_POOL = ipaddress.ip_network("100.112.0.0/12")
 
 
@@ -45,10 +45,10 @@ def test_the_alphabet_leaves_out_look_alike_characters() -> None:
     assert not set("01lo") & set(ALPHABET)
 
 
-def test_the_ipv4_range_rvs_names_is_mesh_s() -> None:
-    assert DEFAULT_IPV4_POOL.subnet_of(MESH_IPV4_RANGE)
-    assert str(MESH_IPV4_RANGE) in errors._REASON_HINTS["ipv4_pool"]
-    assert str(MESH_IPV4_RANGE) in network._ipv4_pool_option().help
+def test_the_ipv4_range_rvs_names_is_the_servers() -> None:
+    assert DEFAULT_IPV4_POOL.subnet_of(NET_IPV4_RANGE)
+    assert str(NET_IPV4_RANGE) in errors._REASON_HINTS["ipv4_pool"]
+    assert str(NET_IPV4_RANGE) in network._ipv4_pool_option().help
 
 
 def test_address_examples_sit_in_the_default_pool() -> None:
@@ -64,7 +64,7 @@ def test_address_examples_sit_in_the_default_pool() -> None:
 def test_the_control_server_is_an_origin_as_the_server_configures_it() -> None:
     # The server accepts `^https?://[^/?#]+$` for its control URL; rvs takes
     # the narrower host[:port] form of it.
-    assert client_program.control_url({"control_url": "https://mesh.example:8443"})
-    for value in ("https://mesh.example/", "ftp://mesh.example", "https://a b"):
+    assert client_program.control_url({"control_url": "https://net.example:8443"})
+    for value in ("https://net.example/", "ftp://net.example", "https://a b"):
         with pytest.raises(ValueError, match="invalid control server"):
             client_program.control_url({"control_url": value})

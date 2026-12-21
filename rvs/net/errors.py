@@ -1,31 +1,31 @@
-"""Error codes of `rvs mesh` and the reading of Mesh's refusals.
+"""Error codes of `rvs net` and the reading of Private Networks' refusals.
 
-`rvs mesh` shares the error envelope, exit statuses, and usage errors of
+`rvs net` shares the error envelope, exit statuses, and usage errors of
 `rvs code` (:mod:`rvs.code.errors`): ``Error: <message>`` and a hint on stderr,
 or with JSON output one ``{"level": "error", "message", "code", ...}`` object;
-exit status 1 for failures and 2 for usage errors. Mesh's own codes pass
-through unchanged. Some get more than the server's message:
+exit status 1 for failures and 2 for usage errors. Private Networks' own codes
+pass through unchanged. Some get more than the server's message:
 
-- ``MeshBetaAccessRequired``: Mesh is not turned on for the account, as
-  ``CodeBetaAccessRequired`` is for Git hosting, its access was turned off, or
-  the account cannot use Mesh for another reason, such as a hold on the whole
-  account, which the hint names;
+- ``PrivateNetworksBetaAccessRequired``: Private Networks is not turned on for
+  the account, as ``CodeBetaAccessRequired`` is for Git hosting, its access was
+  turned off, or the account cannot use Private Networks for another reason,
+  such as a hold on the whole account, which the hint names;
 - ``LimitExceeded``: names the limit and its maximum;
 - ``ValidationFailed``: names the fields the server refused, and what to pass
-  when the server needs an account or a Mesh DNS value or route is not valid;
+  when the server needs an account or a DNS value or route is not valid;
 - ``AddressInvalid``: what to pass when a new IPv4 pool leaves out a device.
 
 Policy refusals (``PolicyVersionConflict``, ``PolicyInvalid``), the version
 conflicts of DNS settings, networks, and devices, ``IdempotencyConflict``,
 ``TagNotOwned``, and ``PersonRequired`` get a hint that says what to do, as do
 a write still running (``ServiceBusy``) and an account still being set up for
-Mesh. ``NameConflict`` and ``DnsLabelAlreadyChanged`` keep the server's message
-and get a hint for the Mesh DNS label and record names, and ``RouteNotAllowed``
-one for a route that overlaps the network's own Mesh addresses.
-``MeshUnavailable``, ``PlatformUnavailable``, and any other 502, 503, or 504
-answer (after the client's own retries) say to try again later.
+Private Networks. ``NameConflict`` and ``DnsLabelAlreadyChanged`` keep the
+server's message and get a hint for the network's DNS label and record names,
+and ``RouteNotAllowed`` one for a route that overlaps the network's own
+addresses. ``PrivateNetworksUnavailable``, ``PlatformUnavailable``, and any other
+502, 503, or 504 answer (after the client's own retries) say to try again later.
 
-The API gives Mesh's errors their public names: ``ValidationFailed`` with
+The API gives Private Networks' errors their public names: ``ValidationFailed`` with
 ``errors[].location``, ``Unauthorized`` for a rejected credential, and 503
 ``ServiceUnavailable`` with reason ``platform_projection_pending`` for an
 account not set up yet. Codes and reasons are open sets: an unknown one keeps
@@ -47,8 +47,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-MESH_BETA_ACCESS_REQUIRED = "MeshBetaAccessRequired"
-MESH_CLIENT_NOT_FOUND = "MeshClientNotFound"
+NET_BETA_ACCESS_REQUIRED = "PrivateNetworksBetaAccessRequired"
+NET_CLIENT_NOT_FOUND = "NetClientNotFound"
 AMBIGUOUS_NETWORK = "AmbiguousNetwork"
 AMBIGUOUS_DEVICE = "AmbiguousDevice"
 NOT_FOUND = code_errors.NOT_FOUND
@@ -56,10 +56,10 @@ LIMIT_EXCEEDED = "LimitExceeded"
 VALIDATION_FAILED = "ValidationFailed"
 ADDRESS_INVALID = "AddressInvalid"
 ADMIN_REQUIRED = "AdminRequired"
-# The reasons of MeshBetaAccessRequired: Mesh never turned on, or turned off. Any
-# other reason (a hold on the whole account, no decision yet) is named in the hint.
-BETA_ACCESS_REQUIRED_REASON = "mesh_beta_access_required"
-BETA_ACCESS_REVOKED_REASON = "mesh_beta_access_revoked"
+# The reasons of PrivateNetworksBetaAccessRequired: never turned on, or turned off.
+# Any other reason (a hold on the whole account, no decision yet) is named in the hint.
+BETA_ACCESS_REQUIRED_REASON = "net_beta_access_required"
+BETA_ACCESS_REVOKED_REASON = "net_beta_access_revoked"
 # A reason the hint may repeat: a server word such as ``billing_suspended``.
 _REASON_RE = re.compile(r"[a-z][a-z0-9_]{0,63}", re.ASCII)
 NAME_CONFLICT = "NameConflict"
@@ -69,29 +69,29 @@ SERVICE_UNAVAILABLE = "ServiceUnavailable"
 PLATFORM_PROJECTION_PENDING_REASON = "platform_projection_pending"
 DNS_LABEL_ALREADY_CHANGED = "DnsLabelAlreadyChanged"
 ROUTE_NOT_ALLOWED = "RouteNotAllowed"
-MESH_UNAVAILABLE = "MeshUnavailable"
+NET_UNAVAILABLE = "PrivateNetworksUnavailable"
 PLATFORM_UNAVAILABLE = "PlatformUnavailable"
 # An outage: one of these codes, or any 502, 503, or 504 whatever its code.
-_UNAVAILABLE_CODES = frozenset({MESH_UNAVAILABLE, PLATFORM_UNAVAILABLE})
+_UNAVAILABLE_CODES = frozenset({NET_UNAVAILABLE, PLATFORM_UNAVAILABLE})
 _UNAVAILABLE_STATUSES = frozenset({502, 503, 504})
 _UNAVAILABLE_HINT = "Try again in a few minutes."
 
-# Mesh's refusals whose fix the server's message does not name.
+# Private Networks' refusals whose fix the server's message does not name.
 _CODE_HINTS = {
     "PolicyVersionConflict": (
         "Someone saved another policy version since; run the command again to compare with it."
     ),
-    "PolicyInvalid": f"Run `{COMMAND} mesh policy test FILE` to see what is wrong.",
+    "PolicyInvalid": f"Run `{COMMAND} net policy test FILE` to see what is wrong.",
     "DnsVersionConflict": (
         "Someone changed the network's DNS settings meanwhile; check them with "
-        f"`{COMMAND} mesh dns get`, then run the command again."
+        f"`{COMMAND} net dns get`, then run the command again."
     ),
     "NetworkVersionConflict": (
-        f"Someone changed the network meanwhile; check it with `{COMMAND} mesh network get`, "
+        f"Someone changed the network meanwhile; check it with `{COMMAND} net get`, "
         "then run the command again."
     ),
     "DeviceVersionConflict": (
-        f"Someone changed the device meanwhile; check it with `{COMMAND} mesh device get`, "
+        f"Someone changed the device meanwhile; check it with `{COMMAND} net device get`, "
         "then run the command again."
     ),
     "IdempotencyConflict": "Run the command again; each run sends a new idempotency key.",
@@ -99,21 +99,23 @@ _CODE_HINTS = {
         "The network's policy (tagOwners) names who may apply these tags; a token that "
         "enrolls devices may apply the tags its access names and the tags those own."
     ),
-    # Minting a key for `rvs mesh up`, and creating a key without tags, whose
+    # Minting a key for `rvs net up`, and creating a key without tags, whose
     # devices belong to the person who created it.
     "PersonRequired": (
-        f"`{COMMAND} mesh up` and a registration key without --tag need a person's sign-in "
+        f"`{COMMAND} net up` and a registration key without --tag need a person's sign-in "
         f"(`{COMMAND} auth login`) or personal access token. With an automation token or CI "
         "workload, create a key with --tag."
     ),
 }
-_PROJECTION_PENDING_HINT = "The account is still being set up for Mesh; try again in a minute."
+_PROJECTION_PENDING_HINT = (
+    "The account is still being set up for Private Networks; try again in a minute."
+)
 _BUSY_HINT = (
     "An earlier attempt of this change is still running; check the result before running "
     "the command again."
 )
 
-# Mesh's validation (and address) reasons that a command line can fix.
+# Private Networks' validation (and address) reasons that a command line can fix.
 _REASON_HINTS = {
     "account_required": f"Pass --account, or choose one with `{COMMAND} account switch`.",
     "ipv4_pool": "Pass each --ipv4-pool as a CIDR range inside 100.64.0.0/10.",
@@ -124,21 +126,23 @@ _REASON_HINTS = {
     "dns_duplicate_route": "Pass each --route domain once.",
     "dns_duplicate_record": "Pass each --record once.",
 }
-# Hints for the rule a refused Mesh DNS value or route broke (the ``type`` of the field).
+# Hints for the rule a refused DNS value or route broke (the ``type`` of the field).
 _RULE_HINTS = {
     "dns_resolver": (
         "A resolver is an IP address, IP:PORT, [IPv6]:PORT, or an https:// URL whose host "
-        "is an IP address; not a loopback, link-local, or Mesh address."
+        "is an IP address; not a loopback, link-local, or Private Networks address."
     ),
     "dns_domain": (
         "A domain takes letters, digits, hyphens, and dots; write an internationalized "
         "name in its xn-- form."
     ),
-    "dns_reserved_domain": "Mesh answers the reverse zones of its own addresses; route another domain.",
+    "dns_reserved_domain": (
+        "The network answers the reverse zones of its own addresses; route another domain."
+    ),
     "dns_record_name": "A record name is one or more DNS labels inside the network's domain.",
     "dns_record_value": "Pass --record NAME=ADDRESS with an IPv4 or IPv6 address.",
     "dns_duplicate": "Pass each value once.",
-    "dns_label": f"Pick a label from `{COMMAND} mesh dns labels`.",
+    "dns_label": f"Pick a label from `{COMMAND} net dns labels`.",
     "route": (
         "A ROUTE is a CIDR prefix without host bits, such as 10.1.0.0/24; "
         "--exit-node stands for 0.0.0.0/0 and ::/0."
@@ -146,7 +150,7 @@ _RULE_HINTS = {
     "routes_empty": "Pass a ROUTE or --exit-node.",
 }
 _CONFLICT_HINTS = {
-    "dns_label": f"Pick a label from `{COMMAND} mesh dns labels`.",
+    "dns_label": f"Pick a label from `{COMMAND} net dns labels`.",
     "device_name": "A one-label --record name may not be a device's name; rename one of them.",
 }
 
@@ -161,7 +165,7 @@ def _message(exc: ApiError, fallback: str) -> str:
 
 
 def _problems(details: dict[str, Any] | None) -> list[str]:
-    """``location: type`` for each refused field of a Mesh validation error."""
+    """``location: type`` for each refused field of a validation error."""
     errors = (details or {}).get("errors")
     if not isinstance(errors, list):
         return []
@@ -188,11 +192,11 @@ def _rule_hint(details: dict[str, Any] | None) -> str | None:
 
 
 def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeError:
-    """Translate an API refusal into a :class:`CodeError` with Mesh's code and hint."""
+    """Translate an API refusal into a :class:`CodeError` with Private Networks' code and hint."""
     details = _details(exc)
     common: dict[str, Any] = {"http_status": exc.status_code, "details": details}
     reason = (details or {}).get("reason")
-    if exc.code == MESH_BETA_ACCESS_REQUIRED:
+    if exc.code == NET_BETA_ACCESS_REQUIRED:
         return _beta_access(exc, reason, common)
     if exc.code == LIMIT_EXCEEDED:
         limit = (details or {}).get("limit")
@@ -201,7 +205,7 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
         if isinstance(limit, str) and limit:
             words = limit.replace("_", " ")
             suffix = f" ({words}: at most {maximum})" if isinstance(maximum, int) else f" ({words})"
-        message = _message(exc, "A Mesh limit was reached.").rstrip(".") + suffix + "."
+        message = _message(exc, "A Private Networks limit was reached.").rstrip(".") + suffix + "."
         return CodeError(message, code=LIMIT_EXCEEDED, **common)
     if exc.code == VALIDATION_FAILED:
         message = _message(exc, "The request is not valid.")
@@ -212,7 +216,7 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
         return CodeError(message, code=exc.code, hint=hint or _rule_hint(details), **common)
     if exc.status_code == 503 and reason == PLATFORM_PROJECTION_PENDING_REASON:
         return CodeError(
-            _message(exc, "The account is still being set up for Mesh."),
+            _message(exc, "The account is still being set up for Private Networks."),
             code=exc.code or SERVICE_UNAVAILABLE,
             hint=_PROJECTION_PENDING_HINT,
             **common,
@@ -245,20 +249,20 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
             hint="A network's DNS label changes only once.",
             **common,
         )
-    if exc.code == ROUTE_NOT_ALLOWED and reason == "mesh_addresses":
+    if exc.code == ROUTE_NOT_ALLOWED and reason == "net_addresses":
         return CodeError(
             _message(exc, "This route cannot be approved in this network."),
             code=ROUTE_NOT_ALLOWED,
             hint=(
-                "A route may not overlap Mesh's own addresses: the network's IPv4 pool "
-                f"(`{COMMAND} mesh network get`) and Mesh's reserved IPv4 and IPv6 ranges."
+                "A route may not overlap the network's own addresses: its IPv4 pool "
+                f"(`{COMMAND} net get`) and Private Networks' reserved IPv4 and IPv6 ranges."
             ),
             **common,
         )
     if _outage(exc):
         fallback = (
-            "Mesh is temporarily unavailable."
-            if exc.code == MESH_UNAVAILABLE
+            "Private Networks is temporarily unavailable."
+            if exc.code == NET_UNAVAILABLE
             else "Ravenstash is temporarily unavailable."
         )
         return CodeError(
@@ -269,7 +273,7 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
         )
     if exc.code in _CODE_HINTS:
         return CodeError(
-            _message(exc, "Mesh refused the request."),
+            _message(exc, "Private Networks refused the request."),
             code=exc.code,
             hint=_CODE_HINTS[exc.code],
             **common,
@@ -278,25 +282,28 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
 
 
 def _beta_access(exc: ApiError, reason: Any, common: dict[str, Any]) -> CodeError:
-    """``MeshBetaAccessRequired``: never turned on, turned off, or another reason, named."""
+    """``PrivateNetworksBetaAccessRequired``: never turned on, turned off, or another reason."""
     if reason == BETA_ACCESS_REVOKED_REASON:
-        message = _message(exc, "Mesh access is turned off for this account.")
-        hint = "Ask Ravenstash support to turn Mesh on again for this account."
+        message = _message(exc, "Private Networks access is turned off for this account.")
+        hint = "Ask Ravenstash support to turn Private Networks on again for this account."
     elif (
         isinstance(reason, str)
         and reason != BETA_ACCESS_REQUIRED_REASON
         and _REASON_RE.fullmatch(reason) is not None
     ):
-        message = _message(exc, "This account cannot use Mesh right now.")
-        hint = f"This account cannot use Mesh right now ({reason}); ask Ravenstash support."
+        message = _message(exc, "This account cannot use Private Networks right now.")
+        hint = (
+            f"This account cannot use Private Networks right now ({reason}); "
+            "ask Ravenstash support."
+        )
     else:
-        message = _message(exc, "Mesh is not turned on for this account.")
-        hint = "Mesh is in private beta; ask Ravenstash support to turn it on."
-    return CodeError(message, code=MESH_BETA_ACCESS_REQUIRED, hint=hint, **common)
+        message = _message(exc, "Private Networks is not turned on for this account.")
+        hint = "Private Networks is in private beta; ask Ravenstash support to turn it on."
+    return CodeError(message, code=NET_BETA_ACCESS_REQUIRED, hint=hint, **common)
 
 
 def _outage(exc: ApiError) -> bool:
-    """Whether *exc* says that Mesh or Ravenstash is down for now.
+    """Whether *exc* says that Private Networks or Ravenstash is down for now.
 
     A 502 that ``rvs`` makes itself for an answer of another API version is not.
     """
@@ -314,11 +321,11 @@ def translate(exc: BaseException) -> CodeError | None:
     return code_errors.translate(exc)
 
 
-def mesh_command[**P, R](function: Callable[P, R]) -> Callable[P, R]:
+def net_command[**P, R](function: Callable[P, R]) -> Callable[P, R]:
     """Run a command and report its failures through :func:`report`.
 
     Apply it under ``@app.command(...)``. ``typer.Exit``, ``SystemExit`` (the
-    status of ``rvs-mesh``), and credential-store errors pass through unchanged.
+    status of ``rvs-net``), and credential-store errors pass through unchanged.
     """
 
     @functools.wraps(function)
@@ -340,10 +347,10 @@ __all__ = [
     "AMBIGUOUS_NETWORK",
     "DNS_LABEL_ALREADY_CHANGED",
     "LIMIT_EXCEEDED",
-    "MESH_BETA_ACCESS_REQUIRED",
-    "MESH_CLIENT_NOT_FOUND",
-    "MESH_UNAVAILABLE",
     "NAME_CONFLICT",
+    "NET_BETA_ACCESS_REQUIRED",
+    "NET_CLIENT_NOT_FOUND",
+    "NET_UNAVAILABLE",
     "NOT_FOUND",
     "PLATFORM_UNAVAILABLE",
     "ROUTE_NOT_ALLOWED",
@@ -351,7 +358,7 @@ __all__ = [
     "CodeError",
     "UsageError",
     "from_api_error",
-    "mesh_command",
+    "net_command",
     "report",
     "translate",
 ]

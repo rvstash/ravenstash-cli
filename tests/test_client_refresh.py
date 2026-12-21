@@ -11,7 +11,7 @@ from rvs.api import (
     artifacts_path,
     collection_all,
     is_mint_token_path,
-    mesh_path,
+    net_path,
     platform_path,
     read_collection,
     remote_cache_mint_token_path,
@@ -756,7 +756,7 @@ def test_api_client_resends_any_request_once_after_projection_pending(monkeypatc
     monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
 
     response = ApiClient("https://api.example", "token").post(
-        mesh_path("networks"), json={"name": "corp"}
+        net_path("networks"), json={"name": "corp"}
     )
 
     # Answered before anything was written: a plain write is resent once, and the
@@ -776,7 +776,7 @@ def test_api_client_resends_projection_pending_only_once(monkeypatch) -> None:
     monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
 
     with pytest.raises(ApiError) as exc_info:
-        ApiClient("https://api.example", "token").delete(mesh_path("networks/mn_23456789"))
+        ApiClient("https://api.example", "token").delete(net_path("networks/nw_23456789"))
 
     assert exc_info.value.code == "PlatformProjectionPending"
     assert sleeps == [1.0]
@@ -794,7 +794,7 @@ def test_api_client_never_resends_another_conflict_or_a_one_shot_read(monkeypatc
     client = ApiClient("https://api.example", "token")
 
     with pytest.raises(ApiError):
-        client.post(mesh_path("networks"), json={"name": "corp"})
+        client.post(net_path("networks"), json={"name": "corp"})
     with pytest.raises(ApiError):
         client.get_once(platform_path("me"), timeout=1.0)
 
@@ -827,7 +827,7 @@ def test_api_client_resends_a_write_once_after_a_503_projection_pending(monkeypa
     monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
 
     response = ApiClient("https://api.example", "token").post(
-        mesh_path("networks"), json={"name": "corp"}
+        net_path("networks"), json={"name": "corp"}
     )
 
     assert response.json() == {"ok": True}
@@ -848,7 +848,7 @@ def test_api_client_does_not_resend_a_plain_write_after_another_503(monkeypatch)
     monkeypatch.setattr("rvs.client.time.sleep", lambda _seconds: pytest.fail("waited"))
 
     with pytest.raises(ApiError) as exc_info:
-        ApiClient("https://api.example", "token").post(mesh_path("networks"), json={})
+        ApiClient("https://api.example", "token").post(net_path("networks"), json={})
 
     assert exc_info.value.code == "ServiceBusy"
     assert len(_FakeHttpClient.requests) == 1
@@ -877,7 +877,7 @@ def test_api_client_retries_an_idempotent_write_like_a_read(monkeypatch) -> None
     client = ApiClient("https://api.example", "token")
 
     response = client.patch(
-        mesh_path("networks/mn_23456789"),
+        net_path("networks/nw_23456789"),
         json={"name": "corp", "idempotency_key": "k" * 16},
         idempotent=True,
     )
@@ -902,7 +902,7 @@ def test_api_client_put_with_idempotency_key_is_retried(monkeypatch) -> None:
     monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
 
     response = ApiClient("https://api.example", "token").put(
-        mesh_path("networks/mn_23456789/policy"),
+        net_path("networks/nw_23456789/policy"),
         json={"idempotency_key": "k" * 16},
         idempotent=True,
     )

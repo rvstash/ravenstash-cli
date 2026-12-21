@@ -1,4 +1,4 @@
-"""How `rvs mesh` prints networks, devices, registration keys, DNS settings, and routes.
+"""How `rvs net` prints networks, devices, registration keys, DNS settings, and routes.
 
 With ``--json`` (or root ``rvs --json``) a command prints the server's objects
 unchanged: one object, or a list for a listing. Otherwise it prints tables and
@@ -216,7 +216,7 @@ def _device_routes(device: dict[str, Any]) -> dict[str, str]:
 
 
 def exit_node_in_use(device: dict[str, Any]) -> str:
-    """``name (md_...)`` of the exit node *device* uses, or ``none``."""
+    """``name (nd_...)`` of the exit node *device* uses, or ``none``."""
     ref = _text(device.get("exit_node_in_use_ref"))
     if not ref:
         return "none"
@@ -285,13 +285,13 @@ def key_summary(key: dict[str, Any]) -> list[str]:
 def _dns_label(settings: dict[str, Any]) -> str:
     text = _text(settings.get("label"))
     if settings.get("label_changeable"):
-        return f"{text} (a Mesh Admin may change it once)"
+        return f"{text} (a Network Admin may change it once)"
     changed = _when(settings.get("label_changed_at"))
     return f"{text} (changed {changed})" if changed else text
 
 
 def dns_view(settings: dict[str, Any]) -> None:
-    """A network's Mesh DNS settings, then its split DNS routes and extra records."""
+    """A network's Private Networks DNS settings, then its split DNS routes and extra records."""
     enabled = bool(settings.get("enabled"))
     resolvers = [str(item) for item in settings.get("resolvers") or []]
     if not resolvers:
@@ -303,7 +303,9 @@ def dns_view(settings: dict[str, Any]) -> None:
     output.kv(
         {
             "Network": _text(settings.get("network_ref")),
-            "Mesh DNS": "on" if enabled else "off (devices get no Mesh DNS settings)",
+            "Private Networks DNS": (
+                "on" if enabled else "off (devices get no Private Networks DNS settings)"
+            ),
             "Label": _dns_label(settings),
             "Device names": f"DEVICE.{_text(settings.get('domain'))}",
             "Override local DNS": _on_off(settings.get("override_local_dns")),
@@ -352,7 +354,7 @@ _APPROVERS = {
     "user": "person",
     "credential": "automation",
     "operator": "Ravenstash support",
-    "system": "Mesh",
+    "system": "Private Networks",
 }
 
 
