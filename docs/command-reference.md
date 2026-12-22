@@ -107,7 +107,7 @@ When CI federation cannot sign in, the command stops with a message on stderr. W
 | `WorkloadIssuerUnavailable`, `WorkloadExchangeDisabled`, `RateLimited` | Temporary; retry the job. A `Retry-After` of up to 30 seconds is waited for first; a longer one is reported in `details.retry_after`. | 75 |
 | `WorkloadExchangeUnreachable`, `WorkloadExchangeInvalidResponse` | The API could not be reached, or answered unexpectedly. | 75 |
 
-Any other error from the Ravenstash API keeps its code: a `5xx` answer, such as `503 CentralUnavailable`, exits with 75, and any other with 1. Status 78 means the job's configuration or the workload's trust must change, and 75 that a retry may succeed. Status 69 stays reserved for credential-store states.
+Any other error from the Ravenstash API keeps its code: a `5xx` answer, such as `503 PlatformUnavailable`, exits with 75, and any other with 1. Status 78 means the job's configuration or the workload's trust must change, and 75 that a retry may succeed. Status 69 stays reserved for credential-store states.
 
 ## Accounts and the current repository
 
