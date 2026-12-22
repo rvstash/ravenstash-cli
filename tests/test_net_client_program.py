@@ -215,7 +215,7 @@ def test_up_interrupted_by_a_signal_revokes_the_key(net_env, monkeypatch) -> Non
     ("platform", "expected"),
     [
         ("linux", "sudo systemctl enable --now rvs-netd"),
-        ("win32", r"%LOCALAPPDATA%\Ravenstash\Private Networks"),
+        ("win32", r'--statedir="%LOCALAPPDATA%\Ravenstash\Private Networks\state"'),
         ("darwin", "not available for macOS yet"),
     ],
 )

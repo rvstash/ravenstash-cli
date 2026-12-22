@@ -705,6 +705,7 @@ def test_the_apt_plan_reads_as_the_steps_it_runs(unpinned) -> None:
         "  3. sudo apt-get update",
         "  4. sudo apt-get install --yes rvs-net",
         "  5. sudo systemctl enable --now rvs-netd",
+        "  6. sudo rvs-net set --operator=ada",
     ]
     assert plan.notes == ["Then join a private network: rvs net up"]
 
@@ -771,6 +772,7 @@ def test_the_zypper_plan(unpinned) -> None:
         "zypper --non-interactive refresh rvs-net",
         "zypper --non-interactive install rvs-net",
         "systemctl enable --now rvs-netd",
+        "rvs-net set --operator=ada",
     ]
     write = plan.steps[2]
     assert isinstance(write, Write)
@@ -791,6 +793,7 @@ def test_the_apk_plan(unpinned) -> None:
         "apk add --update-cache rvs-net",
         "rc-update add rvs-netd default",
         "rc-service rvs-netd start",
+        "rvs-net set --operator=ada",
     ]
     assert plan.steps[1] == AddLine("/etc/apk/repositories", f"{BASE}/apk/stable", f"{BASE}/apk/")
 
@@ -839,6 +842,7 @@ def test_the_archive_plan_with_systemd(unpinned) -> None:
         "   (only if /etc/default/rvs-netd does not exist)",
         "systemctl daemon-reload",
         "systemctl enable --now rvs-netd",
+        "rvs-net set --operator=ada",
     ]
     assert (
         "  Note:     Gentoo Linux has no Private Networks package repository, "
@@ -856,6 +860,7 @@ def test_the_archive_plan_with_openrc_and_without_a_service_manager(unpinned) ->
         "   (only if /etc/conf.d/rvs-netd does not exist)",
         "rc-update add rvs-netd default",
         "rc-service rvs-netd start",
+        "rvs-net set --operator=ada",
     ]
     # An Alpine container: OpenRC's files, nothing started.
     container = plan_for(system(ALPINE, service=None), method="archive")
@@ -872,13 +877,12 @@ def test_the_archive_plan_with_openrc_and_without_a_service_manager(unpinned) ->
 def test_a_tray_without_a_running_daemon_or_user_is_a_next_step(unpinned) -> None:
     plan = plan_for(system(service=None), tray=True)
     assert plan.notes[1] == (
-        "Let your desktop user manage Private Networks from the tray: "
-        "sudo rvs-net set --operator=$USER"
+        "Let a user other than root manage Private Networks: sudo rvs-net set --operator=USER"
     )
     plan = plan_for(system(root=True, user=None), tray=True)
     assert not any("operator" in step for step in steps(plan))
     assert plan.notes[0] == (
-        "Let your desktop user manage Private Networks from the tray: rvs-net set --operator=$USER"
+        "Let a user other than root manage Private Networks: rvs-net set --operator=USER"
     )
 
 
@@ -1144,6 +1148,7 @@ def test_install_with_apt_checks_the_key_then_runs_each_step(net_env, host, pinn
         ["/usr/bin/sudo", "/usr/bin/apt-get", "update"],
         ["/usr/bin/sudo", "/usr/bin/apt-get", "install", "--yes", "rvs-net"],
         ["/usr/bin/sudo", "/usr/bin/systemctl", "enable", "--now", "rvs-netd"],
+        ["/usr/bin/sudo", "/usr/bin/rvs-net", "set", "--operator=ada"],
     ]
     assert machine.staged["/usr/share/keyrings/rvs-net-archive-keyring.gpg"] == KEYRING
     assert (
@@ -1296,6 +1301,7 @@ def test_an_interactive_install_asks_after_showing_the_plan(net_env, host, pinne
         ["/usr/bin/apk", "add", "--update-cache", "rvs-net"],
         ["/usr/bin/rc-update", "add", "rvs-netd", "default"],
         ["/usr/bin/rc-service", "rvs-netd", "start"],
+        ["/usr/bin/rvs-net", "set", "--operator=ada"],
     ]
 
 
@@ -1345,9 +1351,10 @@ def test_install_from_the_archive_checks_it_against_the_manifest(net_env, host, 
     # An existing settings file is kept.
     assert "/etc/default/rvs-netd" not in installed
     assert "/etc/default/rvs-netd exists; keeping it." in result.stderr
-    assert machine.runs[-2:] == [
+    assert machine.runs[-3:] == [
         ["/usr/bin/sudo", "/usr/bin/systemctl", "daemon-reload"],
         ["/usr/bin/sudo", "/usr/bin/systemctl", "enable", "--now", "rvs-netd"],
+        ["/usr/bin/sudo", "/usr/bin/rvs-net", "set", "--operator=ada"],
     ]
 
 

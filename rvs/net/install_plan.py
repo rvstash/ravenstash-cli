@@ -540,15 +540,16 @@ def _start_steps(plan: Plan) -> None:
             f"No running systemd or OpenRC was found, so {DAEMON} was not started. Start it "
             f"with the service manager when it runs, or in the foreground: {sudo}{_FOREGROUND}"
         )
-    if not plan.tray:
-        return
+    # Without an operator only root may change the device: `net up` run by the
+    # person who installed the client would fail, and so would the tray.
     if plan.system.service and plan.system.user:
         plan.steps.append(Run((CLIENT, "set", f"--operator={plan.system.user}")))
     else:
         plan.notes.append(
-            "Let your desktop user manage Private Networks from the tray: "
-            f"{sudo}rvs-net set --operator=$USER"
+            f"Let a user other than root manage Private Networks: {sudo}rvs-net set --operator=USER"
         )
+    if not plan.tray:
+        return
     plan.notes.append(
         "Start the tray from the application menu, or: systemctl --user enable --now rvs-net-tray"
     )

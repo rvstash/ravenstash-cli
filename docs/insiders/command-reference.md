@@ -349,7 +349,7 @@ The `gpg` pipeline above works in PowerShell too. A key file that Windows PowerS
 
 dnf, zypper, apk, and pacman are used on amd64 and arm64 only. Another distribution or architecture gets the release archive, `rvs-net_X.Y.Z_linux_ARCH.tgz`. The archive puts `rvs-netd` in `/usr/sbin`, `rvs-net` in `/usr/bin`, and its systemd units or OpenRC script in place.
 
-`--method` chooses the method; a method that cannot work on this device stops with `NetInstallUnsupported`. `--track unstable` installs prereleases. `--tray` also installs `rvs-net-tray` and makes you the operator of `rvs-netd` (`rvs-net set --operator=USER`), so the tray can control it. The APK repository and the archive have no tray.
+`--method` chooses the method; a method that cannot work on this device stops with `NetInstallUnsupported`. `--track unstable` installs prereleases. The install makes you the operator of `rvs-netd` (`rvs-net set --operator=USER`), so `rvs net up` and the tray work without `sudo`. `--tray` also installs `rvs-net-tray`. The APK repository and the archive have no tray.
 
 | Method | What `rvs net install` sets up |
 | --- | --- |

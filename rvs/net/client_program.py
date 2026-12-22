@@ -72,8 +72,9 @@ LINUX_HINT = (
 )
 WINDOWS_HINT = (
     f"{_GET_THE_CLIENT} Put its files in {WINDOWS_CLIENT_FOLDER} and add that folder to PATH. "
-    f"Start {CLIENT_SERVICE}.exe as an administrator (it needs that only to create its "
-    "network adapter), then run this command again."
+    f'Start `{CLIENT_SERVICE}.exe --statedir="{WINDOWS_CLIENT_FOLDER}\\state"` in a Command '
+    "Prompt run as an administrator (it needs that only to create its network adapter), "
+    "then run this command again."
 )
 MACOS_HINT = "The Ravenstash Private Networks client is not available for macOS yet."
 # The options of `rvs-net up` that carry a registration key, and the control server.
