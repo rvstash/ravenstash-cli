@@ -563,6 +563,17 @@ Names that load code or redirect tools, such as `LD_PRELOAD`, `NODE_OPTIONS`, `P
 | `rvs secrets project create NAME` | Creates a project with `dev`, `staging`, and `prod`. It needs an `rvs auth login` session. |
 | `rvs secrets environment list` | Lists a project's environments and your access to each. `create SLUG` adds one (`--tier`, `--name`, `--position`); a production environment starts restricted. |
 
+## CI sign-in additions
+
+These rules extend [CI sign-in](../command-reference.md#ci-sign-in) of the main command reference.
+
+In Azure DevOps, Buildkite, CircleCI, and Bitbucket Pipelines, the job requests its OIDC token and sets `RVS_OIDC_TOKEN`; `rvs` requests one itself only in GitHub Actions. Without a token, the message (`OidcTokenMissing`) names the fix for the service it runs in. An Azure DevOps pipeline token always has the audience `api://AzureADTokenExchange`, so set `RVS_OIDC_AUDIENCE` to that value there. The other services' tokens use the API origin, as in GitHub Actions and GitLab CI.
+
+| Code and `details.reason` | Meaning |
+| --- | --- |
+| `WorkloadAssertionInvalid`, `signing_key_unknown` | The issuer signed the token with a key that its registered key set lacks, as after a key rotation; `details.key_id` names the key. An administrator replaces the issuer's keys in the Ravenstash web app. |
+| `WorkloadUnavailable`, `issuer_disabled` | The CI issuer the trust names is disabled. |
+
 ## Kubernetes workload sign-in
 
 A pod signs in as a Ravenstash workload with its own projected service-account token, so the cluster stores no Ravenstash secret. The workload's Kubernetes trust names one registered cluster, namespace, and service account; its access ceiling and session lifetime work as for [CI sign-in](../command-reference.md#ci-sign-in), and the session works with every command a CI workload session works with, `rvs secrets` included.

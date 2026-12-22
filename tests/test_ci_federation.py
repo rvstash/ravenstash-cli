@@ -53,6 +53,10 @@ FEDERATION_VARIABLES = (
     "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
     "GITHUB_ACTIONS",
     "GITLAB_CI",
+    "TF_BUILD",
+    "BUILDKITE",
+    "CIRCLECI",
+    "BITBUCKET_BUILD_NUMBER",
     "RVS_PROFILE",
     "RVS_ACCOUNT_REF",
     "RVS_SESSION_ID",
@@ -402,6 +406,27 @@ def test_rvs_oidc_token_wins_over_the_github_request(monkeypatch, github) -> Non
             {"GITLAB_CI": "true"},
             f"Add an `id_tokens:` block named RVS_OIDC_TOKEN with `aud: {API}`",
         ),
+        (
+            {"TF_BUILD": "True"},
+            "set RVS_OIDC_TOKEN to it and RVS_OIDC_AUDIENCE to api://AzureADTokenExchange",
+        ),
+        (
+            {"BUILDKITE": "true"},
+            f"`buildkite-agent oidc request-token --audience {API}`",
+        ),
+        (
+            {"CIRCLECI": "true"},
+            f"""`circleci run oidc get --claims '{{"aud": "{API}"}}'`""",
+        ),
+        (
+            {"BITBUCKET_BUILD_NUMBER": "7"},
+            f"Add an `oidc:` block with `audiences: [{API}]` to this step",
+        ),
+        # A CI runner inside Kubernetes gets its CI service's fix, not the pod's.
+        (
+            {"BUILDKITE": "true", "KUBERNETES_SERVICE_HOST": "10.0.0.1"},
+            "buildkite-agent oidc request-token",
+        ),
         ({}, "Set RVS_OIDC_TOKEN to the OIDC token"),
         ({"RVS_OIDC_TOKEN": "  "}, "Set RVS_OIDC_TOKEN"),
     ],
@@ -416,7 +441,7 @@ def test_a_missing_token_fails_before_any_network_call(
     result = runner.invoke(app, ["auth", "ci", "check"])
 
     assert result.exit_code == 78
-    assert message in result.stderr
+    assert message in " ".join(result.stderr.split())
     assert server.requests == []
 
 
@@ -639,13 +664,18 @@ def test_a_github_request_url_that_is_not_https_is_refused(monkeypatch, github) 
         (
             refusal(401, "WorkloadAssertionInvalid", reason="signing_key_unknown"),
             78,
-            "signed it with a key that the cluster's registered key set does not contain",
+            "its issuer signed it with a key that the issuer's registered key set does not contain",
         ),
         (refusal(403, "WorkloadUnavailable"), 78, "disabled, revoked, or deleted"),
         (
             refusal(403, "WorkloadUnavailable", reason="cluster_disabled"),
             78,
             f"Workload {WORKLOAD} cannot sign in: the Kubernetes cluster its trust names is disabled",
+        ),
+        (
+            refusal(403, "WorkloadUnavailable", reason="issuer_disabled"),
+            78,
+            f"Workload {WORKLOAD} cannot sign in: the CI issuer its trust names is disabled",
         ),
         (refusal(404, "WorkloadNotFound"), 78, f"Workload {WORKLOAD} was not found at {API}"),
         (

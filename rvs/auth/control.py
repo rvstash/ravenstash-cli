@@ -64,6 +64,19 @@ DEFAULT_KUBERNETES_TOKEN_FILE = "/var/run/secrets/ravenstash/token"
 # Kubernetes sets it in every container; it only chooses which fix a message names.
 KUBERNETES_SERVICE_HOST = "KUBERNETES_SERVICE_HOST"
 
+# The variable, and its value (None: any), by which each CI service marks its
+# jobs. They only choose which fix a message names, never where a token comes from.
+_CI_MARKERS: tuple[tuple[str, str | None, str], ...] = (
+    ("GITHUB_ACTIONS", "true", "github"),
+    ("GITLAB_CI", "true", "gitlab"),
+    ("TF_BUILD", None, "azure"),
+    ("BUILDKITE", "true", "buildkite"),
+    ("CIRCLECI", "true", "circleci"),
+    ("BITBUCKET_BUILD_NUMBER", None, "bitbucket"),
+)
+# The one audience Azure DevOps gives its pipeline tokens.
+AZURE_PIPELINES_AUDIENCE = "api://AzureADTokenExchange"
+
 # Variables that can authenticate to Ravenstash, directly, by minting an
 # assertion, or by naming where one is read. Wrapped package tools, install
 # scripts, and test runners never get them.
@@ -356,30 +369,72 @@ def _readable_file(path: str) -> bool:
     return os.path.isfile(path) and os.access(path, os.R_OK)
 
 
+def _ci_service() -> str | None:
+    """Return the CI service whose job this looks like, for messages only."""
+    for name, expected, service in _CI_MARKERS:
+        value = os.environ.get(name, "")
+        if value and expected in (None, value):
+            return service
+    return None
+
+
+def _missing_token_fix(service: str | None, requested_audience: str) -> str:
+    """Say how a job of *service* gets its OIDC token into ``RVS_OIDC_TOKEN``."""
+    if service == "github":
+        return (
+            "Add `permissions: id-token: write` to this job (pull requests from forks never "
+            "get one)."
+        )
+    if service == "gitlab":
+        return (
+            "Add an `id_tokens:` block named RVS_OIDC_TOKEN with "
+            f"`aud: {requested_audience}` to this job."
+        )
+    if service == "azure":
+        return (
+            "Request the pipeline's OIDC token from SYSTEM_OIDCREQUESTURI in the step that runs "
+            "rvs (map SYSTEM_ACCESSTOKEN to $(System.AccessToken) in its `env:`), and set "
+            f"RVS_OIDC_TOKEN to it and RVS_OIDC_AUDIENCE to {AZURE_PIPELINES_AUDIENCE}."
+        )
+    if service == "buildkite":
+        return (
+            "Set RVS_OIDC_TOKEN to the output of `buildkite-agent oidc request-token "
+            f"--audience {requested_audience}` in the step that runs rvs."
+        )
+    if service == "circleci":
+        claims = json.dumps({"aud": requested_audience})
+        return (
+            "Set RVS_OIDC_TOKEN to the output of "
+            f"`circleci run oidc get --claims '{claims}'` in the step that runs rvs."
+        )
+    if service == "bitbucket":
+        return (
+            f"Add an `oidc:` block with `audiences: [{requested_audience}]` to this step, and "
+            "set RVS_OIDC_TOKEN to $BITBUCKET_STEP_OIDC_TOKEN."
+        )
+    return "Set RVS_OIDC_TOKEN to the OIDC token your CI provider issued for this job."
+
+
+def _audience_fix() -> str:
+    """Say where the audience of a CI job's token is chosen."""
+    return (
+        "Use the audience shown on the trust: set RVS_OIDC_AUDIENCE for GitHub Actions and "
+        "Azure DevOps, the `aud:` of the GitLab `id_tokens:` block, or the audience the job "
+        "requests its token for"
+    )
+
+
 def missing_assertion_error(requested_audience: str) -> FederationError:
     """Explain how this CI environment or pod can provide a token."""
-    in_ci = os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("GITLAB_CI") == "true"
-    if os.environ.get(KUBERNETES_SERVICE_HOST) and not in_ci:
+    service = _ci_service()
+    if os.environ.get(KUBERNETES_SERVICE_HOST) and service is None:
         if running_under_rvs():
             return FederationError(_KUBERNETES_WRAPPED_HINT, code="KubernetesTokenMissing")
         return kubernetes_token_missing_error(requested_audience)
     prefix = (
         "CI federation (RVS_WORKLOAD) needs this job's OIDC identity token, and there is none. "
     )
-    if running_under_rvs():
-        fix = _WRAPPED_HINT
-    elif os.environ.get("GITHUB_ACTIONS") == "true":
-        fix = (
-            "Add `permissions: id-token: write` to this job (pull requests from forks never "
-            "get one)."
-        )
-    elif os.environ.get("GITLAB_CI") == "true":
-        fix = (
-            "Add an `id_tokens:` block named RVS_OIDC_TOKEN with "
-            f"`aud: {requested_audience}` to this job."
-        )
-    else:
-        fix = "Set RVS_OIDC_TOKEN to the OIDC token your CI provider issued for this job."
+    fix = _WRAPPED_HINT if running_under_rvs() else _missing_token_fix(service, requested_audience)
     return FederationError(prefix + fix, code="OidcTokenMissing")
 
 
@@ -603,8 +658,7 @@ def audience_mismatch_error(
     fix = (
         f"Set the `audience` of the projected token volume to {requested_audience}"
         if kubernetes
-        else "Use the audience shown on the trust: set RVS_OIDC_AUDIENCE for GitHub Actions, "
-        "or the `aud:` of the GitLab `id_tokens:` block"
+        else _audience_fix()
     )
     message = (
         f"{refused_by} {token}: its audience does not match the workload's trust "
@@ -977,13 +1031,23 @@ def exchange_error(
             fix = (
                 f"Set the `audience` of the projected token volume to {requested_audience}."
                 if kubernetes
-                else "Use the audience shown on the trust: set RVS_OIDC_AUDIENCE for GitHub "
-                "Actions, or the `aud:` of the GitLab `id_tokens:` block."
+                else f"{_audience_fix()}."
             )
             message = (
                 f"Ravenstash refused {_KUBERNETES_TOKEN if kubernetes else _CI_TOKEN}: its "
                 "audience does not match the workload's trust (audience_mismatch). The token's "
                 f"audience is {received}; rvs expects {requested_audience}. {fix}"
+            )
+        elif reason == "signing_key_unknown" and not kubernetes:
+            key_id = _key_id(assertion) if assertion else None
+            fields["key_id"] = key_id
+            named = f" Its key ID is {key_id}." if key_id else ""
+            message = (
+                f"Ravenstash refused {_CI_TOKEN} (signing_key_unknown): its issuer signed it "
+                "with a key that the issuer's registered key set does not contain, as after a "
+                f"key rotation.{named} An administrator of the account can check the keys of "
+                "the CI issuer, or of the Kubernetes cluster, in Ravenstash and replace them "
+                "with the current key set."
             )
         elif reason == "signing_key_unknown":
             key_id = _key_id(assertion) if assertion else None
@@ -1047,6 +1111,12 @@ def exchange_error(
             f"Workload {workload} cannot sign in: the Kubernetes cluster its trust names is "
             "disabled. An administrator of the account can enable it again; sessions issued "
             "before it was disabled stay ended."
+        )
+    elif code == WORKLOAD_UNAVAILABLE and reason == "issuer_disabled":
+        message = (
+            f"Workload {workload} cannot sign in: the CI issuer its trust names is disabled. An "
+            "administrator of the account can enable it again; sessions issued before it was "
+            "disabled stay ended."
         )
     elif code == WORKLOAD_UNAVAILABLE:
         message = (
