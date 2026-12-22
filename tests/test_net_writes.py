@@ -334,7 +334,32 @@ def test_validation_errors_name_the_fields(net_env) -> None:
     assert result.exit_code == 1
     envelope = _envelope(result)
     assert envelope["code"] == "ValidationFailed"
-    assert envelope["message"] == "The request is not valid (name: string_pattern_mismatch)."
+    assert envelope["message"] == "The network name is not valid."
+    assert "lowercase letters" in envelope["hint"]
+
+
+def test_several_refused_fields_are_named_together(net_env) -> None:
+    net_env.add(
+        "PATCH",
+        NETWORK,
+        status=422,
+        json=error(
+            "ValidationFailed",
+            "The request is not valid.",
+            {
+                "errors": [
+                    {"location": ["body", "name"], "type": "string_too_long"},
+                    {"location": ["body", "key_expiry_days"], "type": "less_than_equal"},
+                ]
+            },
+        ),
+    )
+
+    result = net_env.invoke("set", NETWORK_REF, "--name", "Corp", root_json=True)
+
+    envelope = _envelope(result)
+    assert envelope["message"] == "The network name and the device key expiry are not valid."
+    assert "1 to 365 days" in envelope["hint"]
 
 
 def test_an_unknown_query_parameter_is_named(net_env) -> None:

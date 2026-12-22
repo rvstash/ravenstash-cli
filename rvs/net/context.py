@@ -57,8 +57,8 @@ NETWORK_HELP = (
     "network (asked in a terminal when there are several)."
 )
 ACCOUNT_HELP = (
-    "Account whose networks a network name is looked up in: user:HANDLE, org:HANDLE, "
-    f"or a bare handle. Default: the account chosen with `{COMMAND} account switch`."
+    "Account the networks belong to: user:HANDLE, org:HANDLE, or a bare handle. "
+    f"Default: the account chosen with `{COMMAND} account switch`."
 )
 
 

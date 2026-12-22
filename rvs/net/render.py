@@ -78,7 +78,7 @@ def account_label(network: dict[str, Any]) -> str:
 
 def network_table(networks: list[dict[str, Any]]) -> None:
     output.table(
-        ["NAME", "ID", "NAMESPACE", "ROLE", "DEVICES", "APPROVAL", "KEY EXPIRY", "STATE"],
+        ["NAME", "ID", "NAMESPACE", "ROLE", "DEVICES", "STATE", "APPROVAL", "KEY EXPIRY"],
         [
             [
                 _text(item.get("name")),
@@ -89,12 +89,13 @@ def network_table(networks: list[dict[str, Any]]) -> None:
                 ),
                 _text(item.get("role")),
                 _text(item.get("device_count")),
+                _text(item.get("state")),
                 _on_off((item.get("settings") or {}).get("device_approval")),
                 f"{(item.get('settings') or {}).get('key_expiry_days')} days",
-                _text(item.get("state")),
             ]
             for item in networks
         ],
+        optional=("KEY EXPIRY", "APPROVAL", "NAMESPACE", "DEVICES"),
     )
 
 
@@ -169,6 +170,7 @@ def device_table(devices: list[dict[str, Any]]) -> None:
             ]
             for item in devices
         ],
+        optional=("KEY EXPIRY", "OS", "LAST SEEN", "OWNER"),
     )
 
 
@@ -234,15 +236,21 @@ def _yes_no(value: Any) -> str:
 _KEY_COLUMNS = [
     "ID",
     "DESCRIPTION",
-    "KIND",
-    "REUSABLE",
-    "EPHEMERAL",
-    "PRE-APPROVED",
+    "OPTIONS",
     "TAGS",
     "USES",
     "STATE",
     "EXPIRES",
 ]
+
+
+def _key_options(key: dict[str, Any]) -> str:
+    options = ["reusable" if key.get("reusable") else "one use"]
+    if key.get("ephemeral"):
+        options.append("ephemeral")
+    if key.get("pre_approved"):
+        options.append("pre-approved")
+    return ", ".join(options)
 
 
 def key_table(keys: list[dict[str, Any]]) -> None:
@@ -252,10 +260,7 @@ def key_table(keys: list[dict[str, Any]]) -> None:
             [
                 _text(item.get("ref")),
                 _text(item.get("description")),
-                _text(item.get("kind")),
-                _yes_no(item.get("reusable")),
-                _yes_no(item.get("ephemeral")),
-                _yes_no(item.get("pre_approved")),
+                _key_options(item),
                 ", ".join(str(tag) for tag in item.get("tags") or []),
                 _text(item.get("uses")),
                 _text(item.get("state")),
@@ -263,6 +268,7 @@ def key_table(keys: list[dict[str, Any]]) -> None:
             ]
             for item in keys
         ],
+        optional=("USES", "TAGS", "OPTIONS"),
     )
 
 
@@ -445,6 +451,7 @@ def route_table(routes: list[dict[str, Any]]) -> None:
             for item in routes
         ],
         title="Subnet routes",
+        optional=("APPROVED BY",),
     )
 
 
@@ -459,6 +466,7 @@ def exit_node_table(exit_nodes: list[dict[str, Any]]) -> None:
             for item in exit_nodes
         ],
         title="Exit nodes",
+        optional=("APPROVED BY",),
     )
 
 
@@ -473,4 +481,4 @@ def device_route_table(device: dict[str, Any]) -> None:
     if exit_node.get("advertised") or exit_node.get("approved"):
         rows.append(["exit node", *_route_cells(exit_node, connected)])
     if rows:
-        output.table(["ROUTE", *_ROUTE_COLUMNS], rows)
+        output.table(["ROUTE", *_ROUTE_COLUMNS], rows, optional=("APPROVED BY",))

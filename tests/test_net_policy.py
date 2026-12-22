@@ -296,6 +296,7 @@ def test_apply_stops_on_an_invalid_policy(net_env, tmp_path) -> None:
 
     assert result.exit_code == 1
     assert "line 1, column 1: bad" in result.stderr
+    assert result.stderr.count("is not valid") == 1
     assert not net_env.requests("PUT")
 
 

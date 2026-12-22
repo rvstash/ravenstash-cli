@@ -579,7 +579,9 @@ def test_validation_errors_name_the_fields_and_the_fix(net_env) -> None:
     result = net_env.invoke("create", "Corp")
 
     assert result.exit_code == 1
-    assert "The request is not valid (name: string_pattern_mismatch)." in result.stderr
+    assert "The network name is not valid." in result.stderr
+    assert "lowercase letters" in result.stderr
+    assert "string_pattern_mismatch" not in result.stderr
     assert "--account" in result.stderr
 
 

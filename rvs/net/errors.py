@@ -155,6 +155,31 @@ _CONFLICT_HINTS = {
 }
 
 
+# The fields a command line fills, as a person names them, and the rule each follows.
+_FIELD_RULES = {
+    "name": (
+        "network name",
+        "A network name takes lowercase letters, digits, and single hyphens, starts with a "
+        "letter, and has at most 40 characters.",
+    ),
+    "given_name": (
+        "device name",
+        "A device name takes lowercase letters, digits, and hyphens (not at either end), and "
+        "has at most 63 characters.",
+    ),
+    "tags": (
+        "tag",
+        "A tag is `tag:` followed by lowercase letters, digits, and hyphens, such as "
+        "tag:server; a key takes at most 16.",
+    ),
+    "description": ("description", "A description has 1 to 100 characters."),
+    "expires_in_days": ("key lifetime", "A registration key is valid for 1 to 90 days."),
+    "key_expiry_days": ("device key expiry", "Device keys expire after 1 to 365 days."),
+    "ipv4_pool": ("IPv4 pool", "Pass each --ipv4-pool as a CIDR range inside 100.64.0.0/10."),
+    "message": ("policy message", "A policy message has at most 500 characters."),
+}
+
+
 def _details(exc: ApiError) -> dict[str, Any] | None:
     details = exc.error_fields().get("details")
     return details if isinstance(details, dict) else None
@@ -180,6 +205,19 @@ def _problems(details: dict[str, Any] | None) -> list[str]:
         if location and isinstance(kind, str):
             problems.append(f"{'.'.join(location)}: {kind}")
     return problems
+
+
+def _refused_fields(details: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """The name and rule of each refused field; empty unless the CLI knows every one."""
+    found: dict[str, tuple[str, str]] = {}
+    errors = (details or {}).get("errors")
+    for item in errors if isinstance(errors, list) else []:
+        where = item.get("location") if isinstance(item, dict) else None
+        field = next((part for part in reversed(where or []) if part in _FIELD_RULES), None)
+        if field is None or item.get("type") in _RULE_HINTS:
+            return []
+        found[field] = _FIELD_RULES[field]
+    return list(found.values())
 
 
 def _rule_hint(details: dict[str, Any] | None) -> str | None:
@@ -208,6 +246,16 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
         message = _message(exc, "A Private Networks limit was reached.").rstrip(".") + suffix + "."
         return CodeError(message, code=LIMIT_EXCEEDED, **common)
     if exc.code == VALIDATION_FAILED:
+        fields = _refused_fields(details)
+        if fields:
+            names = " and ".join(f"the {name}" for name, _ in fields)
+            message = (
+                f"{names[0].upper()}{names[1:]} {'is' if len(fields) == 1 else 'are'} not valid."
+            )
+            hint = " ".join(rule for _, rule in fields)
+            if isinstance(reason, str) and reason in _REASON_HINTS:
+                hint = f"{hint} {_REASON_HINTS[reason]}"
+            return CodeError(message, code=exc.code, hint=hint, **common)
         message = _message(exc, "The request is not valid.")
         problems = _problems(details)
         if problems:

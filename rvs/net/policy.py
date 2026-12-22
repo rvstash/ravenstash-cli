@@ -109,14 +109,12 @@ def _check_or_stop(result: dict[str, Any]) -> None:
         output.warn(str(warning))
     if result.get("valid") is True:
         return
-    if not output.is_json():
-        output.error("The policy is not valid:")
-        _print_lines(_problems(result))
     errors = result.get("error_count") or 0
     failed = result.get("failed_test_count") or 0
     raise CodeError(
         f"The policy is not valid: {errors} error(s), {failed} failed test(s).",
         code=POLICY_INVALID,
+        lines=_problems(result),
         hint=f"Fix the file and run `{COMMAND} net policy test FILE` again."
         if errors or failed
         else None,

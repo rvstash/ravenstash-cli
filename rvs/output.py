@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime
 from typing import NoReturn
 
+from rich.cells import cell_len
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
@@ -151,7 +152,14 @@ def table(
     title: str | None = None,
     *,
     json_keys: list[str] | None = None,
+    optional: tuple[str, ...] = (),
 ) -> None:
+    """Print rows under *columns*.
+
+    A terminal too narrow for the whole table leaves out *optional* columns, the
+    first named first, so names and references are not cut; without *optional*,
+    long cells wrap. JSON output always holds every column.
+    """
     if _json_enabled:
         _emit_json(
             {
@@ -165,11 +173,41 @@ def table(
         show_header=True,
         header_style="bold dim",
     )
+    target = console
+    if optional and not console.is_terminal:
+        # Redirected output has no width to fit: every column, on one line each.
+        width = max(console.width, _table_width(columns, rows))
+        target = Console(file=console.file, emoji=False, width=width)
+    elif optional:
+        shown = _fitting(columns, rows, optional)
+        rows = [
+            [cell for col, cell in zip(columns, row, strict=True) if col in shown] for row in rows
+        ]
+        columns = shown
     for col in columns:
-        t.add_column(_text(col))
+        t.add_column(_text(col), overflow="fold" if optional else "ellipsis")
     for row in rows:
         t.add_row(*(_text(cell) for cell in row))
-    console.print(t)
+    target.print(t)
+
+
+def _table_width(columns: list[str], rows: list[list[str]]) -> int:
+    """The width of a table whose cells all stay on one line."""
+    widest = [
+        max(cell_len(plain(cell)) for cell in cells) for cells in zip(columns, *rows, strict=True)
+    ]
+    return sum(width + 3 for width in widest) + 1
+
+
+def _fitting(columns: list[str], rows: list[list[str]], optional: tuple[str, ...]) -> list[str]:
+    """*columns* without the first *optional* ones the terminal has no room for."""
+    shown = list(columns)
+    for name in optional:
+        cells = [[row[columns.index(col)] for col in shown] for row in rows]
+        if _table_width(shown, cells) <= console.width:
+            break
+        shown.remove(name)
+    return shown
 
 
 def section(title: str) -> None:
