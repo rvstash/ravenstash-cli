@@ -1204,6 +1204,9 @@ def test_the_agent_session_probe_reports_ci_federation(oidc) -> None:
 CLUSTER_ISSUER = "https://oidc.cluster.example.test/id/cluster-1"
 
 
+TOKEN_ISSUED_AT = int(datetime.now(UTC).timestamp())
+
+
 def kubernetes_token(
     audience: str = API,
     *,
@@ -1219,7 +1222,8 @@ def kubernetes_token(
     def encode(value: object) -> str:
         return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
 
-    now = int(datetime.now(UTC).timestamp())
+    # One issue time for the whole module: two calls must build the same token.
+    now = TOKEN_ISSUED_AT
     claims: dict[str, object] = {
         "aud": [audience],
         "iss": issuer,
