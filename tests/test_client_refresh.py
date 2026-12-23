@@ -9,6 +9,7 @@ from rvs.api import (
     api_path,
     api_url,
     artifacts_path,
+    code_path,
     collection_all,
     is_mint_token_path,
     net_path,
@@ -82,6 +83,23 @@ def test_api_client_refreshes_and_retries_once(monkeypatch) -> None:
         "Bearer new-access",
     ]
     assert len(_FakeHttpClient.instances) == 1
+
+
+def test_a_code_request_waits_for_git_as_long_as_the_api_does(monkeypatch) -> None:
+    _FakeHttpClient.instances = []
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [httpx.Response(200, json={"ok": True}) for _ in range(3)]
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    client = ApiClient("https://api.ravenstash.com", "access")
+
+    client.post(code_path("repositories/cr_23456789/pulls/7/merge"), json={})
+    client.get(platform_path("accounts"))
+    client.get_once(code_path("repositories/cr_23456789"), timeout=2.0)
+
+    merge, accounts, once = [request[3]["timeout"] for request in _FakeHttpClient.requests]
+    # The API answers after at most 90 seconds; only the answer takes that long.
+    assert (merge.connect, merge.read, merge.write) == (30.0, 100.0, 30.0)
+    assert (accounts, once) == (30.0, 2.0)
 
 
 def test_a_command_s_requests_share_one_pooled_client(monkeypatch) -> None:

@@ -30,6 +30,7 @@ from .api import (
     API_ROUTE_RETIRED,
     ApiVersionMismatchError,
     api_url,
+    is_code_path,
     is_mint_token_path,
     is_secrets_path,
     retry_after_seconds,
@@ -107,6 +108,9 @@ API_ROUTE_RETIRED_MESSAGE = (
 )
 _deprecation_warned = False
 DEFAULT_TIMEOUT_SECONDS = 30.0
+# The API waits up to 90 seconds for Git (a merge, a large pull request) and then
+# answers. Giving up earlier reports a failure for a change that still lands.
+CODE_READ_TIMEOUT_SECONDS = 100.0
 _http_client: httpx.Client | None = None
 
 
@@ -635,6 +639,13 @@ class ApiClient:
         self._validate_contract(resp)
         return resp
 
+    def _request_timeout(self, path: str) -> float | httpx.Timeout:
+        if not is_code_path(path):
+            return self._timeout
+        import httpx2 as httpx
+
+        return httpx.Timeout(self._timeout, read=max(self._timeout, CODE_READ_TIMEOUT_SECONDS))
+
     def _send(
         self,
         method: str,
@@ -663,7 +674,7 @@ class ApiClient:
         # ``repeat=False`` sends a read once: no transport retry and no back-off wait.
         idempotent_read = (method.upper() == "GET" or idempotent) and repeat
         transport_attempts = 3 if idempotent_read else 1
-        kwargs.setdefault("timeout", self._timeout)
+        kwargs.setdefault("timeout", self._request_timeout(path))
         hx = http_client()
         reexchanged = False
 

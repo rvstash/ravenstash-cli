@@ -83,6 +83,11 @@ def code_path(path: str) -> str:
     return _grouped(CODE_PRODUCT, path)
 
 
+def is_code_path(path: str) -> bool:
+    """Whether *path* is a Code product resource path built by :func:`code_path`."""
+    return path.startswith(f"/{API_VERSION}/{CODE_PRODUCT}/")
+
+
 def net_path(path: str) -> str:
     """Return a Private Networks product resource path."""
     return _grouped(NET_PRODUCT, path)

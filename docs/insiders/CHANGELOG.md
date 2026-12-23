@@ -51,6 +51,7 @@ leaves `CHANGELOG.md` exactly as `main` has it.
 
 - A command imports only its own command group, so `rvs --help`, shell completion, and every command start faster.
 - The API requests of one command share one connection: `rvs` no longer opens a new TCP and TLS connection, and loads the certificate store again, for each request.
+- `rvs code` waits up to 100 seconds for an answer instead of 30, because the API can take up to 90 when it runs Git: `rvs code pr merge` no longer reports a failure for a merge that still lands.
 - `rvs art` refuses a Git repository reference (`in/cr_...`, `gn/cr_...`, or `cr_...`) as a target and points to `rvs code`.
 - Every API request, not only Secrets requests, is sent once more when the API answers that the account is still being set up for a product (503 `ServiceUnavailable` with the reason `platform_projection_pending`, or the former 409 `PlatformProjectionPending` outside Secrets), which it answers before it changes anything; the wait follows `Retry-After`, at most two seconds. A change that carries an idempotency key is retried after a lost answer, a rate limit, or a 502, 503, or 504 as a read is, with the same key, so the server replays the first answer.
 - A CI workload session that the API reports stale (`CredentialStale`: the workload's access changed after the session was checked) is exchanged again, once per request, as an expired one is. When it is still stale, `rvs secrets` says to run the job again and then check the workload, its trust, and its grant, instead of pointing to `rvs auth login` and `RVS_TOKEN`.
