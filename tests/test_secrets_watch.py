@@ -463,6 +463,40 @@ def test_a_permission_that_is_over_waits_for_the_next_change(
     assert child is not None and child.variables == {"A": "three"}
 
 
+def test_a_watched_read_asks_for_each_different_permission_it_needs(capsys) -> None:
+    second = needs_permission(
+        permission_code="AAAA-2222", permission_url="https://app.example.test/allow/AAAA-2222"
+    )
+    api = StubApi([listing(dev=8), listing(dev=8), listing(dev=8)])
+    api.client = StatusRoute(["allowed", "allowed"])  # type: ignore[attr-defined]
+    checks = Checks(api, [needs_permission(), second, bundle({DEV_REF: 8}, ("A", "two"))])
+    watch = checks.watch(("A", "one"))
+
+    assert [watch.check(), watch.check()] == [None, None]
+    child = watch.check()
+
+    assert child is not None and child.variables == {"A": "two"}
+    shown = capsys.readouterr().err
+    assert "allow/K7QF-2M9D" in shown and "allow/AAAA-2222" in shown
+    assert watch.asked == set()
+
+
+def test_a_watched_read_never_asks_for_the_same_permission_twice(capsys) -> None:
+    api = StubApi([listing(dev=8), listing(dev=8), listing(dev=8)])
+    api.client = StatusRoute(["allowed"])  # type: ignore[attr-defined]
+    checks = Checks(api, [needs_permission(), needs_permission()])
+    watch = checks.watch(("A", "one"))
+
+    assert [watch.check(), watch.check(), watch.check()] == [None, None, None]
+    shown = flat(capsys.readouterr().err)
+    assert shown.count("is a protected environment.") == 1
+    assert (
+        "reading them still needs a permission: https://app.example.test/allow/K7QF-2M9D The "
+        "program keeps its values until the next change."
+    ) in shown
+    assert checks.read_count == 2
+
+
 def test_a_permission_status_that_cannot_be_read_is_asked_again(capsys) -> None:
     api = StubApi([listing(dev=8), listing(dev=8)])
     api.client = StatusRoute(  # type: ignore[attr-defined]

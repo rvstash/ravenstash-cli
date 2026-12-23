@@ -21,8 +21,9 @@ next read succeeds.
 A protected environment can ask for permission in the browser again before that
 read. The program never waits for the answer: the watch shows the address once,
 without opening a browser, follows the request at each check, and reads the
-secrets when it is allowed. A request that is denied, expires, or is ended
-waits for the next revision change.
+secrets when it is allowed. That read can need another permission, which is
+shown the same way. A request that is denied, expires, or is ended waits for
+the next revision change.
 
 The program keeps its values when a read fails or the new values would be
 refused. A read that fails for a reason that passes, such as a network error,
@@ -252,6 +253,8 @@ class SecretsWatch:
     # The permission a read waits for, and the revisions that read was for.
     permission: PermissionRequest | None = field(default=None, init=False)
     asked_at: dict[str, int] = field(default_factory=dict[str, int], init=False)
+    # The permissions asked for since the last read that ended, by their codes.
+    asked: set[str] = field(default_factory=set[str], init=False)
 
     def __post_init__(self) -> None:
         self.delay = self._steady()
@@ -271,11 +274,22 @@ class SecretsWatch:
         self.failures = 0
         self.delay = self._steady()
 
+    def _give_up(self, listed: Mapping[str, int]) -> None:
+        """Wait for a change after *listed*, and ask anew then."""
+        self.permission = None
+        self.asked.clear()
+        self.revisions.seen(listed)
+
     def _ask(self, exc: Exception, listed: Mapping[str, int]) -> bool:
         """Show the permission a refused read needs; false when *exc* is another failure."""
         from .. import output
         from ..client import ApiError
-        from ..permissions import PERMISSION_REQUIRED, CliPermissionError, permission_request
+        from ..permissions import (
+            MAX_QUESTIONS,
+            PERMISSION_REQUIRED,
+            CliPermissionError,
+            permission_request,
+        )
         from .errors import permission_prompt
 
         if not isinstance(exc, ApiError) or exc.code != PERMISSION_REQUIRED:
@@ -283,11 +297,19 @@ class SecretsWatch:
         try:
             request = permission_request(exc, self.api.client)
         except CliPermissionError as invalid:
-            self.revisions.seen(listed)
+            self._give_up(listed)
             output.warn(f"The secrets changed, but reading them failed: {invalid} {_KEEPS_VALUES}")
             return True
         if request is None:
             return False
+        if request.code in self.asked or len(self.asked) >= MAX_QUESTIONS:
+            self._give_up(listed)
+            output.warn(
+                f"The secrets changed, but reading them still needs a permission: {request.url} "
+                f"{_KEEPS_VALUES}"
+            )
+            return True
+        self.asked.add(request.code)
         prompt = permission_prompt(exc, request, self.context)
         self.permission, self.asked_at = request, dict(listed)
         output.warn("The secrets changed, but reading them needs your permission in the browser.")
@@ -316,18 +338,17 @@ class SecretsWatch:
             if _passes(exc):
                 self._failed(exc)
                 return False
-            self.permission = None
-            self.revisions.seen(self.asked_at)
+            self._give_up(self.asked_at)
             output.warn(f"{_problem(exc, self.context)} {_KEEPS_VALUES}")
             return False
         self._succeeded()
         if found.status == PENDING:
             return False
-        self.permission = None
         if found.status == ALLOWED:
+            self.permission = None
             output.note(allowed_message(found))
             return True
-        self.revisions.seen(self.asked_at)
+        self._give_up(self.asked_at)
         output.warn(f"{not_allowed(found.status, request)} {_KEEPS_VALUES}")
         return False
 
@@ -380,7 +401,7 @@ class SecretsWatch:
                     )
                 self.read_failing = True
                 return None
-            self.revisions.seen(listed)
+            self._give_up(listed)
             self.read_failing = False
             self._succeeded()
             output.warn(
@@ -393,6 +414,7 @@ class SecretsWatch:
             output.note("Read the changed secrets.")
             self.read_failing = False
         self.revisions.read_at(read_at)
+        self.asked.clear()
         if bundle.not_modified:
             return None
         self.etag = bundle.etag

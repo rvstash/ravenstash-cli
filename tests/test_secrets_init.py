@@ -232,6 +232,18 @@ def test_a_protected_environment_is_never_linked(token: FakeSecretsApi, secrets_
     assert not (secrets_home / "rvs.toml").exists()
 
 
+def test_an_environment_an_older_server_calls_restricted_is_never_linked(
+    token: FakeSecretsApi, secrets_home: Path
+) -> None:
+    token.former_names = True
+
+    result = init("--project", PROJECT_REF, "--env", "prod", json_output=True)
+
+    assert result.exit_code == 1
+    assert stderr_json(result)["code"] == "LinkedEnvironmentProtected"
+    assert not (secrets_home / "rvs.toml").exists()
+
+
 def test_an_unknown_environment_is_reported(token: FakeSecretsApi, secrets_home: Path) -> None:
     result = init("--project", PROJECT_REF, "--env", "qa")
 
@@ -486,6 +498,19 @@ def test_trust_needs_yes_without_a_terminal(person: FakeSecretsApi, secrets_home
 def test_trust_refuses_a_link_to_a_protected_environment(
     person: FakeSecretsApi, secrets_home: Path
 ) -> None:
+    write_link(secrets_home, environment=PROD_REF)
+
+    result = init("--trust", "--yes")
+
+    assert result.exit_code == 1
+    assert "rvs.toml selects prod, which is now protected" in " ".join(result.stderr.split())
+    assert trust.load() == []
+
+
+def test_trust_refuses_a_link_to_what_an_older_server_calls_restricted(
+    person: FakeSecretsApi, secrets_home: Path
+) -> None:
+    person.former_names = True
     write_link(secrets_home, environment=PROD_REF)
 
     result = init("--trust", "--yes")

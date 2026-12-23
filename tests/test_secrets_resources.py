@@ -758,6 +758,27 @@ def test_environment_list_needs_only_a_project(token: FakeSecretsApi) -> None:
     assert json.loads(request.content) == {"project": PROJECT_REF}
 
 
+def test_an_older_server_s_restricted_environments_are_shown_as_protected(
+    token: FakeSecretsApi,
+) -> None:
+    token.former_names = True
+
+    listed = invoke("environment", "list", "--project", PROJECT_REF)
+    printed = invoke("environment", "list", "--project", PROJECT_REF, json_output=True)
+    created = invoke(
+        "environment", "create", "prod-eu", "--tier", "production", "--project", PROJECT_REF
+    )
+    shown = invoke("status", "--project", PROJECT_REF, "--env", "prod", json_output=True)
+
+    prod = next(row for row in table_rows(listed.stdout) if row[0] == "prod")
+    assert prod[:5] == ["prod", "Prod", "production", "yes", "-"]
+    environments = [entry["environment"] for entry in stdout_json(printed)["environments"]]
+    assert [item["protected"] for item in environments] == [False, False, True]
+    assert all("restricted" not in item for item in environments)
+    assert "Created prod-eu (production, protected)." in one_line(created.output)
+    assert stdout_json(shown)["environment"]["protected"] is True
+
+
 @pytest.mark.parametrize(
     ("environment", "label"),
     [

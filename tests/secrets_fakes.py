@@ -319,6 +319,24 @@ def resolved(credential_kind: str = "personal_pat") -> dict[str, Any]:
     return answer
 
 
+def with_former_names(answer: Any) -> Any:
+    """*answer* as servers wrote it before environments were called protected."""
+    former = {
+        "protected": "restricted",
+        "crosses_protection": "crosses_restriction",
+        "references_cross_protection": "references_cross_restriction",
+    }
+    if isinstance(answer, list):
+        return [with_former_names(item) for item in answer]
+    if not isinstance(answer, dict):
+        return answer
+    return {
+        former.get(name, name): with_former_names(value)
+        for name, value in answer.items()
+        if name not in {"cli_access", "confirmation_window_seconds"}
+    }
+
+
 def api_error(
     status: int,
     code: str,
@@ -469,6 +487,8 @@ class FakeSecretsApi:
         self.permission: dict[str, Any] | None = None
         self.permission_statuses: list[str | httpx.Response | Exception] = ["pending"]
         self.permission_polls = 0
+        # Answer like a server that does not know the current field names yet.
+        self.former_names = False
 
     def secrets_requests(self) -> list[httpx.Request]:
         return [r for r in self.requests if r.url.path.startswith("/v0/secrets/")]
@@ -477,6 +497,12 @@ class FakeSecretsApi:
         return [json.loads(r.content) if r.content else None for r in self.secrets_requests()]
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        reply = self._answer(request)
+        if self.former_names and reply.is_success:
+            return httpx.Response(reply.status_code, json=with_former_names(reply.json()))
+        return reply
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path
         if path == "/v0/platform/auth/workload/exchange":

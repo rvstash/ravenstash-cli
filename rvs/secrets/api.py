@@ -307,6 +307,37 @@ def _object(response: Any) -> dict[str, Any]:
     return payload
 
 
+# Names a server can still use for fields of project, environment, and listing
+# answers. This can go once every Ravenstash API answers with the new ones.
+_FORMER_FIELDS = {
+    "restricted": "protected",
+    "crosses_restriction": "crosses_protection",
+    "references_cross_restriction": "references_cross_protection",
+}
+
+
+def _rename_fields(value: Any) -> None:
+    if isinstance(value, dict):
+        for former, current in _FORMER_FIELDS.items():
+            if former in value:
+                value.setdefault(current, value.pop(former))
+        for item in value.values():
+            _rename_fields(item)
+    elif isinstance(value, list):
+        for item in value:
+            _rename_fields(item)
+
+
+def _with_current_names(answer: dict[str, Any]) -> dict[str, Any]:
+    """*answer* with every former field name replaced, at any depth.
+
+    A protected environment is then never taken for one that is not. Bundles
+    do not pass here: no command decides anything from their environment.
+    """
+    _rename_fields(answer)
+    return answer
+
+
 def _snapshot_changed(exc: Exception) -> bool:
     from ..client import ApiError
 
@@ -422,10 +453,12 @@ class SecretsApi:
         cursor: str | None = None,
     ) -> dict[str, Any]:
         """One page of visible projects: ``{items[{project, environments}], next_cursor}``."""
-        return _object(
-            self.client.get(
-                secrets_path("projects"),
-                params=self._query(namespace_ref=namespace_ref, limit=limit, cursor=cursor),
+        return _with_current_names(
+            _object(
+                self.client.get(
+                    secrets_path("projects"),
+                    params=self._query(namespace_ref=namespace_ref, limit=limit, cursor=cursor),
+                )
             )
         )
 
@@ -452,7 +485,7 @@ class SecretsApi:
 
     def resolve(self, project: str) -> dict[str, Any]:
         """Resolve a project selector with its environments and the caller's access."""
-        return self._lookup("projects", "resolve", body={"project": project})
+        return _with_current_names(self._lookup("projects", "resolve", body={"project": project}))
 
     def create_project(
         self,
@@ -469,7 +502,7 @@ class SecretsApi:
         }
         if description is not None:
             body["description"] = description
-        return self._write("projects", body=body)
+        return _with_current_names(self._write("projects", body=body))
 
     def create_environment(
         self,
@@ -489,7 +522,7 @@ class SecretsApi:
         }
         if position is not None:
             body["position"] = position
-        return self._write("projects", project_ref, "environments", body=body)
+        return _with_current_names(self._write("projects", project_ref, "environments", body=body))
 
     # ── metadata and values ───────────────────────────────────────────────────
 
@@ -513,8 +546,8 @@ class SecretsApi:
         cursor: str | None = None
         seen: set[str] = set()
         for _ in range(MAX_PAGES):
-            page = self._lookup(
-                "listing", body=body if cursor is None else {**body, "cursor": cursor}
+            page = _with_current_names(
+                self._lookup("listing", body=body if cursor is None else {**body, "cursor": cursor})
             )
             found = page.get("items")
             if not isinstance(found, list):

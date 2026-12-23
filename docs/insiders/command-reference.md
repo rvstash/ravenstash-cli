@@ -534,8 +534,8 @@ Waiting…
 Allowed until 15:32.
 ```
 
-- The permission covers this device, one account, the environments named, and one kind of use, reading or changing. Later commands do not ask while it is open. While it is open, any program that runs as you on this computer can use it too.
-- When standard input is a terminal, `rvs` also opens the address in your browser, except with root `--json`, and waits until the request expires. Otherwise it waits at most 90 seconds and exits with status 75: "Allow it at ADDRESS, then run the same command again." The request stays open until it expires.
+- The permission covers this device, one account, the environments named, and one kind of use, reading or changing. Later commands do not ask while it is open. A command can ask more than once, for example when it changes one environment and its templates read another. While it is open, any program that runs as you on this computer can use it too.
+- When standard input is a terminal, `rvs` also opens the address in your browser, except with root `--json`, and waits until the request expires. Otherwise it waits at most 90 seconds for each request it sends and exits with status 75: "Allow it at ADDRESS, then run the same command again." The request stays open until it expires.
 - A request that is denied, expires, or is ended stops the command with `CliPermissionDenied`, `CliPermissionExpired`, or `CliPermissionEnded` and exit status 1. Ctrl-C stops the wait, not the request.
 - With root `--json`, the question is one JSON object on standard error, and the error object adds `permission_code`, `permission_url`, and `expires_at`. Without an answer in time its `code` is `CliPermissionRequired`.
 - Under `run --watch`, the program never waits. When its secrets change after the permission ended, `rvs` shows the address, the program keeps its values, and it restarts once you allow the read.

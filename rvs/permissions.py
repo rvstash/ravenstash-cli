@@ -5,8 +5,9 @@ it in the browser: 403 ``CliPermissionRequired`` names a request
 (``permission_code``), the page that answers it (``permission_url``), and when
 the request expires (``expires_at``). :func:`with_permission` handles that
 refusal for any product: it prints what is asked and the address on standard
-error, follows the request through the API, and sends the refused request once
-more when it is allowed.
+error, follows the request through the API, and sends the refused request again
+when it is allowed. One request can need several permissions in turn, such as
+changing one environment and then reading another that its templates reference.
 
 With a terminal on standard input, rvs opens the page in the browser and waits
 until the request expires. Without one it waits at most
@@ -15,6 +16,7 @@ request stays open, and the same command works once it is allowed. Standard
 input is never read, because it can hold the command's data.
 """
 
+import math
 import os
 import re
 import sys
@@ -45,6 +47,8 @@ INVALID_RESPONSE = "InvalidResponse"
 EXIT_PENDING = 75
 # How long rvs waits when nobody is at a terminal.
 UNATTENDED_WAIT_SECONDS = 90.0
+# How many different permissions one request may ask for, one after another.
+MAX_QUESTIONS = 3
 # The server expires a request after ten minutes and says so. This only ends the
 # wait when the server cannot be reached; it does not depend on this clock.
 _ATTENDED_WAIT_SECONDS = 15 * 60.0
@@ -341,13 +345,13 @@ def _open_browser(url: str) -> None:
         return
 
 
-def _announce(request: PermissionRequest, prompt: PermissionPrompt, *, attended: bool) -> None:
+def _announce(
+    request: PermissionRequest, prompt: PermissionPrompt, *, attended: bool, limit: float
+) -> None:
     from . import output
 
     ask = f"Allow this device to {prompt.use}: {request.url}"
-    waiting = (
-        "Waiting…" if attended else f"Waiting for at most {UNATTENDED_WAIT_SECONDS:g} seconds…"
-    )
+    waiting = "Waiting…" if attended else f"Waiting for at most {math.ceil(limit)} seconds…"
     if output.is_json():
         output.status(f"{prompt.subject} {ask}", fields=request.fields())
         return
@@ -355,18 +359,26 @@ def _announce(request: PermissionRequest, prompt: PermissionPrompt, *, attended:
         output.status(line)
 
 
-def ask_permission(client: ApiClient, request: PermissionRequest, prompt: PermissionPrompt) -> None:
-    """Show *request*, wait until it is answered, and return only when it is allowed."""
+def ask_permission(
+    client: ApiClient,
+    request: PermissionRequest,
+    prompt: PermissionPrompt,
+    *,
+    unattended_wait: float = UNATTENDED_WAIT_SECONDS,
+) -> None:
+    """Show *request*, wait until it is answered, and return only when it is allowed.
+
+    Without a terminal the wait ends after *unattended_wait* seconds.
+    """
     from . import output
 
     attended = _stdin_is_terminal()
-    _announce(request, prompt, attended=attended)
+    limit = _ATTENDED_WAIT_SECONDS if attended else unattended_wait
+    _announce(request, prompt, attended=attended, limit=limit)
     if attended and not output.is_json():
         _open_browser(request.url)
     try:
-        found = _follow(
-            client, request, _ATTENDED_WAIT_SECONDS if attended else UNATTENDED_WAIT_SECONDS
-        )
+        found = _follow(client, request, limit)
     except KeyboardInterrupt:
         # The entry point ends rvs as Ctrl-C ends any command.
         output.status(
@@ -387,32 +399,37 @@ def with_permission[Answer](
 ) -> Answer:
     """Return ``send()``, after asking for the permission the API requires, if any.
 
-    *send* runs a second time only when the request was allowed. It must send
-    the same request again, with the same idempotency key: the API refused the
-    first one before it did anything.
+    *send* runs again only when the permission was given. It must send the same
+    request again, with the same idempotency key: the API refused the earlier
+    ones before it did anything. Each new permission it then needs is asked for
+    too, up to :data:`MAX_QUESTIONS`; one that was already asked for is not.
+    Without a terminal, all the questions share one wait.
     """
     from .client import ApiError
 
-    try:
-        return send()
-    except ApiError as exc:
-        request = permission_request(exc, client)
-        if request is None:
-            raise
-        prompt = describe(exc, request)
-    ask_permission(client, request, prompt)
-    try:
-        return send()
-    except ApiError as exc:
-        again = permission_request(exc, client)
-        if again is None:
-            raise
-    raise not_allowed(PENDING, again)
+    asked: set[str] = set()
+    unattended_wait = UNATTENDED_WAIT_SECONDS
+    while True:
+        try:
+            return send()
+        except ApiError as exc:
+            request = permission_request(exc, client)
+            if request is None:
+                raise
+            if request.code in asked or len(asked) >= MAX_QUESTIONS:
+                break
+            prompt = describe(exc, request)
+        asked.add(request.code)
+        started = time.monotonic()
+        ask_permission(client, request, prompt, unattended_wait=unattended_wait)
+        unattended_wait = max(unattended_wait - (time.monotonic() - started), 0.0)
+    raise not_allowed(PENDING, request)
 
 
 __all__ = [
     "ALLOWED",
     "EXIT_PENDING",
+    "MAX_QUESTIONS",
     "PENDING",
     "PERMISSION_DENIED",
     "PERMISSION_ENDED",

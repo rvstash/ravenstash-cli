@@ -196,6 +196,66 @@ def test_another_refusal_is_raised_unchanged(connect, clock: Clock) -> None:
     assert api.requests == []
 
 
+class RefusedFor:
+    """A request that needs each of *codes* in turn, then answers."""
+
+    def __init__(self, *codes: str) -> None:
+        self.codes = list(codes)
+        self.sent = 0
+
+    def __call__(self) -> str:
+        self.sent += 1
+        if self.codes:
+            code = self.codes.pop(0)
+            raise refusal(
+                permission_code=code, permission_url=f"https://app.example.test/allow/{code}"
+            )
+        return "values"
+
+
+def test_a_request_asks_for_each_different_permission_it_needs(
+    connect, clock: Clock, terminal, opened: list[str], capsys
+) -> None:
+    client, api = connect("allowed")
+    send = RefusedFor("AAAA-2222", "BBBB-3333", "CCCC-4444")
+
+    assert permissions.with_permission(client, send, describe) == "values"
+
+    pages = [f"https://app.example.test/allow/{c}" for c in ("AAAA-2222", "BBBB-3333", "CCCC-4444")]
+    assert opened == pages and send.sent == 4
+    assert [request.url.path.rsplit("/", 1)[-1] for request in api.requests] == [
+        "AAAA-2222",
+        "BBBB-3333",
+        "CCCC-4444",
+    ]
+    assert capsys.readouterr().err.count("Allowed until") == 3
+
+
+def test_a_fourth_permission_is_not_asked_for(connect, clock: Clock, terminal, opened) -> None:
+    client, _api = connect("allowed")
+    send = RefusedFor("AAAA-2222", "BBBB-3333", "CCCC-4444", "DDDD-5555")
+
+    with pytest.raises(CliPermissionError) as raised:
+        permissions.with_permission(client, send, describe)
+
+    assert len(opened) == permissions.MAX_QUESTIONS == 3
+    assert send.sent == 4
+    assert raised.value.exit_code == 75
+    assert "https://app.example.test/allow/DDDD-5555" in str(raised.value)
+
+
+def test_without_a_terminal_every_question_shares_one_wait(connect, clock: Clock, capsys) -> None:
+    client, _api = connect("pending", "pending", "allowed", "pending")
+    send = RefusedFor("AAAA-2222", "BBBB-3333")
+
+    with pytest.raises(CliPermissionError) as raised:
+        permissions.with_permission(client, send, describe)
+
+    assert sum(clock.waits) == 90
+    assert "allow/BBBB-3333" in str(raised.value) and raised.value.exit_code == 75
+    assert "Waiting for at most 81 seconds…" in capsys.readouterr().err
+
+
 def test_a_second_refusal_does_not_ask_again(connect, clock: Clock, terminal, opened) -> None:
     client, _api = connect("allowed")
     send = Refused(times=2)

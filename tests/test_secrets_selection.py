@@ -483,9 +483,15 @@ def test_a_declined_link_is_not_recorded(
     assert trust.load() == []
 
 
+@pytest.mark.parametrize("former_names", [False, True])
 def test_a_link_to_a_protected_environment_is_refused_before_asking(
-    monkeypatch, fake_api: FakeSecretsApi, secrets_home: Path, asked: Questions
+    monkeypatch,
+    fake_api: FakeSecretsApi,
+    secrets_home: Path,
+    asked: Questions,
+    former_names: bool,
 ) -> None:
+    fake_api.former_names = former_names
     write_profile(PROFILE_ACCOUNT)
     signed_in(monkeypatch)
     write_link(secrets_home, environment=PROD_REF)
