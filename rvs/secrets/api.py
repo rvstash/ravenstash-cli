@@ -21,13 +21,21 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..api import secrets_path
-from .errors import KEY_INVALID, SNAPSHOT_CHANGED, invalid_response, usage_error
+from .errors import (
+    KEY_INVALID,
+    SNAPSHOT_CHANGED,
+    ErrorContext,
+    invalid_response,
+    permission_prompt,
+    usage_error,
+)
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from ..client import ApiClient
+    from ..client import ApiClient, ApiError
+    from ..permissions import PermissionPrompt, PermissionRequest
     from .selection import Selection
 
 
@@ -306,18 +314,39 @@ def _snapshot_changed(exc: Exception) -> bool:
 
 
 class SecretsApi:
-    """The routes of secrets management, bound to one client and acting account."""
+    """The routes of secrets management, bound to one client and acting account.
 
-    def __init__(self, client: ApiClient, *, account_ref: str | None = None) -> None:
+    A protected environment can require that the person allows a signed-in
+    device in the browser. Every request then asks for that, waits, and is sent
+    again (:mod:`rvs.permissions`), unless ``asks_permission`` is false: the
+    refusal is then raised like any other. ``context`` names the environments
+    in the question.
+    """
+
+    def __init__(
+        self,
+        client: ApiClient,
+        *,
+        account_ref: str | None = None,
+        context: ErrorContext | None = None,
+    ) -> None:
         self.client = client
         self.account_ref = account_ref
+        self.context = context or ErrorContext()
+        self.asks_permission = True
         self._meta: dict[str, Any] | None = None
 
     @classmethod
-    def for_profile(cls, profile: str | None, *, account_ref: str | None = None) -> SecretsApi:
+    def for_profile(
+        cls,
+        profile: str | None,
+        *,
+        account_ref: str | None = None,
+        context: ErrorContext | None = None,
+    ) -> SecretsApi:
         from ..client import ApiClient
 
-        return cls(ApiClient.from_profile(profile), account_ref=account_ref)
+        return cls(ApiClient.from_profile(profile), account_ref=account_ref, context=context)
 
     def _query(self, **values: object) -> dict[str, object] | None:
         query = {key: value for key, value in values.items() if value is not None}
@@ -325,23 +354,37 @@ class SecretsApi:
             query["account_ref"] = self.account_ref
         return query or None
 
+    def _post(self, *segments: str, body: dict[str, Any], repeatable: bool) -> dict[str, Any]:
+        from ..permissions import with_permission
+
+        def send() -> dict[str, Any]:
+            return _object(
+                self.client.post(
+                    secrets_path(*segments), json=body, params=self._query(), idempotent=repeatable
+                )
+            )
+
+        if not self.asks_permission:
+            return send()
+        return with_permission(self.client, send, self._permission_prompt)
+
+    def _permission_prompt(self, exc: ApiError, request: PermissionRequest) -> PermissionPrompt:
+        # Looking up a name is a request of its own, which never asks in turn.
+        self.asks_permission = False
+        try:
+            return permission_prompt(exc, request, self.context)
+        finally:
+            self.asks_permission = True
+
     def _lookup(self, *segments: str, body: dict[str, Any]) -> dict[str, Any]:
         # A POST that only reads, so it follows the retry contract of reads.
-        return _object(
-            self.client.post(
-                secrets_path(*segments), json=body, params=self._query(), idempotent=True
-            )
-        )
+        return self._post(*segments, body=body, repeatable=True)
 
     def _write(self, *segments: str, body: dict[str, Any]) -> dict[str, Any]:
         # Resent on a temporary failure only when an idempotency key makes a
         # repeat safe, or when nothing is written (a dry run).
         repeatable = bool(body.get("idempotency_key")) or body.get("dry_run") is True
-        return _object(
-            self.client.post(
-                secrets_path(*segments), json=body, params=self._query(), idempotent=repeatable
-            )
-        )
+        return self._post(*segments, body=body, repeatable=repeatable)
 
     # ── what the service offers ───────────────────────────────────────────────
 

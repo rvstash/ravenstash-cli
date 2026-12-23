@@ -18,6 +18,12 @@ folder the selection does not read; that costs one bundle read and no restart.
 An access or policy change raises no revision: it only decides whether the
 next read succeeds.
 
+A protected environment can ask for permission in the browser again before that
+read. The program never waits for the answer: the watch shows the address once,
+without opening a browser, follows the request at each check, and reads the
+secrets when it is allowed. A request that is denied, expires, or is ended
+waits for the next revision change.
+
 The program keeps its values when a read fails or the new values would be
 refused. A read that fails for a reason that passes, such as a network error,
 a rate limit, a server error, a temporary sign-in failure, or a credential
@@ -60,6 +66,7 @@ from .errors import NOT_FOUND, ErrorContext, SecretsError, invalid_response
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
+    from ..permissions import PermissionRequest
     from .api import Bundle, SecretsApi
     from .envpolicy import ChildEnvironment
 
@@ -70,6 +77,7 @@ STOP_TIMEOUT_SECONDS = 10.0
 _REAP_SECONDS = 0.1
 # The longest wait between checks while they fail, Retry-After included.
 BACKOFF_MAX_SECONDS = 300.0
+_KEEPS_VALUES = "The program keeps its values until the next change."
 # Signals that end the watch: the program is not started again after them.
 _STOP_SIGNALS = frozenset(_signals("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK"))
 
@@ -200,13 +208,16 @@ def _problem(exc: Exception, context: ErrorContext) -> str:
     from ..auth.control import FederationError
     from ..auth.stores import StoreError
     from ..client import ApiError, RequestTooLargeError
+    from ..permissions import CliPermissionError
     from .errors import describe_api_error
 
     if isinstance(exc, ApiError):
         return describe_api_error(exc, context)
     if isinstance(exc, httpx.TransportError):
         return f"Could not reach the Ravenstash API ({type(exc).__name__})."
-    if isinstance(exc, (SecretsError, RequestTooLargeError, FederationError, StoreError)):
+    if isinstance(
+        exc, (SecretsError, CliPermissionError, RequestTooLargeError, FederationError, StoreError)
+    ):
         return str(exc)
     return f"Unexpected {type(exc).__name__}."
 
@@ -238,9 +249,13 @@ class SecretsWatch:
     read_failing: bool = field(default=False, init=False)
     failures: int = field(default=0, init=False)
     unlisted: frozenset[str] = field(default=frozenset(), init=False)
+    # The permission a read waits for, and the revisions that read was for.
+    permission: PermissionRequest | None = field(default=None, init=False)
+    asked_at: dict[str, int] = field(default_factory=dict[str, int], init=False)
 
     def __post_init__(self) -> None:
         self.delay = self._steady()
+        self.api.asks_permission = False
 
     def _steady(self) -> float:
         return max(self.interval, self.poll_after)
@@ -256,10 +271,72 @@ class SecretsWatch:
         self.failures = 0
         self.delay = self._steady()
 
+    def _ask(self, exc: Exception, listed: Mapping[str, int]) -> bool:
+        """Show the permission a refused read needs; false when *exc* is another failure."""
+        from .. import output
+        from ..client import ApiError
+        from ..permissions import PERMISSION_REQUIRED, CliPermissionError, permission_request
+        from .errors import permission_prompt
+
+        if not isinstance(exc, ApiError) or exc.code != PERMISSION_REQUIRED:
+            return False
+        try:
+            request = permission_request(exc, self.api.client)
+        except CliPermissionError as invalid:
+            self.revisions.seen(listed)
+            output.warn(f"The secrets changed, but reading them failed: {invalid} {_KEEPS_VALUES}")
+            return True
+        if request is None:
+            return False
+        prompt = permission_prompt(exc, request, self.context)
+        self.permission, self.asked_at = request, dict(listed)
+        output.warn("The secrets changed, but reading them needs your permission in the browser.")
+        output.status(
+            f"{prompt.subject} Allow this device to {prompt.use}: {request.url}",
+            fields=request.fields(),
+        )
+        output.note("The program keeps its values until then.")
+        return True
+
+    def _allowed(self, request: PermissionRequest) -> bool:
+        """Whether *request* is allowed now; one that is over waits for the next change."""
+        from .. import output
+        from ..permissions import (
+            ALLOWED,
+            PENDING,
+            allowed_message,
+            not_allowed,
+            permission_status,
+        )
+
+        try:
+            found = permission_status(self.api.client, request)
+        except Exception as exc:
+            # Without an answer the request stands as it did, unless the API refuses to say.
+            if _passes(exc):
+                self._failed(exc)
+                return False
+            self.permission = None
+            self.revisions.seen(self.asked_at)
+            output.warn(f"{_problem(exc, self.context)} {_KEEPS_VALUES}")
+            return False
+        self._succeeded()
+        if found.status == PENDING:
+            return False
+        self.permission = None
+        if found.status == ALLOWED:
+            output.note(allowed_message(found))
+            return True
+        self.revisions.seen(self.asked_at)
+        output.warn(f"{not_allowed(found.status, request)} {_KEEPS_VALUES}")
+        return False
+
     def check(self) -> ChildEnvironment | None:
         """Poll once; return the program's new environment when it must restart."""
         from .. import output
 
+        if self.permission is not None and not self._allowed(self.permission):
+            return None
         try:
             answer = listed_revisions(
                 self.api.revisions(self.project_ref, sorted(self.revisions.baseline)),
@@ -288,6 +365,10 @@ class SecretsWatch:
             bundle = self.read(self.etag)
             read_at = self._read_at(bundle)
         except Exception as exc:
+            if self._ask(exc, listed):
+                self._succeeded()
+                self.read_failing = False
+                return None
             if _passes(exc):
                 # The change is still there at the next check, which reads again.
                 self._failed(exc)
@@ -304,7 +385,7 @@ class SecretsWatch:
             self._succeeded()
             output.warn(
                 f"The secrets changed, but reading them failed: {_problem(exc, self.context)} "
-                "The program keeps its values until the next change."
+                f"{_KEEPS_VALUES}"
             )
             return None
         self._succeeded()

@@ -225,12 +225,12 @@ def repository_domain_summary(endpoints: NativeRegistryEndpoints) -> str:
         return next(iter(domains))
 
     unique_hosts = set(hosts)
-    if len(unique_hosts) == 1 and hosts[0] and _is_loopback_host(hosts[0]):
+    if len(unique_hosts) == 1 and hosts[0] and is_loopback_host(hosts[0]):
         return hosts[0]
     return "custom endpoints"
 
 
-def _is_loopback_host(hostname: str) -> bool:
+def is_loopback_host(hostname: str) -> bool:
     """Return whether *hostname* is exactly ``localhost`` or a literal loopback IP.
 
     Other names, including ``*.localhost``, are resolved through DNS and are not
@@ -261,7 +261,7 @@ def validate_service_url(value: str, *, label: str) -> str:
         raise ValueError(f"{label} must not contain user information")
     if parsed.query or parsed.fragment:
         raise ValueError(f"{label} must not contain a query string or fragment")
-    if parsed.scheme == "http" and not _is_loopback_host(parsed.hostname):
+    if parsed.scheme == "http" and not is_loopback_host(parsed.hostname):
         raise ValueError(
             f"{label} must use HTTPS unless it targets localhost or a loopback IP address"
         )

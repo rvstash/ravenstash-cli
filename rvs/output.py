@@ -79,6 +79,17 @@ def note(msg: str) -> None:
     err_console.print(_message("->", "cyan", msg))
 
 
+def status(msg: str, *, fields: dict[str, object] | None = None) -> None:
+    """Print one unmarked line on stderr, never wrapped, so an address in it stays whole.
+
+    ``fields`` are added to the JSON line.
+    """
+    if _json_enabled:
+        _emit_json({"level": "info", "message": msg, **(fields or {})}, err=True)
+        return
+    err_console.print(_text(msg), soft_wrap=True)
+
+
 def warn(msg: str) -> None:
     if _json_enabled:
         _emit_json({"level": "warning", "message": msg}, err=True)

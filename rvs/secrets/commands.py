@@ -84,7 +84,7 @@ NO_INCLUDES_HELP = "Only the folder's own keys, without the keys of the folders 
 def init(
     project: str | None = typer.Option(None, "--project", help=PROJECT_HELP),
     environment: str | None = typer.Option(
-        None, "--env", "-e", help=f"{ENV_HELP} Never a restricted one."
+        None, "--env", "-e", help=f"{ENV_HELP} Never a protected one."
     ),
     path: str | None = typer.Option(
         None, "--path", help="Folder the link selects, such as /api. Default: /."
@@ -105,7 +105,7 @@ def init(
     """Link this directory to a project and environment in rvs.toml.
 
     rvs.toml holds references only and is safe to commit. A link is used only
-    on computers where it was trusted, and it never selects a restricted
+    on computers where it was trusted, and it never selects a protected
     environment.
     """
     context = ErrorContext()
@@ -286,18 +286,18 @@ def _pick_environment(resolved: dict) -> dict:
     entries = (
         [item for item in listed if isinstance(item, dict)] if isinstance(listed, list) else []
     )
-    selectable = [entry for entry in entries if not environment_of(entry).get("restricted")]
-    restricted = [
+    selectable = [entry for entry in entries if not environment_of(entry).get("protected")]
+    protected = [
         str(environment_of(entry).get("slug")) for entry in entries if entry not in selectable
     ]
-    if restricted:
+    if protected:
         output.note(
-            f"Not selectable: {', '.join(restricted)} (restricted; pass --env on each command)."
+            f"Not selectable: {', '.join(protected)} (protected; pass --env on each command)."
         )
     if not selectable:
         raise SecretsError(
             f"{project_label(resolved)} has no environment a link may select; every one is "
-            "restricted. Pass --project and --env on each command instead.",
+            "protected. Pass --project and --env on each command instead.",
             code=NOT_FOUND,
         )
 
@@ -337,7 +337,7 @@ def _link_here(
     from .. import output
     from . import link as link_mod
     from . import trust
-    from .errors import LINKED_ENVIRONMENT_RESTRICTED, SELECTION_REQUIRED, usage_error
+    from .errors import LINKED_ENVIRONMENT_PROTECTED, SELECTION_REQUIRED, usage_error
     from .selection import ROOT_PATH, normalize_path, validate_environment, validate_project
     from .writers import write_json, write_stdout
 
@@ -369,12 +369,12 @@ def _link_here(
     chosen = environment_of(entry)
     slug = chosen.get("slug") if isinstance(chosen.get("slug"), str) else None
     context.environment = slug or environment
-    if chosen.get("restricted"):
+    if chosen.get("protected"):
         shown = slug or environment
         raise SecretsError(
-            f"{shown} is a restricted environment, and a link file never selects one. "
+            f"{shown} is a protected environment, and a link file never selects one. "
             f"Pass --env {shown} on each command instead.",
-            code=LINKED_ENVIRONMENT_RESTRICTED,
+            code=LINKED_ENVIRONMENT_PROTECTED,
         )
     if chosen_path is None:
         chosen_path = ROOT_PATH
@@ -2193,6 +2193,13 @@ def _keys_by_ordinal(api: SecretsApi, ref: str, ordinals: list[int]) -> list[str
     return names
 
 
+def _change_set_slug(api: SecretsApi, ref: str, environment_ref: str) -> str | None:
+    """The slug of the environment a change set belongs to, for a question or a refusal."""
+    environment = obj(api.change_set_show(ref).get("environment"))
+    slug = environment.get("slug") if environment.get("ref") == environment_ref else None
+    return slug if isinstance(slug, str) else None
+
+
 @change_app.command("revert")
 def change_revert(
     change_set: str = typer.Argument(..., metavar="CHANGE_SET", help=CHANGE_SET_HELP),
@@ -2224,6 +2231,7 @@ def change_revert(
             f"No change set {ref} is visible to {context.account or 'this account'}."
         )
         context.keys_by_ordinal = lambda ordinals: _keys_by_ordinal(api, ref, ordinals)
+        context.environment_slug = lambda found: _change_set_slug(api, ref, found)
         # The revert body carries an idempotency key; a dry run ignores it and stores nothing.
         body: dict[str, object] = {
             "idempotency_key": new_idempotency_key(),
@@ -2613,7 +2621,7 @@ _TRUST_LABELS = {
 
 
 def _selected_entry(context: ErrorContext, selection: Selection, resolved: dict) -> dict:
-    """The selected environment in a resolve answer; a link never selects a restricted one."""
+    """The selected environment in a resolve answer; a link never selects a protected one."""
     from .selection import LINK
 
     if selection.environment_source == LINK and selection.link is not None:
@@ -2636,6 +2644,32 @@ def _link_trust(link: Link) -> tuple[str, TrustEntry | None]:
     if os.environ.get(trust.TRUST_LINK_ENV) == "1":
         return trust.ENVIRONMENT_VARIABLE, None
     return trust.UNTRUSTED, None
+
+
+def _duration(seconds: int) -> str:
+    """``15 min``, ``1 h``, or ``1 h 30 min``."""
+    hours, minutes = seconds // 3600, seconds % 3600 // 60
+    parts = [f"{hours} h"] if hours else []
+    if minutes or not hours:
+        parts.append(f"{minutes} min")
+    return " ".join(parts)
+
+
+def _command_line_label(environment: dict) -> str:
+    """How a protected environment treats a signed-in device; empty when it is not protected."""
+    if not environment.get("protected"):
+        return ""
+    access = environment.get("cli_access")
+    if access == "ask":
+        window = environment.get("confirmation_window_seconds")
+        if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+            return "asks in the browser"
+        return f"asks in the browser ({_duration(window)})"
+    if access == "allow":
+        return "never asks"
+    if access == "block":
+        return "blocked"
+    return access if isinstance(access, str) else "-"
 
 
 def _access_label(access: dict) -> str:
@@ -2675,7 +2709,7 @@ def status(
     from .. import output
     from . import link as link_mod
     from .api import current_credential
-    from .errors import SELECTION_REQUIRED, linked_environment_restricted, usage_error
+    from .errors import SELECTION_REQUIRED, linked_environment_protected, usage_error
     from .selection import (
         DEFAULT,
         FLAG,
@@ -2738,7 +2772,7 @@ def status(
             "path": None,
             "access": None,
         }
-        restricted_link = False
+        protected_link = False
         if selector is None:
             # Nothing to resolve: one page of one project proves the credential
             # works for secrets management, so a revoked token exits 1.
@@ -2751,7 +2785,7 @@ def status(
             if entry is None:
                 raise missing_environment(selected_environment, resolved)
             chosen = environment_of(entry)
-            restricted_link = environment_from == LINK and chosen.get("restricted") is True
+            protected_link = environment_from == LINK and chosen.get("protected") is True
             caller = obj(resolved.get("caller"))
             if result["credential"]["kind"] is None:
                 result["credential"]["kind"] = caller.get("credential_kind")
@@ -2774,7 +2808,9 @@ def status(
                 "ref": chosen.get("ref"),
                 "slug": chosen.get("slug"),
                 "tier": chosen.get("tier"),
-                "restricted": chosen.get("restricted"),
+                "protected": chosen.get("protected"),
+                "cli_access": chosen.get("cli_access"),
+                "confirmation_window_seconds": chosen.get("confirmation_window_seconds"),
                 "from": environment_from,
             }
             result["path"] = {"value": chosen_path, "from": path_from}
@@ -2790,8 +2826,8 @@ def status(
             }
         if output.is_json():
             write_json(result)
-            if restricted_link:
-                output.warn(linked_environment_restricted(str(result["environment"]["slug"])))
+            if protected_link:
+                output.warn(linked_environment_protected(str(result["environment"]["slug"])))
             return
         shown_credential = result["credential"]
         rows: dict[str, str | None] = {
@@ -2811,16 +2847,18 @@ def status(
                 f"{shown_project['namespace']['name'] or '?'}/{shown_project['name'] or '?'} "
                 f"({shown_project['ref']}), from {project_from}"
             )
-            restricted = ", restricted" if shown_environment["restricted"] else ""
+            protected = ", protected" if shown_environment["protected"] else ""
             rows["Environment"] = (
-                f"{shown_environment['slug']} ({shown_environment['tier']}{restricted}, "
+                f"{shown_environment['slug']} ({shown_environment['tier']}{protected}, "
                 f"{shown_environment['ref']}), from {environment_from}"
             )
+            if command_line := _command_line_label(shown_environment):
+                rows["Command line"] = command_line
             rows["Path"] = f"{chosen_path}, from {path_from}"
             rows["Access"] = _access_label(result["access"])
         output.kv(rows)
-        if restricted_link:
-            output.warn(linked_environment_restricted(str(result["environment"]["slug"])))
+        if protected_link:
+            output.warn(linked_environment_protected(str(result["environment"]["slug"])))
         elif selector is None:
             output.info(
                 f"No project selected. Pass --project and --env, or run {COMMAND} secrets init."
@@ -2876,14 +2914,14 @@ def _includes_json(answer: dict, context: ErrorContext, names: ProjectNames) -> 
     for include in answer.get("includes") or []:
         source = _source_json(include.get("source"), context)
         ref = obj(include.get("source")).get("environment_ref")
-        restricted = names.environment(ref).get("restricted") if isinstance(ref, str) else None
+        protected = names.environment(ref).get("protected") if isinstance(ref, str) else None
         shown.append(
             {
                 "path": include.get("path"),
                 "position": include.get("position"),
                 "source": source,
-                "restricted": restricted if isinstance(restricted, bool) else None,
-                "crosses_restriction": include.get("crosses_restriction") is True,
+                "protected": protected if isinstance(protected, bool) else None,
+                "crosses_protection": include.get("crosses_protection") is True,
                 "keys_hidden": include.get("keys_hidden") is True,
             }
         )
@@ -2938,7 +2976,7 @@ def _listing_json(
                 if secret.get("origin") == "include"
                 else None,
                 "overrides": secret.get("overrides") is True,
-                "references_cross_restriction": secret.get("references_cross_restriction") is True,
+                "references_cross_protection": secret.get("references_cross_protection") is True,
                 "run_refused": _run_refused(str(secret.get("key") or "")),
                 "updated_at": secret.get("updated_at"),
             }
@@ -2950,7 +2988,7 @@ def _listing_json(
 
 BLOCKED_NOTE = (
     "Reading a secret marked 'blocked' fails while a reference or an include connects a "
-    "restricted and an unrestricted environment: change the template, or remove the include."
+    "protected and an unprotected environment: change the template, or remove the include."
 )
 
 
@@ -2964,19 +3002,19 @@ def _same_source(left: dict | None, right: dict | None) -> bool:
 
 
 def _blocked(secret: dict, includes: list[dict]) -> str | None:
-    """Why reading a listed secret fails across the restricted boundary, if it does.
+    """Why reading a listed secret fails across the protected boundary, if it does.
 
     The include that delivers it first, as a read refuses that before references.
     """
     if secret["origin"] == "include" and any(
-        include["crosses_restriction"]
+        include["crosses_protection"]
         and str(include["path"] or "").lower() == str(secret["path"] or "").lower()
         and _same_source(include["source"], secret["source"])
         for include in includes
     ):
-        return "blocked: its include crosses the restricted boundary"
-    if secret["references_cross_restriction"]:
-        return "blocked: a reference crosses the restricted boundary"
+        return "blocked: its include crosses the protected boundary"
+    if secret["references_cross_protection"]:
+        return "blocked: a reference crosses the protected boundary"
     return None
 
 
@@ -3725,10 +3763,10 @@ def include_list(
         rows = []
         for include in found:
             notes = []
-            if include["restricted"]:
-                notes.append("restricted")
-            if include["crosses_restriction"]:
-                notes.append("crosses the restricted boundary; remove it to read this folder")
+            if include["protected"]:
+                notes.append("protected")
+            if include["crosses_protection"]:
+                notes.append("crosses the protected boundary; remove it to read this folder")
             if include["keys_hidden"]:
                 notes.append("keys hidden")
             rows.append(
@@ -3984,6 +4022,17 @@ def project_list(
         )
 
 
+ENVIRONMENT_COLUMNS = [
+    "ENVIRONMENT",
+    "NAME",
+    "TIER",
+    "PROTECTED",
+    "COMMAND LINE",
+    "YOUR ACCESS",
+    "REF",
+]
+
+
 def _environment_rows(resolved: dict) -> list[list[str]]:
     listed = resolved.get("environments")
     rows: list[list[str]] = []
@@ -3997,7 +4046,8 @@ def _environment_rows(resolved: dict) -> list[list[str]]:
                 str(found.get("slug") or "-"),
                 str(found.get("name") or ""),
                 str(found.get("tier") or "-"),
-                "yes" if found.get("restricted") else "",
+                "yes" if found.get("protected") else "",
+                _command_line_label(found),
                 _access_label(access),
                 str(found.get("ref") or "-"),
             ]
@@ -4057,7 +4107,7 @@ def project_show(
     )
     rows = _environment_rows(resolved)
     if rows:
-        output.table(["ENVIRONMENT", "NAME", "TIER", "RESTRICTED", "YOUR ACCESS", "REF"], rows)
+        output.table(ENVIRONMENT_COLUMNS, rows, optional=("NAME", "TIER"))
 
 
 @environment_app.command("list")
@@ -4084,9 +4134,10 @@ def environment_list(
         output.info(f"{project_label(resolved)} has no environments.")
         return
     output.table(
-        ["ENVIRONMENT", "NAME", "TIER", "RESTRICTED", "YOUR ACCESS", "REF"],
+        ENVIRONMENT_COLUMNS,
         rows,
         title=project_label(resolved),
+        optional=("NAME", "TIER"),
     )
 
 
@@ -4106,32 +4157,32 @@ def _create(send: Callable[[], dict]) -> dict:
 
 
 def _access_summary(resolved: dict) -> str | None:
-    """Name the restricted environments the creator cannot use yet."""
+    """Name the protected environments the creator cannot use yet."""
     listed = resolved.get("environments")
     entries = (
         [entry for entry in listed if isinstance(entry, dict)] if isinstance(listed, list) else []
     )
-    restricted = [
+    protected = [
         str(environment_of(entry).get("slug"))
         for entry in entries
-        if environment_of(entry).get("restricted")
+        if environment_of(entry).get("protected")
     ]
-    if not restricted:
+    if not protected:
         return None
     covered = [
         str(environment_of(entry).get("slug"))
         for entry in entries
         if obj(entry.get("access")).get("value_read") or obj(entry.get("access")).get("value_write")
     ]
-    names = " and ".join(restricted) if len(restricted) <= 2 else ", ".join(restricted)
-    verb = "is" if len(restricted) == 1 else "are"
+    names = " and ".join(protected) if len(protected) <= 2 else ", ".join(protected)
+    verb = "is" if len(protected) == 1 else "are"
     access = (
         f"Your access covers {' and '.join(covered) if len(covered) <= 2 else ', '.join(covered)}"
         if covered
         else "You have no access to its values yet"
     )
     return (
-        f"{names} {verb} restricted. {access}; to work in {names}, give yourself access in "
+        f"{names} {verb} protected. {access}; to work in {names}, give yourself access in "
         "the browser."
     )
 
@@ -4150,7 +4201,7 @@ def project_create(
 ) -> None:
     """Create a project with its dev, staging, and prod environments.
 
-    Creating a project needs a signed-in session. prod is restricted: give
+    Creating a project needs a signed-in session. prod is protected: give
     yourself access to it in the browser.
     """
     from .. import output
@@ -4201,7 +4252,7 @@ def environment_create(
 ) -> None:
     """Create an environment in a project.
 
-    A production environment is created restricted: nobody can use its values
+    A production environment is created protected: nobody can use its values
     until access is given in the browser.
     """
     from .. import output
@@ -4243,9 +4294,9 @@ def environment_create(
             write_json(answer)
             return
         shown = str(created.get("slug") or slug)
-        if created.get("restricted"):
+        if created.get("protected"):
             output.success(
-                f"Created {shown} ({created.get('tier') or tier}, restricted). No one can use "
+                f"Created {shown} ({created.get('tier') or tier}, protected). No one can use "
                 "its values yet; give access in the browser."
             )
         else:

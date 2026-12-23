@@ -476,7 +476,7 @@ Every command of these groups takes `--json`, which prints the server's objects 
 
 ## Secrets
 
-`rvs secrets` keeps the values of a project's environments in folders. A new project has the environments `dev`, `staging`, and `prod`; `prod` is restricted, so nobody uses its values until access is given in the browser. Secrets management is in private beta: for an account without access, commands stop with `SecretsBetaAccessRequired` and exit status 1: "Secrets management is not turned on for ACCOUNT. Contact support@ravenstash.com."
+`rvs secrets` keeps the values of a project's environments in folders. A new project has the environments `dev`, `staging`, and `prod`; `prod` is protected, so nobody uses its values until access is given in the browser. Secrets management is in private beta: for an account without access, commands stop with `SecretsBetaAccessRequired` and exit status 1: "Secrets management is not turned on for ACCOUNT. Contact support@ravenstash.com."
 
 ### Choosing the project and environment
 
@@ -490,7 +490,7 @@ There is no default environment. Without `--project`, a command uses the nearest
 
 `rvs secrets init` writes the `[secrets]` table: the project, environment, and folder as references, with their names for display. It holds no host, profile, account, token, or value, so it is safe to commit. `rvs` refuses a link file that is a symbolic link, larger than 64 KiB, or writable by other users.
 
-A link is used only once you trust that exact file on this computer. Trust is kept in `trusted-links.toml` in the `rvs` home, by the file's path and SHA-256, so any change to the file needs trusting it again. `init --project P --env E` trusts the file it writes. For a link someone else wrote, `init --trust` shows what it selects and asks; signed in with `rvs auth login`, any command in a terminal does the same. A token or CI workload session never trusts such a file: pass `--project` and `--env`, or set `RVS_SECRETS_TRUST_LINK=1` for the job to use the link without the check. A link never selects a restricted environment; pass `--env` for one. `init --clear` deletes a link file that holds only the `[secrets]` table and forgets its trust.
+A link is used only once you trust that exact file on this computer. Trust is kept in `trusted-links.toml` in the `rvs` home, by the file's path and SHA-256, so any change to the file needs trusting it again. `init --project P --env E` trusts the file it writes. For a link someone else wrote, `init --trust` shows what it selects and asks; signed in with `rvs auth login`, any command in a terminal does the same. A token or CI workload session never trusts such a file: pass `--project` and `--env`, or set `RVS_SECRETS_TRUST_LINK=1` for the job to use the link without the check. A link never selects a protected environment; pass `--env` for one. `init --clear` deletes a link file that holds only the `[secrets]` table and forgets its trust.
 
 `rvs secrets status` shows the credential, the link and its trust, and what commands select there. It exits 0 when the credential works, else 1.
 
@@ -511,8 +511,35 @@ The results of writes list their items with an `outcome` in the past tense, as t
 | 0 | Success. A group without a command, such as `rvs secrets folder`, prints its help. |
 | 1 | The command failed, including server refusals, `SecretsBetaAccessRequired`, `ConfirmationRequired`, a declined question, an untrusted link, a refused name under `run`, and an invalid import file. |
 | 2 | Usage error (`UsageInvalid` unless named): an unknown option, an invalid value, `SelectionRequired`, an invalid `--path` or key, or a value on the command line. For one that the command line itself causes, such as an unknown option or a missing argument, the message ends with the next step, such as ``Run `rvs secrets get --help` for usage.`` |
-| 69, 75, 78 | The credential store or CI federation could not provide a credential, as for every `rvs` command. |
+| 69, 75, 78 | The credential store or CI federation could not provide a credential, as for every `rvs` command. 75 also means that nobody answered a [permission request](#protected-environments) in time (`CliPermissionRequired`); the same command works once it is allowed. |
 | the program's status | `run` ends with the status of the program it started, 127 when the program is not found, and 126 when it cannot be run. |
+
+### Protected environments
+
+A project's administrators can mark any environment as protected, whatever its name; an environment of the `production` tier starts protected. For each one they also choose what a device signed in with `rvs auth login` can do there. `rvs secrets environment list` shows it under `COMMAND LINE`, and `rvs secrets status` for the selected environment:
+
+| `COMMAND LINE` | What happens when a command reads or changes values |
+| --- | --- |
+| `asks in the browser (1 h)` | You allow it in the browser, for the time in parentheses. |
+| `never asks` | The command runs, as in any other environment. |
+| `blocked` | The command stops with `CliAccessBlocked` and exit status 1; use the browser. |
+
+When a command needs your permission, `rvs` names the environment and the address on standard error, waits, and then sends the same request again:
+
+```text
+$ rvs secrets run --env platform -- terraform plan
+platform is a protected environment.
+Allow this device to read it: https://app.ravenstash.com/allow/K7QF-2M9D
+Waiting…
+Allowed until 15:32.
+```
+
+- The permission covers this device, one account, the environments named, and one kind of use, reading or changing. Later commands do not ask while it is open. While it is open, any program that runs as you on this computer can use it too.
+- When standard input is a terminal, `rvs` also opens the address in your browser, except with root `--json`, and waits until the request expires. Otherwise it waits at most 90 seconds and exits with status 75: "Allow it at ADDRESS, then run the same command again." The request stays open until it expires.
+- A request that is denied, expires, or is ended stops the command with `CliPermissionDenied`, `CliPermissionExpired`, or `CliPermissionEnded` and exit status 1. Ctrl-C stops the wait, not the request.
+- With root `--json`, the question is one JSON object on standard error, and the error object adds `permission_code`, `permission_url`, and `expires_at`. Without an answer in time its `code` is `CliPermissionRequired`.
+- Under `run --watch`, the program never waits. When its secrets change after the permission ended, `rvs` shows the address, the program keeps its values, and it restarts once you allow the read.
+- Tokens and CI workload sessions are never asked. In a protected environment they need a grant that names it, and tokens need an expiry (`CredentialExpiryRequired`).
 
 ### Values (`get`, `set`, `delete`, `rollback`, `history`, `list`)
 
@@ -561,7 +588,7 @@ Names that load code or redirect tools, such as `LD_PRELOAD`, `NODE_OPTIONS`, `P
 | `rvs secrets change revert CHANGE_SET` | Writes a new change set that puts the items back; it is refused when an item changed again since. |
 | `rvs secrets project list` | Lists the projects you can see (`--namespace` to filter). `show` shows a project, its environments, and your access to each. |
 | `rvs secrets project create NAME` | Creates a project with `dev`, `staging`, and `prod`. It needs an `rvs auth login` session. |
-| `rvs secrets environment list` | Lists a project's environments and your access to each. `create SLUG` adds one (`--tier`, `--name`, `--position`); a production environment starts restricted. |
+| `rvs secrets environment list` | Lists a project's environments, which of them are protected, how those treat the command line, and your access to each. `create SLUG` adds one (`--tier`, `--name`, `--position`); a production environment starts protected. |
 
 ## CI sign-in additions
 

@@ -8,6 +8,7 @@ import pytest
 from rvs import client as client_mod
 from rvs.auth import control
 from rvs.cli import app
+from rvs.secrets import commands as commands_mod
 from rvs.secrets import context as context_mod
 from rvs.secrets import link as link_mod
 from rvs.secrets import trust
@@ -154,7 +155,9 @@ def test_status_with_flags_resolves_the_selection(token: FakeSecretsApi) -> None
         "ref": DEV_REF,
         "slug": "dev",
         "tier": "development",
-        "restricted": False,
+        "protected": False,
+        "cli_access": "ask",
+        "confirmation_window_seconds": 3600,
         "from": "flag",
     }
     assert shown["path"] == {"value": "/", "from": "default"}
@@ -248,7 +251,7 @@ def test_status_names_an_organization_automation_token_as_the_server_does(
     }
 
 
-def test_status_warns_about_a_link_to_a_restricted_environment(
+def test_status_warns_about_a_link_to_a_protected_environment(
     token: FakeSecretsApi, secrets_home: Path, monkeypatch
 ) -> None:
     write_link(secrets_home, environment=PROD_REF)
@@ -257,7 +260,7 @@ def test_status_warns_about_a_link_to_a_restricted_environment(
     result = invoke("status")
 
     assert result.exit_code == 0, result.output
-    assert "rvs.toml selects prod, which is now restricted" in one_line(result.stderr)
+    assert "rvs.toml selects prod, which is now protected" in one_line(result.stderr)
 
 
 def test_status_text(token: FakeSecretsApi) -> None:
@@ -392,7 +395,7 @@ def test_list_json_sorts_folders_first_and_marks_refused_names(listed: FakeSecre
         "origin": "own",
         "source": None,
         "overrides": False,
-        "references_cross_restriction": False,
+        "references_cross_protection": False,
         "run_refused": False,
         "updated_at": "2026-12-10T09:30:00Z",
     }
@@ -748,9 +751,51 @@ def test_environment_list_needs_only_a_project(token: FakeSecretsApi) -> None:
 
     assert result.exit_code == 0, result.output
     prod = next(row for row in table_rows(result.stdout) if row[0] == "prod")
-    assert prod[:4] == ["prod", "Prod", "production", "yes"]
+    assert prod[:5] == ["prod", "Prod", "production", "yes", "blocked"]
+    dev = next(row for row in table_rows(result.stdout) if row[0] == "dev")
+    assert dev[3] == "metadata,"  # neither protected nor a command-line setting
     (request,) = token.secrets_requests()
     assert json.loads(request.content) == {"project": PROJECT_REF}
+
+
+@pytest.mark.parametrize(
+    ("environment", "label"),
+    [
+        ({"protected": False, "cli_access": "ask", "confirmation_window_seconds": 3600}, ""),
+        (
+            {"protected": True, "cli_access": "ask", "confirmation_window_seconds": 3600},
+            "asks in the browser (1 h)",
+        ),
+        (
+            {"protected": True, "cli_access": "ask", "confirmation_window_seconds": 5400},
+            "asks in the browser (1 h 30 min)",
+        ),
+        (
+            {"protected": True, "cli_access": "ask", "confirmation_window_seconds": 900},
+            "asks in the browser (15 min)",
+        ),
+        ({"protected": True, "cli_access": "ask"}, "asks in the browser"),
+        ({"protected": True, "cli_access": "allow"}, "never asks"),
+        ({"protected": True, "cli_access": "block"}, "blocked"),
+        ({"protected": True, "cli_access": "later"}, "later"),
+        ({"protected": True}, "-"),
+    ],
+)
+def test_a_protected_environment_says_how_it_treats_the_command_line(
+    environment: dict, label: str
+) -> None:
+    assert commands_mod._command_line_label(environment) == label
+
+
+def test_status_says_how_a_protected_environment_treats_the_command_line(
+    token: FakeSecretsApi,
+) -> None:
+    result = invoke("status", "--project", PROJECT_REF, "--env", "prod")
+
+    assert result.exit_code == 0, result.output
+    shown = one_line(result.stdout)
+    assert "prod (production, protected, se_8rkw2n4z), from flag" in shown
+    assert "Command line blocked" in shown
 
 
 def test_environment_list_through_a_trusted_link(
@@ -787,7 +832,7 @@ def test_project_create_sends_one_generated_key(person: FakeSecretsApi) -> None:
     assert first == {"namespace": "platform", "name": "billing", "description": "Billing"}
     assert f"Created platform/billing ({PROJECT_REF})." in one_line(result.stdout)
     assert (
-        "prod is restricted. Your access covers dev and staging; to work in prod, give "
+        "prod is protected. Your access covers dev and staging; to work in prod, give "
         "yourself access in the browser."
     ) in one_line(result.stderr)
 
@@ -862,7 +907,7 @@ def test_environment_create_by_name_resolves_the_project_first(person: FakeSecre
     (body,) = bodies(person, f"/v0/secrets/projects/{PROJECT_REF}/environments")
     assert (body["name"], body["position"]) == ("Production EU", 4)
     assert (
-        "Created prod-eu (production, restricted). No one can use its values yet; give access "
+        "Created prod-eu (production, protected). No one can use its values yet; give access "
         "in the browser."
     ) in one_line(result.stdout)
 

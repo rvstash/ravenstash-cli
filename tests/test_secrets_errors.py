@@ -15,7 +15,7 @@ from rvs.secrets.errors import (
     describe_api_error,
     fail,
     invalid_response,
-    linked_environment_restricted,
+    linked_environment_protected,
     reported,
 )
 
@@ -93,11 +93,11 @@ def test_a_stale_kubernetes_workload_session_points_at_its_trust(monkeypatch) ->
     assert invalid.startswith("The Kubernetes workload session is no longer valid.")
 
 
-def test_a_device_session_on_a_restricted_environment_gets_the_browser_link() -> None:
+def test_an_environment_that_blocks_the_command_line_gets_the_browser_link() -> None:
     message = describe(
         error(
             403,
-            "RestrictedEnvironmentSessionNotAllowed",
+            "CliAccessBlocked",
             web_url="https://app.example.test/x",
             environment_refs=["se_8rkw2n4z"],
         ),
@@ -105,26 +105,37 @@ def test_a_device_session_on_a_restricted_environment_gets_the_browser_link() ->
     )
 
     assert message.startswith(
-        "Values in the restricted environment 'prod' cannot be read or changed from a "
-        "signed-in CLI session. Use the browser: https://app.example.test/x."
+        "The project's settings block the command line for the protected environment prod: a "
+        "signed-in device never reads or changes its values. Use the browser: "
+        "https://app.example.test/x. For a CI job, use a workload whose grant names this "
+        "environment;"
     )
     assert "at most 90 days for a personal access token" in message
 
 
-def test_the_browser_clause_is_dropped_without_a_link() -> None:
+def test_a_block_names_every_environment_and_drops_a_missing_link() -> None:
+    slugs = {"se_8rkw2n4z": "prod", "se_6pjt3v5c": "platform"}
     message = describe(
-        error(403, "RestrictedEnvironmentSessionNotAllowed", environment_refs=["se_8rkw2n4z"])
+        error(403, "CliAccessBlocked", environment_refs=["se_8rkw2n4z", "se_6pjt3v5c"]),
+        environment="prod",
+        environment_slug=slugs.get,
     )
 
     assert "Use the browser" not in message
-    assert "'se_8rkw2n4z'" in message
+    assert "the protected environments prod and platform:" in message
+
+
+def test_a_block_without_a_known_name_shows_the_reference() -> None:
+    message = describe(error(403, "CliAccessBlocked", environment_refs=["se_8rkw2n4z"]))
+
+    assert "the protected environment se_8rkw2n4z:" in message
 
 
 def test_an_expiry_refusal_names_the_maximum_days() -> None:
     message = describe(error(403, "CredentialExpiryRequired", max_days=90), environment="prod")
 
     assert message == (
-        "This token cannot use values in the restricted environment 'prod': it has no expiry, "
+        "This token cannot use values in the protected environment 'prod': it has no expiry, "
         "or it expires more than 90 days from now. Use a token that expires within 90 days."
     )
 
@@ -362,10 +373,10 @@ def test_an_ambiguous_project_lists_its_matches() -> None:
     )
 
 
-def test_a_restricted_link_steers_to_the_flag() -> None:
-    message = describe(error(409, "LinkedEnvironmentRestricted"), environment="prod")
+def test_a_protected_link_steers_to_the_flag() -> None:
+    message = describe(error(409, "LinkedEnvironmentProtected"), environment="prod")
 
-    assert message == linked_environment_restricted("prod")
+    assert message == linked_environment_protected("prod")
     assert "Pass --env prod on each command" in message
 
 

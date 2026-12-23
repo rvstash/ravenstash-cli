@@ -506,6 +506,11 @@ class ApiClient:
             refresh_before_request=refresh_before_request,
         )
 
+    @property
+    def api_url(self) -> str:
+        """The API this client talks to."""
+        return self._base
+
     # ── internal ──────────────────────────────────────────────────────────────
 
     def _headers(
@@ -814,6 +819,14 @@ class ApiClient:
         if self._refresh_before_request:
             raise ApiError(401, "The CLI session must be refreshed first")
         return self._request("GET", path, params=params, retry=False, repeat=False, timeout=timeout)
+
+    def poll(self, path: str, *, timeout: float) -> httpx.Response:
+        """Send one read for a caller that polls on its own schedule.
+
+        An expired session is refreshed, but nothing else is retried or waited
+        for: a connection error, a rate limit, or a server error is raised at once.
+        """
+        return self._request("GET", path, repeat=False, timeout=timeout)
 
     def put(
         self, path: str, json: Any = None, params: dict | None = None, *, idempotent: bool = False

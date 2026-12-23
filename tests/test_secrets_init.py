@@ -219,17 +219,15 @@ def test_a_conflicting_ci_configuration_keeps_its_exit_code(
     assert fake_api.requests == []
 
 
-def test_a_restricted_environment_is_never_linked(
-    token: FakeSecretsApi, secrets_home: Path
-) -> None:
+def test_a_protected_environment_is_never_linked(token: FakeSecretsApi, secrets_home: Path) -> None:
     result = init("--project", PROJECT_REF, "--env", "prod", json_output=True)
 
     assert result.exit_code == 1
     assert stderr_json(result) == {
         "level": "error",
-        "message": "prod is a restricted environment, and a link file never selects one. "
+        "message": "prod is a protected environment, and a link file never selects one. "
         "Pass --env prod on each command instead.",
-        "code": "LinkedEnvironmentRestricted",
+        "code": "LinkedEnvironmentProtected",
     }
     assert not (secrets_home / "rvs.toml").exists()
 
@@ -408,7 +406,7 @@ def test_a_person_picks_a_project_environment_and_path(
     assert "platform/payments-api (sp_k7qf2m9d)" in renders[0]
     assert "dev (development)" in renders[1]
     assert "prod" not in renders[1]
-    assert "Not selectable: prod (restricted; pass --env on each command)." in result.stderr
+    assert "Not selectable: prod (protected; pass --env on each command)." in result.stderr
     listing = token.secrets_requests()[0]
     assert (listing.method, listing.url.path) == ("GET", "/v0/secrets/projects")
     assert dict(listing.url.params)["limit"] == "100"
@@ -425,19 +423,19 @@ def test_the_picker_reports_an_empty_project_list(
     assert "No projects are visible to this account." in result.stderr
 
 
-def test_the_picker_refuses_when_every_environment_is_restricted(
+def test_the_picker_refuses_when_every_environment_is_protected(
     monkeypatch, token: FakeSecretsApi, secrets_home: Path, terminal: None
 ) -> None:
     from secrets_fakes import ENVIRONMENTS
 
     monkeypatch.setattr(
-        "secrets_fakes.ENVIRONMENTS", [item for item in ENVIRONMENTS if item["restricted"]]
+        "secrets_fakes.ENVIRONMENTS", [item for item in ENVIRONMENTS if item["protected"]]
     )
 
     result = init("--project", PROJECT_REF)
 
     assert result.exit_code == 1
-    assert "every one is restricted" in result.stderr
+    assert "every one is protected" in result.stderr
 
 
 # ── trusting the nearest link ─────────────────────────────────────────────────
@@ -485,7 +483,7 @@ def test_trust_needs_yes_without_a_terminal(person: FakeSecretsApi, secrets_home
     assert json.loads(accepted.stdout)["trusted"] is True
 
 
-def test_trust_refuses_a_link_to_a_restricted_environment(
+def test_trust_refuses_a_link_to_a_protected_environment(
     person: FakeSecretsApi, secrets_home: Path
 ) -> None:
     write_link(secrets_home, environment=PROD_REF)
@@ -493,7 +491,7 @@ def test_trust_refuses_a_link_to_a_restricted_environment(
     result = init("--trust", "--yes")
 
     assert result.exit_code == 1
-    assert "rvs.toml selects prod, which is now restricted" in " ".join(result.stderr.split())
+    assert "rvs.toml selects prod, which is now protected" in " ".join(result.stderr.split())
     assert trust.load() == []
 
 

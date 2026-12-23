@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from ..client import ApiError
+    from ..permissions import PermissionPrompt, PermissionRequest
 
 
 SUPPORT_EMAIL = "support@ravenstash.com"
@@ -32,7 +33,7 @@ LINK_INVALID = "LinkInvalid"
 LINK_NOT_TRUSTED = "LinkNotTrusted"
 TRUST_NOT_RECORDED = "TrustNotRecorded"
 LINK_NOT_WRITTEN = "LinkNotWritten"
-LINKED_ENVIRONMENT_RESTRICTED = "LinkedEnvironmentRestricted"
+LINKED_ENVIRONMENT_PROTECTED = "LinkedEnvironmentProtected"
 CANCELLED = "Cancelled"
 NETWORK_ERROR = "NetworkError"
 INVALID_RESPONSE = "InvalidResponse"
@@ -55,6 +56,7 @@ VALIDATION_FAILED = "ValidationFailed"
 # Server codes with their own copy. Codes, reasons and hints are open sets:
 # one rvs does not know is shown with the server's message.
 SECRETS_BETA_ACCESS_REQUIRED = "SecretsBetaAccessRequired"
+CLI_ACCESS_BLOCKED = "CliAccessBlocked"
 BETA_ACCESS_REQUIRED_REASON = "secrets_beta_access_required"
 BETA_ACCESS_REVOKED_REASON = "secrets_beta_access_revoked"
 SNAPSHOT_CHANGED = "SnapshotChanged"
@@ -547,7 +549,7 @@ def _crossing(context: ErrorContext, details: dict[str, Any], *, reading: bool) 
     names = [name for ref in refs if (name := _slug(context, ref))]
     between = f" ({', '.join(dict.fromkeys(names))})" if names else ""
     message = (
-        f"References and includes never connect restricted and unrestricted environments{between}."
+        f"References and includes never connect protected and unprotected environments{between}."
     )
     return f"{message} Remove the link to read this selection." if reading else message
 
@@ -614,7 +616,7 @@ def composition_message(
         label = _EXPANSION_LIMITS.get(limit, limit) if isinstance(limit, str) else None
         which = f"the {label} limit" if label else "a size limit"
         return f"Expanding this selection exceeds {which}. Narrow --path, or use --no-expand."
-    if code in {"ReferenceCrossesRestriction", "IncludeCrossesRestriction"}:
+    if code in {"ReferenceCrossesProtection", "IncludeCrossesProtection"}:
         return _crossing(context, details, reading=reading)
     if code == "IncludeInvalid":
         return _include_invalid(context, details, reading=reading)
@@ -737,21 +739,13 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
         return _sign_in_invalid(context)
     if exc.unreadable:
         return _unreadable(exc)
-    if code == "RestrictedEnvironmentSessionNotAllowed":
-        url = details.get("web_url")
-        browser = f" Use the browser: {url}." if isinstance(url, str) and url else ""
-        return (
-            f"Values in the restricted environment '{_environment(context, details)}' cannot "
-            f"be read or changed from a signed-in CLI session.{browser} For a CI job, use a "
-            "workload whose grant names this environment; for another script, set RVS_TOKEN "
-            "to a short-lived token (at most 90 days for a personal access token) whose grant "
-            "names it."
-        )
+    if code == CLI_ACCESS_BLOCKED:
+        return _access_blocked(context, details)
     if code == "CredentialExpiryRequired":
         days = details.get("max_days")
         limit = str(days) if isinstance(days, int) and not isinstance(days, bool) else "the allowed"
         return (
-            "This token cannot use values in the restricted environment "
+            "This token cannot use values in the protected environment "
             f"'{_environment(context, details)}': it has no expiry, or it expires more than "
             f"{limit} days from now. Use a token that expires within {limit} days."
         )
@@ -774,8 +768,8 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
         return _not_found(exc, context, details)
     if code == "ProjectSelectorAmbiguous":
         return _ambiguous(context, details)
-    if code == LINKED_ENVIRONMENT_RESTRICTED:
-        return linked_environment_restricted(context.environment or "this environment")
+    if code == LINKED_ENVIRONMENT_PROTECTED:
+        return linked_environment_protected(context.environment or "this environment")
     if code == "KeyCaseConflict":
         return _case_conflict(context, details)
     if code == "RevisionConflict":
@@ -821,11 +815,54 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
     return f"{message} ({_request_id_clause(exc)})"
 
 
-def linked_environment_restricted(environment: str) -> str:
-    """The copy for a link that selects an environment that is now restricted."""
+def _access_blocked(context: ErrorContext, details: dict[str, Any]) -> str:
+    """403 ``CliAccessBlocked``: no value from a signed-in device, by a project admin's choice."""
+    names = _protected_names(context, details.get("environment_refs"))
+    url = details.get("web_url")
+    browser = f" Use the browser: {url}." if isinstance(url, str) and url else ""
+    noun, its = ("environment", "its") if len(names) == 1 else ("environments", "their")
     return (
-        f"rvs.toml selects {environment}, which is now restricted, and a link file never "
-        f"selects a restricted environment. Pass --env {environment} on each command, or link "
+        f"The project's settings block the command line for the protected {noun} "
+        f"{' and '.join(names) if len(names) < 3 else ', '.join(names)}: a signed-in device "
+        f"never reads or changes {its} values.{browser} For a CI job, use a workload whose grant "
+        f"names {'this environment' if len(names) == 1 else 'these environments'}; for another "
+        "script, set RVS_TOKEN to a short-lived token (at most 90 days for a personal access "
+        f"token) whose grant names {'it' if len(names) == 1 else 'them'}."
+    )
+
+
+def _protected_names(context: ErrorContext, refs: object) -> list[str]:
+    """The names of the environments a refusal is about; at least one."""
+    found = [ref for ref in refs if isinstance(ref, str) and ref] if isinstance(refs, list) else []
+    if len(found) <= 1 and context.environment and context.environment_slug is None:
+        return [context.environment]
+    names = [name for ref in found if (name := _slug(context, ref))]
+    return list(dict.fromkeys(names)) or [context.environment or "this environment"]
+
+
+_PERMISSION_VERBS = {"read": "read", "write": "change"}
+
+
+def permission_prompt(
+    exc: ApiError, request: PermissionRequest, context: ErrorContext
+) -> PermissionPrompt:
+    """What a command says when a protected environment asks for permission in the browser."""
+    from ..permissions import PermissionPrompt
+
+    names = _protected_names(context, _details(exc).get("environment_refs"))
+    verbs = [verb for action, verb in _PERMISSION_VERBS.items() if action in request.actions]
+    use = " and ".join(verbs) or "use"
+    if len(names) == 1:
+        return PermissionPrompt(f"{names[0]} is a protected environment.", f"{use} it")
+    listed = f"{', '.join(names[:-1])} and {names[-1]}"
+    return PermissionPrompt(f"{listed} are protected environments.", f"{use} them")
+
+
+def linked_environment_protected(environment: str) -> str:
+    """The copy for a link that selects an environment that is now protected."""
+    return (
+        f"rvs.toml selects {environment}, which is now protected, and a link file never "
+        f"selects a protected environment. Pass --env {environment} on each command, or link "
         f"another environment with {COMMAND} secrets init."
     )
 
@@ -836,6 +873,7 @@ def fail(exc: BaseException, context: ErrorContext | None = None) -> NoReturn:
 
     from .. import output
     from ..client import ApiError, RequestTooLargeError
+    from ..permissions import CliPermissionError
 
     context = context or ErrorContext()
     if isinstance(exc, SecretsError):
@@ -843,6 +881,8 @@ def fail(exc: BaseException, context: ErrorContext | None = None) -> NoReturn:
             # A declined question is not an error: say so plainly.
             output.err_console.print(output.plain(str(exc)), markup=False, highlight=False)
             raise SystemExit(exc.exit_code)
+        output.fatal(str(exc), exit_code=exc.exit_code, fields=exc.error_fields())
+    if isinstance(exc, CliPermissionError):
         output.fatal(str(exc), exit_code=exc.exit_code, fields=exc.error_fields())
     if isinstance(exc, ApiError):
         output.fatal(describe_api_error(exc, context), fields=exc.error_fields())
@@ -867,8 +907,15 @@ def reported(context: ErrorContext) -> Iterator[ErrorContext]:
     import httpx2 as httpx
 
     from ..client import ApiError, RequestTooLargeError
+    from ..permissions import CliPermissionError
 
     try:
         yield context
-    except (SecretsError, ApiError, RequestTooLargeError, httpx.TransportError) as exc:
+    except (
+        SecretsError,
+        CliPermissionError,
+        ApiError,
+        RequestTooLargeError,
+        httpx.TransportError,
+    ) as exc:
         fail(exc, context)

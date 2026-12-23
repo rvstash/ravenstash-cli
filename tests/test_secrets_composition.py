@@ -125,7 +125,7 @@ def include_row(
         "path": path,
         "position": position,
         "source": {"environment_ref": environment_ref, "path": source_path},
-        "crosses_restriction": False,
+        "crosses_protection": False,
         "keys_hidden": False,
         **extra,
     }
@@ -420,7 +420,7 @@ def test_a_crossing_link_at_read_time_says_to_remove_it(token: FakeSecretsApi) -
     token.replies.append(
         api_error(
             409,
-            "IncludeCrossesRestriction",
+            "IncludeCrossesProtection",
             links=[
                 {
                     "kind": "include",
@@ -437,7 +437,7 @@ def test_a_crossing_link_at_read_time_says_to_remove_it(token: FakeSecretsApi) -
 
     assert result.exit_code == 1
     assert one_line(result.stderr).endswith(
-        "References and includes never connect restricted and unrestricted environments "
+        "References and includes never connect protected and unprotected environments "
         "(dev, prod). Remove the link to read this selection."
     )
 
@@ -506,26 +506,26 @@ def test_an_override_among_several_includes_is_not_attributed(composed: FakeSecr
 
 BLOCKED_NOTE = (
     "Reading a secret marked 'blocked' fails while a reference or an include connects a "
-    "restricted and an unrestricted environment: change the template, or remove the include."
+    "protected and an unprotected environment: change the template, or remove the include."
 )
 
 
-def test_list_marks_secrets_whose_reads_fail_across_the_restricted_boundary(
+def test_list_marks_secrets_whose_reads_fail_across_the_protected_boundary(
     token: FakeSecretsApi,
 ) -> None:
     token.listed_secrets = [
-        secret_row("DB_URL", kind="template", references_cross_restriction=True),
-        secret_row("LOCAL_URL", kind="template", references_cross_restriction=False),
+        secret_row("DB_URL", kind="template", references_cross_protection=True),
+        secret_row("LOCAL_URL", kind="template", references_cross_protection=False),
         secret_row(
             "PROD_URL",
             kind="template",
             origin="include",
             source={"environment_ref": PROD_REF, "path": "/shared"},
-            references_cross_restriction=True,
+            references_cross_protection=True,
         ),
         secret_row("API_KEY"),
     ]
-    token.listed_includes = [include_row(PROD_REF, "/shared", 1, crosses_restriction=True)]
+    token.listed_includes = [include_row(PROD_REF, "/shared", 1, crosses_protection=True)]
 
     result = invoke("list", *SELECT)
 
@@ -535,9 +535,9 @@ def test_list_marks_secrets_whose_reads_fail_across_the_restricted_boundary(
         for line in result.stdout.splitlines()
         if one_line(line).split()[:1] in (["DB_URL"], ["LOCAL_URL"], ["PROD_URL"], ["API_KEY"])
     }
-    assert "blocked: a reference crosses the restricted boundary" in rows["DB_URL"]
+    assert "blocked: a reference crosses the protected boundary" in rows["DB_URL"]
     # The include is refused first, so the row names it rather than the references.
-    assert "blocked: its include crosses the restricted boundary" in rows["PROD_URL"]
+    assert "blocked: its include crosses the protected boundary" in rows["PROD_URL"]
     assert "a reference crosses" not in rows["PROD_URL"]
     assert "blocked" not in rows["LOCAL_URL"]
     assert "blocked" not in rows["API_KEY"]
@@ -553,7 +553,7 @@ def test_list_without_blocked_secrets_has_no_blocked_note(composed: FakeSecretsA
 
 def test_list_json_carries_the_reference_crossing(token: FakeSecretsApi) -> None:
     token.listed_secrets = [
-        secret_row("DB_URL", kind="template", references_cross_restriction=True),
+        secret_row("DB_URL", kind="template", references_cross_protection=True),
         secret_row("API_KEY"),
     ]
 
@@ -561,8 +561,8 @@ def test_list_json_carries_the_reference_crossing(token: FakeSecretsApi) -> None
 
     assert result.exit_code == 0, result.output
     shown = {item["key"]: item for item in stdout_json(result)["secrets"]}
-    assert shown["DB_URL"]["references_cross_restriction"] is True
-    assert shown["API_KEY"]["references_cross_restriction"] is False
+    assert shown["DB_URL"]["references_cross_protection"] is True
+    assert shown["API_KEY"]["references_cross_protection"] is False
 
 
 def test_include_results_pass_on_the_keys_a_change_removes() -> None:
@@ -612,8 +612,8 @@ def test_list_json_names_sources_and_includes(composed: FakeSecretsApi) -> None:
             "path": "/",
             "position": 1,
             "source": {"environment": {"ref": STAGING_REF, "slug": "staging"}, "path": "/shared"},
-            "restricted": False,
-            "crosses_restriction": False,
+            "protected": False,
+            "crosses_protection": False,
             "keys_hidden": False,
         }
     ]
@@ -1126,7 +1126,7 @@ def test_include_usage_errors_exit_2_before_any_request(
 def test_include_list_shows_positions_sources_and_markers(token: FakeSecretsApi) -> None:
     token.listed_includes = [
         include_row(STAGING_REF, "/shared", 1, keys_hidden=True),
-        include_row(PROD_REF, "/shared", 2, crosses_restriction=True),
+        include_row(PROD_REF, "/shared", 2, crosses_protection=True),
         include_row(DEV_REF, "/other", 1, path="/api"),
     ]
 
@@ -1136,7 +1136,7 @@ def test_include_list_shows_positions_sources_and_markers(token: FakeSecretsApi)
     text = one_line(result.stdout)
     assert "POSITION SOURCE NOTE" in text
     assert "staging:/shared keys hidden" in text
-    assert "prod:/shared restricted; crosses the restricted boundary" in text
+    assert "prod:/shared protected; crosses the protected boundary" in text
     assert "/other" not in text
     assert one_line(result.stderr) == "-> Own keys win; later includes win over earlier ones."
 
@@ -1155,8 +1155,8 @@ def test_include_list_json(token: FakeSecretsApi) -> None:
             "path": "/",
             "position": 1,
             "source": {"environment": {"ref": STAGING_REF, "slug": "staging"}, "path": "/shared"},
-            "restricted": False,
-            "crosses_restriction": False,
+            "protected": False,
+            "crosses_protection": False,
             "keys_hidden": False,
         }
     ]
@@ -1228,7 +1228,7 @@ def describe(status: int, code: str, *, key: str | None = None, **details: objec
         ),
         (
             422,
-            "ReferenceCrossesRestriction",
+            "ReferenceCrossesProtection",
             "DB_URL",
             {
                 "ordinals": [0],
@@ -1244,7 +1244,7 @@ def describe(status: int, code: str, *, key: str | None = None, **details: objec
                     }
                 ],
             },
-            "References and includes never connect restricted and unrestricted environments "
+            "References and includes never connect protected and unprotected environments "
             "(staging, prod).",
         ),
         (

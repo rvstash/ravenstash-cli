@@ -371,6 +371,126 @@ def test_a_refused_exchange_waits_for_the_next_change(capsys) -> None:
     assert "The program keeps its values until the next change." in flat(capsys.readouterr().err)
 
 
+# ── permission in the browser ─────────────────────────────────────────────────
+
+
+@dataclass
+class StatusRoute:
+    """The status route of a permission request, as the client the watch uses."""
+
+    answers: list[str | Exception]
+    api_url: str = "https://api.example.test"
+    paths: list[str] = field(default_factory=list)
+
+    def poll(self, path: str, *, timeout: float) -> httpx.Response:
+        self.paths.append(path)
+        found = self.answers.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        until = "2026-12-23T15:32:00Z" if found == "allowed" else None
+        return httpx.Response(200, json={"status": found, "allowed_until": until})
+
+
+def needs_permission(**details: object) -> ApiError:
+    return ApiError(
+        403,
+        {
+            "code": "CliPermissionRequired",
+            "permission_code": "K7QF-2M9D",
+            "permission_url": "https://app.example.test/allow/K7QF-2M9D",
+            "environment_refs": [DEV_REF],
+            "actions": ["read"],
+            **details,
+        },
+    )
+
+
+def test_a_watch_never_waits_for_the_browser(capsys) -> None:
+    api = StubApi([listing(dev=8), listing(dev=8)])
+    api.client = StatusRoute(["pending", "allowed"])  # type: ignore[attr-defined]
+    checks = Checks(api, [needs_permission(), bundle({DEV_REF: 8}, ("A", "two"))])
+    watch = checks.watch(("A", "one"))
+    watch.context.environment = "dev"
+
+    assert watch.api.asks_permission is False
+    assert watch.check() is None
+    shown = capsys.readouterr()
+    assert shown.out == ""
+    assert "reading them needs your permission in the browser" in flat(shown.err)
+    assert (
+        "dev is a protected environment. Allow this device to read it: "
+        "https://app.example.test/allow/K7QF-2M9D\n"
+    ) in shown.err
+    # Not answered yet: one status request, no values and no revisions.
+    assert watch.check() is None
+    assert (checks.read_count, api.calls) == (1, 1)
+    assert capsys.readouterr().err == ""
+
+    child = watch.check()
+
+    assert child is not None and child.variables == {"A": "two"}
+    assert "Allowed until" in capsys.readouterr().err
+    assert watch.delay == 10.0
+    assert api.client.paths == ["/v0/platform/auth/cli-permissions/K7QF-2M9D"] * 2  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        ("denied", "The request was denied in the browser."),
+        ("expired", "The request expired before anyone allowed it."),
+        (ApiError(404, {"code": "NotFound"}), "The request expired before anyone allowed it."),
+        ("ended", "The permission was ended in the browser."),
+        (ApiError(401, {"code": "Unauthorized"}), "Your sign-in is no longer valid"),
+    ],
+)
+def test_a_permission_that_is_over_waits_for_the_next_change(
+    capsys, answer: str | Exception, message: str
+) -> None:
+    api = StubApi([listing(dev=8), listing(dev=8), listing(dev=9)])
+    api.client = StatusRoute([answer])  # type: ignore[attr-defined]
+    checks = Checks(api, [needs_permission(), bundle({DEV_REF: 9}, ("A", "three"))])
+    watch = checks.watch(("A", "one"))
+
+    assert [watch.check(), watch.check(), watch.check()] == [None, None, None]
+    shown = flat(capsys.readouterr().err)
+    assert message in shown
+    assert "The program keeps its values until the next change." in shown
+    assert checks.read_count == 1
+
+    child = watch.check()
+
+    assert child is not None and child.variables == {"A": "three"}
+
+
+def test_a_permission_status_that_cannot_be_read_is_asked_again(capsys) -> None:
+    api = StubApi([listing(dev=8), listing(dev=8)])
+    api.client = StatusRoute(  # type: ignore[attr-defined]
+        [httpx.ConnectError("down"), ApiError(503, {"code": "ServiceBusy"}), "allowed"]
+    )
+    checks = Checks(api, [needs_permission(), bundle({DEV_REF: 8}, ("A", "two"))])
+    watch = checks.watch(("A", "one"))
+
+    assert [watch.check(), watch.check(), watch.check()] == [None, None, None]
+    assert watch.delay == 20.0
+    child = watch.check()
+
+    assert child is not None and child.variables == {"A": "two"}
+
+
+def test_a_permission_page_that_is_not_ours_is_not_shown(capsys) -> None:
+    refusal = needs_permission(permission_url="https://evil.test/allow/K7QF-2M9D")
+    api = StubApi([listing(dev=8), listing(dev=8)])
+    api.client = StatusRoute([])  # type: ignore[attr-defined]
+    checks = Checks(api, [refusal])
+    watch = checks.watch(("A", "one"))
+
+    assert [watch.check(), watch.check()] == [None, None]
+    shown = flat(capsys.readouterr().err)
+    assert "evil.test" not in shown
+    assert "The program keeps its values until the next change." in shown
+
+
 def test_failing_checks_back_off_up_to_five_minutes() -> None:
     failure = httpx.ConnectError("refused")
     checks = Checks(StubApi([failure] * 8 + [listing(dev=7)]), reads=[])

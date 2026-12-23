@@ -40,6 +40,9 @@ DEV_REF = "se_4nhx8r2w"
 STAGING_REF = "se_6pjt3v5c"
 PROD_REF = "se_8rkw2n4z"
 NAMESPACE = {"ref": "in_abcdefgh", "name": "platform"}
+PERMISSION_CODE = "K7QF-2M9D"
+# The routes that read or change values, which a protected environment can ask about.
+VALUE_ROUTES = {"bundle", "versions/value", "change-sets"}
 
 ENVIRONMENT_VARIABLES = (
     "RVS_TOKEN",
@@ -62,13 +65,17 @@ ENVIRONMENT_VARIABLES = (
 )
 
 
-def environment(ref: str, slug: str, tier: str, *, restricted: bool = False) -> dict[str, Any]:
+def environment(
+    ref: str, slug: str, tier: str, *, protected: bool = False, cli_access: str = "ask"
+) -> dict[str, Any]:
     return {
         "ref": ref,
         "slug": slug,
         "name": slug.title(),
         "tier": tier,
-        "restricted": restricted,
+        "protected": protected,
+        "cli_access": cli_access,
+        "confirmation_window_seconds": 3600,
         "position": 1,
         "revision": 3,
     }
@@ -267,7 +274,7 @@ def public_change_set(request: httpx.Request, reply: httpx.Response) -> httpx.Re
 ENVIRONMENTS = [
     environment(DEV_REF, "dev", "development"),
     environment(STAGING_REF, "staging", "staging"),
-    environment(PROD_REF, "prod", "production", restricted=True),
+    environment(PROD_REF, "prod", "production", protected=True, cli_access="block"),
 ]
 
 
@@ -294,9 +301,9 @@ def resolved(credential_kind: str = "personal_pat") -> dict[str, Any]:
                 },
                 "access": {
                     "metadata_read": True,
-                    "value_read": not item["restricted"],
-                    "value_write": not item["restricted"],
-                    "blocked_for_session": item["restricted"],
+                    "value_read": not item["protected"],
+                    "value_write": not item["protected"],
+                    "blocked_for_session": item["cli_access"] == "block",
                     "credential_expiry_ok": None,
                 },
             }
@@ -379,7 +386,9 @@ def bundle_answer(
             "slug": dev["slug"],
             "name": dev["name"],
             "tier": dev["tier"],
-            "restricted": dev["restricted"],
+            "protected": dev["protected"],
+            "cli_access": dev["cli_access"],
+            "confirmation_window_seconds": dev["confirmation_window_seconds"],
         },
         "environments": [],
         "revision": {dev["ref"]: revision},
@@ -454,6 +463,12 @@ class FakeSecretsApi:
         self.listing_page_size: int | None = None
         self.snapshot_changes = 0
         self.poll_after_seconds = 0
+        # While set, reading or changing values answers 403 CliPermissionRequired
+        # with these details. The status route gives the statuses in turn, the last
+        # one again and again; ``allowed`` lets values through.
+        self.permission: dict[str, Any] | None = None
+        self.permission_statuses: list[str | httpx.Response | Exception] = ["pending"]
+        self.permission_polls = 0
 
     def secrets_requests(self) -> list[httpx.Request]:
         return [r for r in self.requests if r.url.path.startswith("/v0/secrets/")]
@@ -466,6 +481,12 @@ class FakeSecretsApi:
         path = request.url.path
         if path == "/v0/platform/auth/workload/exchange":
             return self._exchange()
+        if request.method == "GET" and path.startswith("/v0/platform/auth/cli-permissions/"):
+            return self._permission_status(path.rsplit("/", 1)[-1])
+        if self.permission is not None and path.removeprefix("/v0/secrets/") in VALUE_ROUTES:
+            return api_error(
+                403, "CliPermissionRequired", "The environment is protected.", **self.permission
+            )
         if request.method == "GET" and path == "/v0/secrets/meta" and not self.meta_replies:
             # Served from composition_enabled; queued replies are for the requests after it.
             features = ["composition"] if self.composition_enabled else []
@@ -534,6 +555,45 @@ class FakeSecretsApi:
         if request.method == "POST" and path.endswith("/revert"):
             return self._revert(path.split("/")[-2], json.loads(request.content))
         raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    # ── permission in the browser ─────────────────────────────────────────────
+
+    def ask_permission(self, *statuses: str | httpx.Response | Exception, **details: Any) -> None:
+        """Refuse values until the status route answers ``allowed``."""
+        self.permission = {
+            "permission_code": PERMISSION_CODE,
+            "permission_url": f"https://app.example.test/allow/{PERMISSION_CODE}",
+            "expires_at": "2026-12-23T14:42:00Z",
+            "poll_interval_seconds": 2,
+            "window_seconds": 3600,
+            "environment_refs": [DEV_REF],
+            "actions": ["read"],
+            **details,
+        }
+        self.permission_statuses = list(statuses)
+
+    def _permission_status(self, code: str) -> httpx.Response:
+        assert self.permission is not None and code == self.permission["permission_code"]
+        self.permission_polls += 1
+        found = self.permission_statuses[0]
+        if len(self.permission_statuses) > 1:
+            self.permission_statuses.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        if isinstance(found, httpx.Response):
+            return found
+        expires_at = self.permission["expires_at"]
+        if found == "allowed":
+            self.permission = None
+        return httpx.Response(
+            200,
+            json={
+                "code": code,
+                "status": found,
+                "expires_at": expires_at,
+                "allowed_until": "2026-12-23T15:32:00Z" if found == "allowed" else None,
+            },
+        )
 
     # ── change sets ───────────────────────────────────────────────────────────
 
@@ -875,8 +935,8 @@ class FakeSecretsApi:
         answer = resolved(self.credential_kind)
         answer["project"]["name"] = body["name"]
         for entry in answer["environments"]:
-            restricted = entry["environment"]["restricted"]
-            entry["access"]["value_read"] = entry["access"]["value_write"] = not restricted
+            protected = entry["environment"]["protected"]
+            entry["access"]["value_read"] = entry["access"]["value_write"] = not protected
         answer["replayed"] = False
         return httpx.Response(201, json=answer)
 
@@ -885,7 +945,7 @@ class FakeSecretsApi:
         assert isinstance(body.get("idempotency_key"), str) and len(body["idempotency_key"]) == 36
         self.created.append(body)
         created = environment(
-            "se_q2345678", body["slug"], body["tier"], restricted=body["tier"] == "production"
+            "se_q2345678", body["slug"], body["tier"], protected=body["tier"] == "production"
         )
         created["name"] = body["name"]
         return httpx.Response(201, json={"environment": created, "replayed": False})

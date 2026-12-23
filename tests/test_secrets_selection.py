@@ -483,7 +483,7 @@ def test_a_declined_link_is_not_recorded(
     assert trust.load() == []
 
 
-def test_a_link_to_a_restricted_environment_is_refused_before_asking(
+def test_a_link_to_a_protected_environment_is_refused_before_asking(
     monkeypatch, fake_api: FakeSecretsApi, secrets_home: Path, asked: Questions
 ) -> None:
     write_profile(PROFILE_ACCOUNT)
@@ -492,7 +492,7 @@ def test_a_link_to_a_restricted_environment_is_refused_before_asking(
 
     error = refused(open_here)
 
-    assert error.code == "LinkedEnvironmentRestricted"
+    assert error.code == "LinkedEnvironmentProtected"
     assert asked == []
 
 

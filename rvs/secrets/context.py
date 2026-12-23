@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import typer
 
 from ..identity import COMMAND
-from .errors import LINKED_ENVIRONMENT_RESTRICTED, NOT_FOUND, ErrorContext, SecretsError
+from .errors import LINKED_ENVIRONMENT_PROTECTED, NOT_FOUND, ErrorContext, SecretsError
 
 
 if TYPE_CHECKING:
@@ -184,18 +184,18 @@ def note_renamed_caches(link: Link, resolved: dict, entry: dict) -> None:
 
 
 def linked_entry(context: ErrorContext, link: Link, resolved: dict) -> dict:
-    """Return the linked environment's entry; a link never selects a restricted one."""
-    from .errors import linked_environment_restricted
+    """Return the linked environment's entry; a link never selects a protected one."""
+    from .errors import linked_environment_protected
 
     entry = find_environment(resolved, link.environment)
     if entry is None:
         raise missing_environment(link.environment, resolved)
     environment = environment_of(entry)
     context.environment = environment.get("slug") or link.environment
-    if environment.get("restricted"):
+    if environment.get("protected"):
         raise SecretsError(
-            linked_environment_restricted(str(context.environment)),
-            code=LINKED_ENVIRONMENT_RESTRICTED,
+            linked_environment_protected(str(context.environment)),
+            code=LINKED_ENVIRONMENT_PROTECTED,
         )
     return entry
 
@@ -285,7 +285,7 @@ def connect(
     if acting.name:
         context.account = acting.name
     context.account_ref = acting.ref
-    return SecretsApi.for_profile(credential.profile, account_ref=acting.ref)
+    return SecretsApi.for_profile(credential.profile, account_ref=acting.ref, context=context)
 
 
 def open_selection(
