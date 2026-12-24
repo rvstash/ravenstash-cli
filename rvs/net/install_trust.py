@@ -20,9 +20,10 @@ written anywhere, and a package manager is only ever pointed at a checked copy.
   every release archive. Arch installs read their version from it; archive
   installs also check the archive against it.
 
-The repository keys do not exist yet, so all three are empty, and an install
-that needs one stops with ``NetKeyNotPinned`` before it downloads anything.
-When the keys exist, their owner publishes the OpenPGP fingerprint and the
+No key is pinned yet: the repository keys do not exist, and the release root keys
+wait for the first published release. All three are empty, and an install that
+needs one stops with ``NetKeyNotPinned`` before it downloads anything. When the
+repository keys exist, their owner publishes the OpenPGP fingerprint and the
 SHA-256 of the Alpine key, and pins them here with the root keys.
 """
 

@@ -1000,12 +1000,75 @@ def test_an_installed_package_is_found(monkeypatch, tmp_path, sys, answers, foun
     assert install_plan.installed(sys) == found
 
 
-def test_an_archive_install_is_found_by_its_daemon(monkeypatch, tmp_path) -> None:
-    daemon = tmp_path / "rvs-netd"
-    daemon.write_text("", encoding="utf-8")
+def test_an_archive_install_counts_once_all_it_needs_is_there(monkeypatch, tmp_path) -> None:
+    daemon, client, unit = (tmp_path / name for name in ("rvs-netd", "rvs-net", "unit"))
     monkeypatch.setattr(install_plan, "DAEMON_PATHS", (str(daemon),))
+    monkeypatch.setattr(install_plan, "SYSTEM_DIRECTORIES", (str(tmp_path),))
+    monkeypatch.setattr(install_plan, "SERVICE_PATHS", {"systemd": (str(unit),)})
     queries(monkeypatch, {})
-    assert install_plan.installed(system()) == install_plan.Installed("archive", None, False)
+    whole = install_plan.Installed("archive", None, False)
+
+    # An install that stopped after any of its files starts over.
+    assert install_plan.installed(system()) is None
+    daemon.write_text("", encoding="utf-8")
+    assert install_plan.installed(system()) is None
+    client.write_text("", encoding="utf-8")
+    client.chmod(0o755)
+    assert install_plan.installed(system()) is None
+    assert install_plan.installed(system(service=None)) == whole
+    unit.write_text("", encoding="utf-8")
+    assert install_plan.installed(system()) == whole
+
+
+RUNS = {
+    "is-enabled rvs-netd": (0, "enabled\n"),
+    "is-active rvs-netd": (0, "active\n"),
+    "show default": (0, "             rvs-netd | default\n                 sshd | default\n"),
+    "rvs-netd status": (0, " * status: started\n"),
+}
+START = "systemctl enable --now rvs-netd"
+OPERATOR = "rvs-net set --operator=ada"
+UNLESS = "   (only if no operator is set)"
+
+
+@pytest.mark.parametrize(
+    ("sys", "answers", "wanted"),
+    [
+        pytest.param(
+            system(), {**RUNS, "debug prefs": (0, '{"OperatorUser": "bob"}')}, [], id="ok"
+        ),
+        pytest.param(system(), {**RUNS, "debug prefs": (0, "{}")}, [OPERATOR], id="no-operator"),
+        pytest.param(system(), {**RUNS, "debug prefs": (0, "?")}, [], id="unreadable"),
+        pytest.param(system(), {**RUNS, "debug prefs": (1, "")}, [], id="no-answer"),
+        pytest.param(system(user=None), {**RUNS, "debug prefs": (0, "{}")}, [], id="no-user"),
+        pytest.param(system(), {}, [START, OPERATOR + UNLESS], id="stopped"),
+        pytest.param(
+            system(),
+            {**RUNS, "is-enabled rvs-netd": (1, "disabled\n")},
+            [START, OPERATOR + UNLESS],
+            id="not-at-boot",
+        ),
+        pytest.param(system(service=None), {}, [], id="container"),
+        pytest.param(
+            system(ALPINE, service="openrc"),
+            {**RUNS, "debug prefs": (0, '{"OperatorUser": "bob"}')},
+            [],
+            id="openrc",
+        ),
+        pytest.param(
+            system(ALPINE, service="openrc", user=None),
+            {**RUNS, "show default": (0, "                 sshd | default\n")},
+            ["rc-update add rvs-netd default", "rc-service rvs-netd start"],
+            id="openrc-not-at-boot",
+        ),
+    ],
+)
+def test_the_steps_an_installed_client_still_needs(monkeypatch, sys, answers, wanted) -> None:
+    monkeypatch.setattr(
+        install_plan, "_query", lambda argv: answers.get(" ".join(argv[1:]), (1, ""))
+    )
+    found = install_plan.missing_steps(sys)
+    assert [install_plan.step_lines(step, sudo=False)[0] for step in found] == wanted
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a shell script as the package tool")
@@ -1083,6 +1146,7 @@ class Host:
         monkeypatch.setattr(install_plan, "detect_system", lambda: sys)
         monkeypatch.setattr(install_plan, "DAEMON_PATHS", (str(tmp_path / "no-daemon"),))
         monkeypatch.setattr(install_plan, "_query", lambda argv: (1, ""))
+        monkeypatch.setattr(install_plan, "missing_steps", lambda _system: [])
         monkeypatch.setattr(
             install_plan,
             "system_program",
@@ -1260,6 +1324,59 @@ def test_an_installed_client_as_json(net_env, host, monkeypatch) -> None:
     data = json.loads(result.stdout)
     assert data["installed"] == {"method": "apt", "version": "0.2.0-1", "tray": True}
     assert any("--only-upgrade" in line for line in data["upgrade"])
+    assert data["steps"] == []
+
+
+def test_installing_again_finishes_what_a_failed_step_left_undone(
+    net_env, host, pinned, monkeypatch
+) -> None:
+    machine = host()
+    serve(net_env, {KEYRING_URL: KEYRING})
+    # The package is installed, then its service does not start.
+    machine.exit_codes[5] = ChildStatus(exit_code=1)
+    failed = net_env.invoke("install", "--yes")
+    assert failed.exit_code == 1
+    assert "Step 5 failed: sudo systemctl enable --now rvs-netd" in failed.stderr
+    assert "then run rvs net install again" in failed.stderr
+
+    machine.runs.clear()
+    machine.exit_codes.clear()
+    queries(monkeypatch, {"rvs-net": (0, "ii  0.2.0-1")})
+    steps = [Run(("systemctl", "enable", "--now", "rvs-netd")), Run(("rvs-net", "set"), None, True)]
+    monkeypatch.setattr(install_plan, "missing_steps", lambda _system: steps)
+
+    shown = net_env.invoke("install", "--dry-run", root_json=True)
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.stdout)["steps"] == [
+        {"run": ["sudo", "systemctl", "enable", "--now", "rvs-netd"]},
+        {"run": ["sudo", "rvs-net", "set"], "unless_operator": True},
+    ]
+    refused = net_env.invoke("install")
+    assert refused.exit_code == 1
+    assert "pass --yes" in refused.stderr
+    net_env.interactive()
+    declined = net_env.invoke("install", input="n\n")
+    assert declined.exit_code == 1
+    assert "Nothing was changed." in declined.stderr
+    assert machine.runs == []
+
+    finished = net_env.invoke("install", input="y\n")
+
+    assert finished.exit_code == 0, finished.output
+    assert "Its installation is not finished." in finished.stdout
+    assert "Run these steps?" in finished.stderr
+    assert machine.runs == [
+        ["/usr/bin/sudo", "/usr/bin/systemctl", "enable", "--now", "rvs-netd"],
+        ["/usr/bin/sudo", "/usr/bin/rvs-net", "set"],
+    ]
+
+    # An operator that the client had before its service stopped stays.
+    machine.runs.clear()
+    monkeypatch.setattr(install_plan, "operator", lambda: "bob")
+    kept = net_env.invoke("install", "--yes")
+    assert kept.exit_code == 0, kept.output
+    assert "bob is the operator already" in kept.stderr
+    assert len(machine.runs) == 1
 
 
 def test_install_needs_a_confirmation(net_env, host, pinned) -> None:

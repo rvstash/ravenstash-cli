@@ -18,6 +18,7 @@ there and supports the architecture, and the archive otherwise.
 """
 
 import getpass
+import json
 import os
 import re
 import shlex
@@ -90,6 +91,14 @@ _FOREGROUND = (
 )
 # Where an install from the release archive, or by hand, puts the daemon.
 DAEMON_PATHS = (f"/usr/sbin/{DAEMON}", f"/usr/bin/{DAEMON}", f"/usr/local/sbin/{DAEMON}")
+# Where the daemon's service file may be, by service manager.
+SERVICE_PATHS = {
+    "systemd": tuple(
+        f"{directory}/{DAEMON}.service"
+        for directory in ("/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system")
+    ),
+    "openrc": (f"/etc/init.d/{DAEMON}",),
+}
 # The program that tells whether a method's package is installed.
 _QUERY_TOOL = {"apt": "dpkg-query", "dnf": "rpm", "zypper": "rpm", "apk": "apk", "pacman": "pacman"}
 
@@ -324,10 +333,15 @@ class Fetch:
 
 @dataclass(frozen=True)
 class Run:
-    """A command run as root. ``unless_exists`` skips it when that path exists."""
+    """A command run as root.
+
+    ``unless_exists`` skips it when that path exists, and ``unless_operator``
+    when the client has an operator already.
+    """
 
     argv: tuple[str | Staged, ...]
     unless_exists: str | None = None
+    unless_operator: bool = False
 
 
 @dataclass(frozen=True)
@@ -528,25 +542,39 @@ def archive_files(kind: str) -> list[str]:
     return [CLIENT, DAEMON, *units, f"systemd/{DAEMON}.defaults"]
 
 
-def _start_steps(plan: Plan) -> None:
-    sudo = "" if plan.system.root else "sudo "
-    if plan.system.service == "systemd":
-        plan.steps.append(Run(("systemctl", "enable", "--now", DAEMON)))
-    elif plan.system.service == "openrc":
-        plan.steps += [
+def _service_steps(system: System) -> list[Step]:
+    """The steps that start the daemon, now and with the system."""
+    if system.service == "systemd":
+        return [Run(("systemctl", "enable", "--now", DAEMON))]
+    if system.service == "openrc":
+        return [
             Run(("rc-update", "add", DAEMON, "default")),
             Run(("rc-service", DAEMON, "start")),
         ]
-    else:
+    return []
+
+
+def _operator_steps(system: System, *, unless_operator: bool = False) -> list[Step]:
+    """The step that lets the person who installs the client manage it, when there is one."""
+    if not system.service or not system.user:
+        return []
+    command = (CLIENT, "set", f"--operator={system.user}")
+    return [Run(command, unless_operator=unless_operator)]
+
+
+def _start_steps(plan: Plan) -> None:
+    sudo = "" if plan.system.root else "sudo "
+    plan.steps += _service_steps(plan.system)
+    if not plan.system.service:
         plan.notes.append(
             f"No running systemd or OpenRC was found, so {DAEMON} was not started. Start it "
             f"with the service manager when it runs, or in the foreground: {sudo}{_FOREGROUND}"
         )
     # Without an operator only root may change the device: `net up` run by the
     # person who installed the client would fail, and so would the tray.
-    if plan.system.service and plan.system.user:
-        plan.steps.append(Run((CLIENT, "set", f"--operator={plan.system.user}")))
-    else:
+    operator = _operator_steps(plan.system)
+    plan.steps += operator
+    if not operator:
         plan.notes.append(
             f"Let a user other than root manage Private Networks: {sudo}rvs-net set --operator=USER"
         )
@@ -603,10 +631,35 @@ def step_lines(step: Step, *, sudo: bool) -> list[str]:
         line = prefix + command_text(step.argv)
         if step.unless_exists:
             line += f"   (only if {step.unless_exists} does not exist)"
+        if step.unless_operator:
+            line += "   (only if no operator is set)"
         return [line]
     if isinstance(step, Write):
         return [f"Write {step.path}:", *(f"  {line}" for line in step.content.splitlines())]
     return [f"Add to {step.path} (in place of an earlier Private Networks line):", f"  {step.line}"]
+
+
+def _numbered(steps: Sequence[Step], *, sudo: bool) -> list[str]:
+    lines = []
+    for number, step in enumerate(steps, start=1):
+        first, *rest = step_lines(step, sudo=sudo)
+        lines.append(f"  {number}. {first}")
+        lines += [f"     {line}" for line in rest]
+    return lines
+
+
+def missing_lines(system: System, steps: Sequence[Step]) -> list[str]:
+    """The steps an installed client still needs, as text."""
+    who = "as root" if system.root else "as root, through sudo"
+    return [
+        f"Its installation is not finished. To finish it, {identity.COMMAND} runs, {who}:",
+        *_numbered(steps, sudo=not system.root),
+    ]
+
+
+def steps_json(system: System, steps: Sequence[Step]) -> list[dict[str, Any]]:
+    """Privileged steps as JSON objects."""
+    return [_step_json(step, sudo=not system.root) for step in steps]
 
 
 def plan_lines(plan: Plan, *, next_steps: bool = False) -> list[str]:
@@ -629,11 +682,7 @@ def plan_lines(plan: Plan, *, next_steps: bool = False) -> list[str]:
     for number, fetch in enumerate(plan.fetches, start=1):
         lines += [f"  {number}. {fetch.url}", f"     {fetch.check}"]
     who = "as root" if system.root else "as root, through sudo"
-    lines += ["", f"Then it runs, {who}:"]
-    for number, step in enumerate(plan.steps, start=1):
-        first, *rest = step_lines(step, sudo=not system.root)
-        lines.append(f"  {number}. {first}")
-        lines += [f"     {line}" for line in rest]
+    lines += ["", f"Then it runs, {who}:", *_numbered(plan.steps, sudo=not system.root)]
     if plan.version is None and plan.method in {"pacman", "archive"}:
         lines += [
             "",
@@ -650,6 +699,8 @@ def _step_json(step: Step, *, sudo: bool) -> dict[str, Any]:
         item: dict[str, Any] = {"run": ["sudo", *command] if sudo else command}
         if step.unless_exists:
             item["unless_exists"] = step.unless_exists
+        if step.unless_operator:
+            item["unless_operator"] = True
         return item
     if isinstance(step, Write):
         return {"write": step.path, "content": step.content}
@@ -674,7 +725,7 @@ def plan_json(plan: Plan, missing_keys: Sequence[str] = ()) -> dict[str, Any]:
         "packages_url": plan.base,
         "reason": plan.reason,
         "downloads": [{"url": fetch.url, "check": fetch.check} for fetch in plan.fetches],
-        "steps": [_step_json(step, sudo=not system.root) for step in plan.steps],
+        "steps": steps_json(system, plan.steps),
         "next": plan.notes,
         "missing_keys": list(missing_keys),
     }
@@ -733,8 +784,56 @@ def _package_version(method: str, package: str) -> tuple[bool, str | None]:
     return status == 0, words[1] if len(words) == 2 else None
 
 
+def _files_installed(system: System) -> bool:
+    """Whether the client is here without a package, with every file it needs to run.
+
+    An install from the archive that stopped partway does not count: installing
+    again copies every file.
+    """
+    services = SERVICE_PATHS.get(system.service or "", ())
+    return (
+        any(os.path.exists(path) for path in DAEMON_PATHS)
+        and system_program(CLIENT) is not None
+        and (not services or any(os.path.exists(path) for path in services))
+    )
+
+
+def operator() -> str | None:
+    """The user other than root who may manage the client: ``""`` for none, ``None`` if unknown."""
+    status, answer = _query([CLIENT, "debug", "prefs"])
+    try:
+        prefs = json.loads(answer) if status == 0 else None
+    except ValueError:
+        return None
+    # The client leaves an empty name out.
+    return str(prefs.get("OperatorUser") or "") if isinstance(prefs, dict) else None
+
+
+def _service_runs(system: System) -> bool:
+    """Whether the daemon runs, and starts with the system."""
+    if system.service == "systemd":
+        checks = [["systemctl", "is-enabled", DAEMON], ["systemctl", "is-active", DAEMON]]
+        return all(_query(check)[0] == 0 for check in checks)
+    status, services = _query(["rc-update", "show", "default"])
+    enabled = status == 0 and any(
+        line.partition("|")[0].strip() == DAEMON for line in services.splitlines()
+    )
+    return enabled and _query(["rc-service", DAEMON, "status"])[0] == 0
+
+
+def missing_steps(system: System) -> list[Step]:
+    """The steps after the installation itself that an installed client still needs."""
+    if not system.service:
+        return []
+    if not _service_runs(system):
+        # Without its service the client cannot say whether it has an operator:
+        # that step checks once the service runs.
+        return [*_service_steps(system), *_operator_steps(system, unless_operator=True)]
+    return _operator_steps(system) if operator() == "" else []
+
+
 def installed(system: System) -> Installed | None:
-    """The installed Private Networks client, if any: by package, else by its daemon's file."""
+    """The installed Private Networks client, if any: by package, else by its files."""
     for method, tool in _QUERY_TOOL.items():
         if tool not in system.tools or (tool == "rpm" and method not in system.tools):
             continue
@@ -742,10 +841,7 @@ def installed(system: System) -> Installed | None:
         if found:
             tray, _ = _package_version(method, identity.NET_TRAY_PACKAGE)
             return Installed(method, version, tray)
-    for path in DAEMON_PATHS:
-        if os.path.exists(path):
-            return Installed("archive", None, False)
-    return None
+    return Installed("archive", None, False) if _files_installed(system) else None
 
 
 def upgrade_lines(
@@ -811,11 +907,15 @@ __all__ = [
     "command_text",
     "detect_system",
     "installed",
+    "missing_lines",
+    "missing_steps",
+    "operator",
     "plan_json",
     "plan_lines",
     "read_os_release",
     "service_manager",
     "step_lines",
+    "steps_json",
     "system_program",
     "upgrade_lines",
 ]

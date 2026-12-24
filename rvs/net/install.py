@@ -36,6 +36,7 @@ def net_install(
     repository with its key (checked against the key this CLI pins), installs the
     packages, and enables and starts rvs-netd. Shows every step that runs as root
     and asks first; --yes runs them without asking, --dry-run only shows them.
+    On a device with the client, only finishes what an earlier install left undone.
     Then join a network with the `net up` command.
     """
     from . import installer

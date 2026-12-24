@@ -9,7 +9,8 @@ what it found, asks, and runs the privileged steps: as root, through ``sudo``
 when rvs is not root. Each step is one command, never a downloaded script, and a file written as
 root is copied from the staging directory with ``install -m``. A step that fails
 stops the install; the steps before it stay done, and running the command again
-repeats them.
+finishes it: from the start, or, once the client is installed, with the steps
+that start its service and name its operator.
 
 On Windows and macOS the command says how to install the client there and exits 1.
 """
@@ -39,13 +40,14 @@ from .install_plan import (
     Plan,
     Run,
     Staged,
+    Step,
     System,
     Write,
 )
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from .install_trust import ChannelManifest
 
@@ -256,14 +258,17 @@ def _failed(number: int, text: str, status: ChildStatus) -> NoReturn:
     )
 
 
-def run_steps(plan: Plan, staging: Path) -> None:
-    """Run the privileged steps in order; stop at the first that fails."""
-    sudo = _sudo(plan.system)
+def run_steps(system: System, steps: Sequence[Step], staging: Path) -> None:
+    """Run privileged steps in order; stop at the first that fails."""
+    sudo = _sudo(system)
     environment = _environment()
-    for number, step in enumerate(plan.steps, start=1):
+    for number, step in enumerate(steps, start=1):
         text = install_plan.step_lines(step, sudo=sudo is not None)[0]
         if isinstance(step, Run) and step.unless_exists and _exists(step.unless_exists):
             output.note(f"Step {number}: {step.unless_exists} exists; keeping it.")
+            continue
+        if isinstance(step, Run) and step.unless_operator and (user := install_plan.operator()):
+            output.note(f"Step {number}: {user} is the operator already; keeping it.")
             continue
         argv = _argv(step, staging, number)
         program = install_plan.system_program(argv[0])
@@ -306,18 +311,47 @@ def show(plan: Plan, missing_keys: list[str] | None = None, *, dry_run: bool = F
 
 
 def _report_installed(
-    system: System, found: install_plan.Installed, *, base: str, track: str, tray: bool
+    system: System,
+    found: install_plan.Installed,
+    missing: Sequence[Step],
+    *,
+    base: str,
+    track: str,
+    tray: bool,
 ) -> None:
     lines = install_plan.upgrade_lines(system, found, base=base, track=track, tray=tray)
     if output.is_json():
         installed = {"method": found.method, "version": found.version, "tray": found.tray}
-        render.print_json({"installed": installed, "upgrade": lines})
+        steps = install_plan.steps_json(system, missing)
+        render.print_json({"installed": installed, "upgrade": lines, "steps": steps})
         return
     how = "the release archive" if found.method == "archive" else found.method
     version = f" {found.version}" if found.version else ""
     output.success(f"The Private Networks client{version} is already installed, with {how}.")
     for line in lines:
         output.info(line)
+    if missing:
+        for line in install_plan.missing_lines(system, missing):
+            output.console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+
+def _finish(system: System, steps: Sequence[Step], *, yes: bool) -> None:
+    """Run the steps an installed client still needs, once confirmed."""
+    _sudo(system)
+    ask = should_ask(
+        yes=yes,
+        refusal=(
+            "Finishing the installation of the Private Networks client needs confirmation; "
+            "pass --yes to confirm without a terminal."
+        ),
+    )
+    if ask and not typer.confirm("Run these steps?", default=False, err=True):
+        output.note("Nothing was changed.")
+        raise typer.Exit(1)
+    with staging_directory() as staging:
+        run_steps(system, steps, staging)
+    output.success("The installation of the Private Networks client is finished.")
+    output.info(f"Then join a private network: {identity.COMMAND} net up")
 
 
 def install(*, track: str, tray: bool, method: str, dry_run: bool, yes: bool) -> None:
@@ -329,7 +363,10 @@ def install(*, track: str, tray: bool, method: str, dry_run: bool, yes: bool) ->
     install_plan.check_platform(system)
     found_install = install_plan.installed(system)
     if found_install is not None:
-        _report_installed(system, found_install, base=base, track=track, tray=tray)
+        steps = install_plan.missing_steps(system)
+        _report_installed(system, found_install, steps, base=base, track=track, tray=tray)
+        if steps and not dry_run:
+            _finish(system, steps, yes=yes)
         return
     selected: MethodChoice = install_plan.choose_method(system, method)
     plan = install_plan.build_plan(system, selected, track=track, tray=tray, base=base)
@@ -370,7 +407,7 @@ def install(*, track: str, tray: bool, method: str, dry_run: bool, yes: bool) ->
             raise typer.Exit(1)
         if plan.service_files is not None:
             fetch_archive(plan, found, staging, plan.service_files)
-        run_steps(plan, staging)
+        run_steps(system, plan.steps, staging)
     output.success("Installed the Private Networks client.")
     for note in plan.notes:
         output.info(note)
