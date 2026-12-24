@@ -33,6 +33,8 @@ from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+import typer
+
 from .. import config as cfg_mod
 from .. import output
 from ..identity import COMMAND
@@ -411,6 +413,14 @@ def setup_git(hosts: Sequence[str], *, unset: bool, profile: str | None) -> Setu
     )
 
 
+def undo_command(profile: str) -> str:
+    """The command that takes *profile*'s entries out of git's configuration again."""
+    command = f"{COMMAND} auth setup-git --unset"
+    if profile != cfg_mod.current_profile_name(cfg_mod.load()):
+        command += f" --profile {profile}"
+    return command
+
+
 def report(result: SetupResult) -> None:
     if output.is_json():
         print_json(result.payload())
@@ -419,5 +429,70 @@ def report(result: SetupResult) -> None:
         output.warn(warning)
     if result.unset:
         output.success(f"Removed the {COMMAND} credential helper for {result.display()}.")
+        output.info(
+            "git signs in there as it does to any other host; SSH remotes are not affected."
+        )
     else:
         output.success(f"Configured git for {result.display()}.")
+        output.info(f"To undo it, run `{undo_command(result.profile)}`.")
+
+
+# ── The question after a login ───────────────────────────────────────────────
+
+
+def _can_offer(profile: str, base_urls: Sequence[str]) -> bool:
+    """Whether to ask: git is there, the launcher can stay, and nobody chose a sign-in yet.
+
+    A credential helper configured for one of the Git hosts by name is a
+    choice, whoever's it is: this rvs's, another channel's, or the user's own.
+    So is ``git_protocol = ssh``. Helpers for every host (Git Credential
+    Manager, ``store``) are not: they cannot get a Git token.
+    """
+    if cfg_mod.load().git_protocol == "ssh" or not gitlocal.git_available():
+        return False
+    entries = credential_config.helper_entries()
+    if entries is None or any(
+        entry.url is not None and entry.value and credential_config.url_applies(entry.url, base_url)
+        for entry in entries
+        for base_url in base_urls
+    ):
+        return False
+    try:
+        installed_launcher()
+    except CodeError:
+        return False
+    return True
+
+
+def offer(profile: str) -> None:
+    """Ask in a terminal whether git should sign in with rvs; the login stands whatever happens.
+
+    Only for a profile whose API listed its Git hosts: one without Git hosting
+    is never asked about it.
+    """
+    stored = cfg_mod.load().profiles.get(profile)
+    if stored is None or stored.code is None:
+        return
+    hosts = meta.GitHosts.from_endpoints(stored.code)
+    if not _can_offer(profile, hosts.base_urls()):
+        return
+    try:
+        accepted = typer.confirm(
+            f"Set up git to sign in to {hosts.display()} with {COMMAND}?", default=True
+        )
+    except typer.Abort:
+        # Ctrl+C or end of input answers no: the sign-in is already stored.
+        output.console.print()
+        accepted = False
+    if not accepted:
+        command = f"{COMMAND} auth setup-git"
+        if profile != cfg_mod.current_profile_name(cfg_mod.load()):
+            command += f" --profile {profile}"
+        output.info(f"git is unchanged. To set it up later, run `{command}`.")
+        return
+    try:
+        report(setup_git([], unset=False, profile=profile))
+    except CodeError as exc:
+        output.warn(f"You are signed in, but git was not set up: {exc.message}")
+        if exc.hint:
+            output.info(exc.hint)

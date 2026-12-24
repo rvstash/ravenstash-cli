@@ -12,6 +12,7 @@ import pytest
 from code_support import CODE_META, GLOBAL_HOST, INTERNAL_HOST, CodeEnv, needs_git
 from rvs import config as cfg_mod
 from rvs import output
+from rvs.auth import commands as auth_commands
 from rvs.cli import app
 from rvs.code import credential_config, gitlocal, setup_git
 from rvs.identity import CHANNELS
@@ -886,3 +887,140 @@ def test_no_helper_warnings_when_git_config_cannot_be_read(monkeypatch) -> None:
     monkeypatch.setattr(credential_config, "helper_entries", lambda cwd=None: None)
 
     assert setup_git.helper_warnings([INTERNAL_HOST]) == []
+
+
+# ── The question after a login ───────────────────────────────────────────────
+
+QUESTION = "Set up git to sign in to git.rvsta.sh and git.ravenstash.com with rvs?"
+
+
+@pytest.fixture
+def login(code_env: CodeEnv, install: Path, monkeypatch):
+    """`rvs auth login` whose browser approval already happened, in a terminal by default."""
+    monkeypatch.setattr(auth_commands, "perform_device_login", lambda **_kwargs: None)
+    monkeypatch.setattr(auth_commands, "_ready_store", lambda _store, _command: None)
+    monkeypatch.setattr(
+        auth_commands.auth_mod,
+        "choose_login_store",
+        lambda _profile, _requested=None: auth_commands.auth_mod.LoginStore("keyring"),
+    )
+
+    def run(*args: str, answer: str | None = None, terminal: bool = True, root_json: bool = False):
+        monkeypatch.setattr(auth_commands, "_interactive_terminal_available", lambda: terminal)
+        argv = ["--json"] if root_json else []
+        result = runner.invoke(app, [*argv, "auth", "login", *args], input=answer)
+        output.set_json(False)
+        return result
+
+    return run
+
+
+@pytest.mark.parametrize("answer", ["\n", "y\n"])
+def test_login_offers_to_set_up_git(login, install: Path, answer: str) -> None:
+    result = login(answer=answer)
+
+    assert result.exit_code == 0, result.output
+    assert QUESTION in result.output
+    assert "To undo it, run `rvs auth setup-git --unset`." in result.output
+    assert credential_entries() == [
+        *own_entries(INTERNAL_HOST, install),
+        *own_entries(GLOBAL_HOST, install),
+    ]
+    # Set up: the next login does not ask again.
+    assert QUESTION not in login().output
+
+
+@pytest.mark.parametrize("answer", ["n\n", ""])
+def test_login_leaves_git_unchanged_on_a_no_or_no_answer(login, answer: str) -> None:
+    result = login(answer=answer)
+
+    assert result.exit_code == 0, result.output
+    assert QUESTION in result.output
+    assert "To set it up later, run `rvs auth setup-git`." in result.output
+    assert credential_entries() == []
+
+
+def test_login_does_not_ask_without_a_terminal_or_when_told(login) -> None:
+    for result in (login(terminal=False), login("--no-setup-git")):
+        assert result.exit_code == 0, result.output
+        assert QUESTION not in result.output
+    assert credential_entries() == []
+
+
+def test_login_sets_up_git_without_asking_when_told(login, install: Path) -> None:
+    result = login("--setup-git", terminal=False)
+
+    assert result.exit_code == 0, result.output
+    assert QUESTION not in result.output
+    assert credential_entries()[:3] == own_entries(INTERNAL_HOST, install)
+
+
+def test_login_told_to_set_up_git_fails_when_it_cannot(login, install: Path) -> None:
+    install.unlink()
+
+    result = login("--setup-git", terminal=False)
+
+    assert result.exit_code == 1
+    assert "is not installed next to rvs" in result.output
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "!'/opt/insiders/bin/git-credential-rvs-insiders'",
+        "store --file=/home/ann/ravenstash",
+    ],
+)
+def test_login_respects_a_helper_chosen_for_a_git_host(login, helper: str) -> None:
+    git_config("--global", "--add", f"credential.{GLOBAL_HOST}.helper", helper)
+
+    assert QUESTION not in login().output
+    assert credential_entries() == [f"credential.{GLOBAL_HOST}.helper {helper}"]
+
+
+def test_login_asks_beside_helpers_for_other_hosts(login) -> None:
+    """gh's own entries, and a helper for every host, are no choice for Ravenstash."""
+    gh = "credential.https://github.com.helper"
+    git_config("--global", "--add", "credential.helper", "store")
+    git_config("--global", "--add", gh, "")
+    git_config("--global", "--add", gh, "!/usr/bin/gh auth git-credential")
+    before = credential_entries()
+
+    assert QUESTION in login(answer="y\n").output
+    entries = credential_config.helper_entries()
+    assert entries is not None
+    github = credential_config.effective_helpers(entries, "https://github.com")
+    assert [entry.value for entry in github] == ["!/usr/bin/gh auth git-credential"]
+
+    assert invoke("--unset").exit_code == 0
+    assert credential_entries() == before
+
+
+def test_login_does_not_ask_who_uses_ssh_or_has_no_git_hosting(login, code_env: CodeEnv) -> None:
+    code_env.write_profile(git_protocol="ssh")
+    assert QUESTION not in login().output
+    code_env.write_profile(code_meta=None)
+    assert QUESTION not in login().output
+    assert credential_entries() == []
+
+
+def test_login_does_not_ask_when_the_launcher_is_missing_or_temporary(
+    login, install: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(setup_git, "_temporary_directories", lambda: [str(install.parent.parent)])
+    assert QUESTION not in login().output
+    install.unlink()
+    assert QUESTION not in login().output
+
+
+def test_undo_names_a_profile_that_is_not_the_selected_one(login, install: Path) -> None:
+    add_profile("dev")
+
+    result = login("--profile", "dev", answer="y\n")
+
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "Set up git to sign in to localhost:6021 and localhost:6022 with rvs?" in text
+    assert "To undo it, run `rvs auth setup-git --unset --profile dev`." in text
+    assert invoke("--unset", "--profile", "dev").exit_code == 0
+    assert credential_entries() == []

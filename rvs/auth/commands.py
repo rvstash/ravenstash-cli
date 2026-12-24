@@ -394,6 +394,15 @@ def login(
             "file where there is none), keyring, file, or vault."
         ),
     ),
+    setup_git: bool | None = typer.Option(
+        None,
+        "--setup-git/--no-setup-git",
+        hidden=CODE_COMMANDS_HIDDEN,
+        help=(
+            "Also run `rvs auth setup-git`, so git signs in to Ravenstash Git repositories "
+            "with rvs. Default: ask in a terminal when git is not set up for them."
+        ),
+    ),
     allow_insecure_storage: bool = typer.Option(
         False,
         "--allow-insecure-storage",
@@ -424,6 +433,21 @@ def login(
         duration=duration,
         credential_store=choice.store,
     )
+    if setup_git is not False:
+        _set_up_git_after_login(profile_name, asked=setup_git is True)
+
+
+@code_command
+def _set_up_git_after_login(profile_name: str, *, asked: bool) -> None:
+    """Configure git after a login: at once when *asked*, else only after a yes in a terminal."""
+    if not asked and (CODE_COMMANDS_HIDDEN or not _interactive_terminal_available()):
+        return
+    from ..code import setup_git as setup_git_mod
+
+    if asked:
+        setup_git_mod.report(setup_git_mod.setup_git([], unset=False, profile=profile_name))
+    else:
+        setup_git_mod.offer(profile_name)
 
 
 def _automatic_choice_label(probe: os_keyring.Probe, store: str | None) -> str:
@@ -937,7 +961,8 @@ def setup_git(
     next to this rvs; and useHttpPath=true. Running it again replaces exactly
     these entries, and --unset removes them. git then clones, fetches, and
     pushes over HTTPS with a short-lived token for each Git repository, which
-    is never written to disk. Needs no sign-in.
+    is never written to disk. Needs no sign-in. Other hosts, such as
+    github.com with gh, keep the sign-in they have.
     """
     if json_output:
         output.set_json(True)

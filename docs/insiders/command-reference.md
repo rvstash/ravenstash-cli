@@ -7,6 +7,7 @@ main [command reference](../command-reference.md) when its product reaches
 | Command | What it does |
 | --- | --- |
 | `rvs auth setup-git` | Configures git to get Git tokens from `rvs` for Ravenstash Git hosts; see [Git over HTTPS](#rvs-auth-setup-git). |
+| `rvs auth login --setup-git` | Signs in, then runs `rvs auth setup-git` without asking; `--no-setup-git` never asks. See [The question after a sign-in](#the-question-after-a-sign-in). |
 | `RVS_AUTH=kubernetes` | Signs in as a workload with a Kubernetes pod's service-account token; see [Kubernetes workload sign-in](#kubernetes-workload-sign-in). |
 
 ## Git hosting
@@ -285,6 +286,50 @@ Running the command again replaces exactly these entries; `--unset` removes exac
 - an `rvs` that runs from a temporary environment, such as `uvx`, `pipx run`, or a temporary directory, because git would lose the helper when that environment goes away (exit 1, `TemporaryInstallation`). Install `rvs` and run the installed one.
 
 It warns when `git --version` is older than the oldest version the Ravenstash API supports, and when a credential helper configured after its entries, such as a `credential.helper` in a repository's `.git/config`, would also run for a Git host and could store its tokens, or clears the `rvs` helper there.
+
+#### The question after a sign-in
+
+In a terminal, `rvs auth login` ends with this question when git is not set up for the profile's Git hosts yet:
+
+```text
+Set up git to sign in to git.rvsta.sh and git.ravenstash.com with rvs? [Y/n]:
+```
+
+Yes runs `rvs auth setup-git` for the profile. No, or Ctrl+C, leaves git unchanged; you stay signed in either way. `rvs` does not ask:
+
+- outside a terminal, with `--json`, or with `--no-setup-git`;
+- when a credential helper is configured for one of these Git hosts by name, whether `rvs` or you wrote it;
+- when you chose SSH with `rvs code config set git_protocol ssh`;
+- when the Ravenstash API of the profile has no Git hosting, or git is not installed; or
+- when `rvs auth setup-git` would refuse, because `rvs` runs from a temporary environment.
+
+`rvs auth login --setup-git` sets git up without asking, also outside a terminal. If that fails, the sign-in stays and the exit status is 1.
+
+#### Remove the setup
+
+```bash
+rvs auth setup-git --unset
+```
+
+This removes the entries that `rvs auth setup-git` wrote and leaves the rest of your git configuration as it was. Add `--profile NAME` if you set up another profile. Remove the setup before you uninstall `rvs`; otherwise git prints `git-credential-rvs: not found` for Ravenstash Git repositories and then asks for a user name and password. If `rvs` is already gone, remove the entries with git:
+
+```bash
+git config --global --remove-section credential.https://git.rvsta.sh
+git config --global --remove-section credential.https://git.ravenstash.com
+```
+
+`git config --global --get-regexp '^credential\.'` lists what is left, for example an entry for `https://app.ravenstash.com/code`, which the same command removes.
+
+Without the setup, git signs in to Ravenstash as it does to any other host:
+
+- Over HTTPS, it asks your own credential helper, or prompts. Enter any user name, and a personal access token as the password.
+- Over SSH, nothing changes: `rvs auth setup-git` never touches SSH remotes. To move a clone to SSH, add a key with `rvs ssh-key add` and run `git remote set-url origin git@git.rvsta.sh:NAMESPACE/REPO.git`.
+
+`rvs auth logout` signs `rvs` out but keeps the git entries: git then says ``sign in with `rvs auth login` `` for Ravenstash Git repositories.
+
+#### Use it beside `gh`
+
+There is nothing to remove to use GitHub's `gh`. `rvs auth setup-git` writes entries for the Ravenstash Git hosts only, and `gh auth setup-git` for `github.com` only, so git asks `gh` for GitHub repositories and `rvs` for Ravenstash ones, in any order of setup. `gh` commands work with GitHub repositories, not with Ravenstash ones; `rvs code` has the matching commands.
 
 ### The `git-credential-rvs` helper
 
