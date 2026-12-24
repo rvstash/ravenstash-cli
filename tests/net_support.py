@@ -11,9 +11,15 @@ It is ``code_env``'s isolated profile and fake API (a real
 :class:`rvs.client.ApiClient` behind ``httpx2_mock``). ``fake_client`` puts an
 ``rvs-net`` on ``PATH`` that logs its arguments, the registration key it was
 given and that file's mode, then exits with ``FAKE_NET_EXIT``. It answers the
-two read-only queries of ``rvs net up`` (``status --json --peers=false`` and
-``debug prefs``) with what ``daemon`` set, logged apart in ``queries``; without
-an answer, it fails as when its service is not running.
+read-only queries of ``rvs net up`` (``status --json --peers=false``, ``debug
+prefs``, and ``server list``) with what ``daemon`` set, logged apart in
+``queries``; without an answer, it fails as when its service is not running.
+
+``up`` refuses what the real one refuses on a device whose preferences
+``daemon`` set: options that leave out a setting other than the default, and
+another control server while it is connected. Only a bare ``up`` keeps every
+setting; from the client release after 0.1.6 (``keeps_settings``), so does one
+whose options only say how to sign in.
 """
 
 import json
@@ -150,9 +156,11 @@ FAKE_CLIENT = """\
 import json, os, stat, sys
 
 arguments = sys.argv[1:]
-query = {"status --json --peers=false": "FAKE_NET_STATUS", "debug prefs": "FAKE_NET_PREFS"}.get(
-    " ".join(arguments)
-)
+query = {
+    "status --json --peers=false": "FAKE_NET_STATUS",
+    "debug prefs": "FAKE_NET_PREFS",
+    "server list": "FAKE_NET_SERVERS",
+}.get(" ".join(arguments))
 if query is not None:
     with open(os.environ["FAKE_NET_LOG"] + ".queries", "a", encoding="utf-8") as log:
         log.write(json.dumps(arguments) + "\\n")
@@ -171,6 +179,75 @@ for argument in arguments:
             record["key"] = handle.read()
 with open(os.environ["FAKE_NET_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(record) + "\\n")
+
+
+def answer(name):
+    try:
+        value = json.loads(os.environ.get(name, "{}"))
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def refusal():
+    # cmd/tailscale/cli/up.go: checkForAccidentalSettingReverts and updatePrefs.
+    default_server = "https://default.net.example"
+    state, prefs = answer("FAKE_NET_STATUS").get("BackendState"), answer("FAKE_NET_PREFS")
+    held = prefs.get("ControlURL")
+    if not held:
+        return None
+    given, value_of = {}, None
+    for argument in arguments[1:]:
+        if argument == "--":
+            break
+        if argument.startswith("-"):
+            name, separator, value = argument.lstrip("-").partition("=")
+            given[name] = value
+            value_of = None if separator else name
+        elif value_of:
+            given[value_of], value_of = argument, None
+    server = given.get("login-server", default_server)
+    for line in os.environ.get("FAKE_NET_SERVERS", "").splitlines():
+        if line.split()[:1] == [server]:
+            server = line.split()[1]
+    changed = server.rstrip("/").lower() != held.rstrip("/").lower()
+    bare = not given and state != "NeedsLogin"
+    how_to_sign_in = {"auth-key", "login-server", "qr", "json", "timeout"}
+    keeps = "FAKE_NET_KEEPS" in os.environ and not changed and set(given) <= how_to_sign_in
+    if changed and state == "Running" and "force-reauth" not in given and not (
+        bare and "FAKE_NET_KEEPS" in os.environ
+    ):
+        return "can't change --login-server without --force-reauth"
+    if bare or keeps:
+        return None
+    settings = [
+        ("accept-dns", prefs.get("CorpDNS", True), True, "=false"),
+        ("accept-routes", prefs.get("RouteAll", False), False, ""),
+        ("exit-node", prefs.get("ExitNodeIP", ""), "", None),
+        ("hostname", prefs.get("Hostname", ""), "", None),
+        ("login-server", held, default_server, None),
+        ("ssh", prefs.get("RunSSH", False), False, ""),
+    ]
+    missing = [
+        f"--{name}={value}" if shown is None else f"--{name}{shown}"
+        for name, value, default, shown in settings
+        if name not in given and value != default
+    ]
+    if not missing:
+        return None
+    command = " ".join(["rvs-net", *arguments, *missing])
+    return (
+        "Error: changing settings via 'rvs-net up' requires mentioning all\\n"
+        "non-default flags. To proceed, either re-run your command with --reset or\\n"
+        "use the command below to explicitly mention the current value of\\n"
+        f"all non-default settings:\\n\\n\\t{command}\\n"
+    )
+
+
+refused = refusal() if arguments[:1] == ["up"] else None
+if refused:
+    print(refused, file=sys.stderr, flush=True)
+    sys.exit(1)
 print("rvs-net ran", flush=True)
 sys.exit(int(os.environ.get("FAKE_NET_EXIT", "0")))
 """
@@ -221,8 +298,11 @@ class NetEnv:
         output.set_json(False)
         return result
 
-    def fake_client(self, exit_code: int = 0) -> Path:
-        """Put a fake ``rvs-net`` first on ``PATH``; return its directory."""
+    def fake_client(self, exit_code: int = 0, *, keeps_settings: bool = False) -> Path:
+        """Put a fake ``rvs-net`` first on ``PATH``; return its directory.
+
+        *keeps_settings* makes it a release after 0.1.6 (see the module's text).
+        """
         directory = self.tmp_path / "net-bin"
         directory.mkdir(exist_ok=True)
         program = directory / "rvs-net"
@@ -231,15 +311,21 @@ class NetEnv:
         self.monkeypatch.setenv("PATH", f"{directory}{os.pathsep}/usr/bin{os.pathsep}/bin")
         self.monkeypatch.setenv("FAKE_NET_LOG", str(self.log))
         self.monkeypatch.setenv("FAKE_NET_EXIT", str(exit_code))
+        if keeps_settings:
+            self.monkeypatch.setenv("FAKE_NET_KEEPS", "1")
         return directory
 
-    def daemon(self, status: Any = None, prefs: Any = None) -> None:
-        """What the fake ``rvs-net`` prints for ``status --json`` and ``debug prefs``.
+    def daemon(self, status: Any = None, prefs: Any = None, servers: str | None = None) -> None:
+        """What the fake ``rvs-net`` prints for ``status --json``, ``debug prefs``, ``server list``.
 
         An object is printed as JSON and a string as it is; ``None`` makes the
         query fail, as when the service is not running.
         """
-        for name, answer in (("FAKE_NET_STATUS", status), ("FAKE_NET_PREFS", prefs)):
+        for name, answer in (
+            ("FAKE_NET_STATUS", status),
+            ("FAKE_NET_PREFS", prefs),
+            ("FAKE_NET_SERVERS", servers),
+        ):
             if answer is None:
                 self.monkeypatch.delenv(name, raising=False)
             else:

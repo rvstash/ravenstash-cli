@@ -236,13 +236,35 @@ def test_a_missing_client_hint_fits_the_operating_system(platform, expected, mon
     assert "net install" not in hint
 
 
-def test_a_missing_client_points_to_the_installer_once_keys_are_pinned(monkeypatch) -> None:
-    from rvs.net import install_trust
+def test_a_missing_client_points_to_the_installer_once_its_keys_are_pinned(monkeypatch) -> None:
+    from rvs.net import install_plan, install_trust
 
+    def hint(distribution: str, *tools: str, machine: str = "x86_64") -> str:
+        system = install_plan.System(
+            kernel="linux",
+            machine=machine,
+            os_release={"ID": distribution},
+            tools=frozenset(tools),
+        )
+        monkeypatch.setattr(install_plan, "detect_system", lambda: system)
+        return client_program.install_hint("linux")
+
+    installer = f"`{identity.COMMAND} net install`"
+    debian, arch = ("debian", "apt-get", "dpkg-query"), ("arch", "pacman", "pacman-key")
     monkeypatch.setattr(install_trust, "OPENPGP_FINGERPRINTS", frozenset({"A" * 40}))
+    monkeypatch.setattr(install_trust, "APK_KEY_SHA256", frozenset())
+    monkeypatch.setattr(install_trust, "RELEASE_ROOT_KEYS", "")
 
-    assert f"`{identity.COMMAND} net install`" in client_program.install_hint("linux")
+    assert installer in hint(*debian)
     assert "net install" not in client_program.install_hint("win32")
+    # An Arch install and one from the archive also need the release root keys.
+    assert installer not in hint(*arch)
+    assert installer not in hint("gentoo")
+    monkeypatch.setattr(install_trust, "RELEASE_ROOT_KEYS", "pinned")
+    assert installer in hint(*arch)
+    assert installer in hint("gentoo")
+    assert installer not in hint("alpine", "apk")
+    assert installer not in hint("gentoo", machine="riscv64")
 
 
 def test_up_without_rvs_net_mints_nothing(net_env) -> None:
@@ -371,8 +393,10 @@ def test_up_without_network_picks_the_network_the_device_is_signed_in_to(net_env
     result = net_env.invoke("up")
 
     assert result.exit_code == 0, result.output
-    assert net_env.runs() == [{"arguments": ["up", f"--login-server={CONTROL}"]}]
-    assert f"signed in to private network corp ({NETWORK_REF}) already" in result.stderr
+    assert f"connected to private network corp ({NETWORK_REF}) already" in result.stderr
+    assert "Pass --force-reauth to register it again." in result.stderr
+    # Connected, and no option asks for a change: nothing to do.
+    assert net_env.runs() == []
     assert not net_env.requests("POST")
 
 
@@ -391,17 +415,71 @@ def test_up_without_network_still_asks_when_the_device_is_in_none_of_them(net_en
 
 
 @POSIX
-@pytest.mark.parametrize("state", ["Running", "Starting", "Stopped"])
-def test_up_reads_the_network_of_a_reference_to_compare_it(net_env, state) -> None:
-    _signed_in(net_env, status=_status(state))
+@pytest.mark.parametrize("state", ["Starting", "Stopped"])
+def test_up_brings_a_device_up_again_with_the_settings_it_has(net_env, state) -> None:
+    # rvs-net up refuses any option, --login-server included, that leaves out a
+    # setting other than the default: only a bare one keeps them all.
+    settings = {"RouteAll": True, "Hostname": "box", "ExitNodeIP": "100.64.0.9", "RunSSH": True}
+    _signed_in(net_env, status=_status(state), prefs=_prefs(**settings))
     net_env.add("GET", NETWORK, json=network())
     net_env.add("GET", META, json=_meta())
 
     result = net_env.invoke("up", "--network", NETWORK_REF)
 
     assert result.exit_code == 0, result.output
-    assert net_env.runs() == [{"arguments": ["up", f"--login-server={CONTROL}"]}]
+    assert net_env.runs() == [{"arguments": ["up"]}]
+    assert f"signed in to private network corp ({NETWORK_REF}) already" in result.stderr
     assert not net_env.requests("POST")
+
+
+@POSIX
+def test_up_with_an_option_shows_which_settings_rvs_net_wants_repeated(net_env) -> None:
+    _signed_in(net_env, prefs=_prefs(RouteAll=True))
+    net_env.add("GET", NETWORK, json=network())
+    net_env.add("GET", META, json=_meta())
+
+    result = net_env.invoke("up", "--network", NETWORK_REF, "--ssh")
+
+    # No key is involved: the command that rvs-net shows works as it is.
+    assert result.exit_code == 1
+    assert net_env.runs() == [{"arguments": ["up", f"--login-server={CONTROL}", "--ssh"]}]
+    assert "If rvs-net showed a command" not in result.stderr
+    assert not net_env.requests("POST")
+
+
+@POSIX
+def test_up_signs_an_expired_device_in_again_with_the_settings_it_has(net_env) -> None:
+    net_env.fake_client(keeps_settings=True)
+    net_env.daemon(_status("NeedsLogin"), _prefs(RouteAll=True))
+    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = net_env.invoke("up", "--network", NETWORK_REF)
+
+    # Only how to sign in, so that rvs-net keeps the settings.
+    _assert_minted(net_env, result, queries=QUERIES[:1])
+    assert net_env.runs()[0]["arguments"][2:] == [f"--login-server={CONTROL}"]
+
+
+@POSIX
+def test_a_client_that_wants_every_setting_repeated_is_explained(net_env) -> None:
+    # Up to 0.1.6, rvs-net up shows a command with the key file, which is gone by then.
+    net_env.fake_client()
+    net_env.daemon(_status("NeedsLogin"), _prefs(RouteAll=True))
+    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+    net_env.add("DELETE", MINTED_KEY, status=204)
+
+    refused = net_env.invoke("up", "--network", NETWORK_REF)
+
+    assert refused.exit_code == 1
+    assert "its registration key is gone" in refused.stderr
+    assert "with the options that command lists, such as --accept-routes" in refused.stderr
+    assert len(net_env.requests("DELETE", MINTED_KEY)) == 1
+
+    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+    repeated = net_env.invoke("up", "--network", NETWORK_REF, "--accept-routes")
+
+    assert repeated.exit_code == 0, repeated.output
+    assert "registration key is gone" not in repeated.stderr
 
 
 @POSIX
@@ -411,10 +489,12 @@ def test_up_keeps_the_control_server_as_the_device_holds_it(net_env) -> None:
     net_env.add("GET", NETWORK, json=network(dns_domain=DOMAIN.upper() + "."))
     net_env.add("GET", META, json=_meta())
 
-    result = net_env.invoke("up", "--network", NETWORK_REF)
+    result = net_env.invoke("up", "--network", NETWORK_REF, "--ssh")
 
     assert result.exit_code == 0, result.output
-    assert net_env.runs() == [{"arguments": ["up", "--login-server=HTTPS://Control.Net.Example/"]}]
+    assert net_env.runs() == [
+        {"arguments": ["up", "--login-server=HTTPS://Control.Net.Example/", "--ssh"]}
+    ]
 
 
 @POSIX
@@ -435,8 +515,34 @@ def test_up_compares_a_login_server_of_ones_own_without_asking_net(net_env, give
 
 
 @POSIX
-def test_a_signed_in_up_that_fails_ends_like_rvs_net_with_nothing_to_revoke(net_env) -> None:
+def test_up_reads_a_login_server_given_by_name(net_env) -> None:
     _signed_in(net_env)
+    listed = f"Server      URL                          Login\nproduction  {CONTROL}  ada*\n"
+    net_env.daemon(_status(), _prefs(), listed)
+    net_env.add("GET", NETWORK, json=network())
+
+    result = net_env.invoke("up", "--network", NETWORK_REF, "--login-server", "production")
+
+    assert result.exit_code == 0, result.output
+    assert net_env.queries() == [*QUERIES, ["server", "list"]]
+    assert "one-use registration key" not in result.stderr
+    assert not net_env.requests("POST")
+
+
+@POSIX
+def test_a_login_server_by_an_unknown_name_is_left_to_rvs_net(net_env) -> None:
+    net_env.fake_client()
+    program = client_program.client_program()
+    net_env.daemon(servers="Server  URL  Login\n")
+    assert client_program.server_url(program, "lab") is None
+    # The list cannot be read, as with a client that has no server names.
+    net_env.daemon()
+    assert client_program.server_url(program, "lab") is None
+
+
+@POSIX
+def test_a_signed_in_up_that_fails_ends_like_rvs_net_with_nothing_to_revoke(net_env) -> None:
+    _signed_in(net_env, status=_status("Stopped"))
     net_env.monkeypatch.setenv("FAKE_NET_EXIT", "4")
     net_env.add("GET", NETWORK, json=network())
     net_env.add("GET", META, json=_meta())
@@ -549,12 +655,13 @@ def test_up_mints_a_key_when_the_preferences_cannot_be_read(net_env) -> None:
 
 
 @POSIX
-def test_up_on_a_device_in_another_network_stops_before_minting(net_env) -> None:
+@pytest.mark.parametrize("options", [[], ["--ephemeral"]])
+def test_up_on_a_device_in_another_network_stops_before_minting(net_env, options) -> None:
     # rvs-net up would keep that sign-in and leave a new key unused.
     _signed_in(net_env, status=_status(domain="lab-3456789a.net.example"))
     net_env.add("GET", NETWORK, json=network())
 
-    result = net_env.invoke("up", "--network", NETWORK_REF, root_json=True)
+    result = net_env.invoke("up", "--network", NETWORK_REF, *options, root_json=True)
 
     assert result.exit_code == 2
     envelope = json.loads(result.stderr.strip().splitlines()[-1])
@@ -581,7 +688,8 @@ def test_up_mints_a_key_for_a_network_without_a_dns_domain(net_env) -> None:
 
 @POSIX
 def test_up_mints_a_key_for_another_control_server(net_env) -> None:
-    _signed_in(net_env, prefs=_prefs("https://elsewhere.example"))
+    # Down: rvs-net up changes the server of a connected device only with --force-reauth.
+    _signed_in(net_env, status=_status("Stopped"), prefs=_prefs("https://elsewhere.example"))
     net_env.add("GET", NETWORK, json=network())
     net_env.add("GET", META, json=_meta())
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
@@ -594,7 +702,7 @@ def test_up_mints_a_key_for_another_control_server(net_env) -> None:
 
 @POSIX
 def test_up_mints_a_key_for_a_login_server_of_ones_own_that_differs(net_env) -> None:
-    _signed_in(net_env)
+    _signed_in(net_env, status=_status("Stopped"))
     net_env.add("GET", NETWORK, json=network())
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
@@ -629,7 +737,7 @@ def test_up_mints_a_key_when_net_does_not_name_its_control_server(net_env, meta)
 @POSIX
 @pytest.mark.parametrize(
     "arguments",
-    [["--force-reauth"], ["-force-reauth"], ["--force-reauth=true"], ["--ephemeral"]],
+    [["--force-reauth"], ["-force-reauth"], ["--force-reauth=true"]],
 )
 def test_up_always_mints_a_key_when_asked_to_register_again(net_env, arguments) -> None:
     _signed_in(net_env)
@@ -640,6 +748,18 @@ def test_up_always_mints_a_key_when_asked_to_register_again(net_env, arguments) 
     # Without asking the Private Networks service anything.
     _assert_minted(net_env, result, queries=[])
     assert not net_env.requests("GET")
+
+
+@POSIX
+def test_up_mints_a_key_to_register_a_signed_in_device_as_ephemeral(net_env) -> None:
+    _signed_in(net_env)
+    net_env.add("GET", NETWORK, json=network())
+    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = net_env.invoke("up", "--network", NETWORK_REF, "--ephemeral")
+
+    _assert_minted(net_env, result)
+    assert net_env.write_json("POST", MINT) == {"ephemeral": True}
 
 
 @POSIX
@@ -715,7 +835,7 @@ def test_a_key_expiry_is_compared_with_now(monkeypatch) -> None:
     before = datetime(2026, 12, 31, 16, 59, tzinfo=UTC)
     after = datetime(2026, 12, 31, 17, 0, tzinfo=UTC)
     assert client_program.current_sign_in("rvs-net", now=before) == client_program.SignIn(
-        domain=DOMAIN, control_url=CONTROL
+        domain=DOMAIN, control_url=CONTROL, connected=True
     )
     assert client_program.current_sign_in("rvs-net", now=after) is None
 
@@ -729,7 +849,7 @@ def test_a_key_that_never_expires_stays_usable(monkeypatch) -> None:
     monkeypatch.setattr(client_program, "_query", lambda _program, query: answers[query])
 
     assert client_program.current_sign_in("rvs-net") == client_program.SignIn(
-        domain=DOMAIN, control_url=CONTROL
+        domain=DOMAIN, control_url=CONTROL, connected=True
     )
 
 

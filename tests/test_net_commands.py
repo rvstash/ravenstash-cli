@@ -621,7 +621,11 @@ def test_network_set_sends_only_the_changes(net_env) -> None:
     assert "Changed private network office" in result.stdout
 
 
-def test_a_pool_that_leaves_out_a_device_says_what_to_pass(net_env) -> None:
+@pytest.mark.parametrize(
+    ("reason", "hint"),
+    [("pool_excludes_devices", "every device"), ("pool_overlaps_routes", "net route revoke")],
+)
+def test_a_pool_that_does_not_fit_says_what_to_pass(net_env, reason, hint) -> None:
     net_env.add(
         "PATCH",
         NETWORK,
@@ -629,7 +633,7 @@ def test_a_pool_that_leaves_out_a_device_says_what_to_pass(net_env) -> None:
         json=error(
             "AddressInvalid",
             "The address is not available in this network.",
-            {"reason": "pool_excludes_devices"},
+            {"reason": reason},
         ),
     )
 
@@ -640,6 +644,7 @@ def test_a_pool_that_leaves_out_a_device_says_what_to_pass(net_env) -> None:
     assert envelope["code"] == "AddressInvalid"
     assert envelope["message"] == "The address is not available in this network."
     assert "--ipv4-pool" in envelope["hint"]
+    assert hint in envelope["hint"]
 
 
 def test_network_delete_needs_yes_without_a_terminal(net_env) -> None:

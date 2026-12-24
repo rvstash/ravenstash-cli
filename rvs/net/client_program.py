@@ -92,17 +92,21 @@ _CONTROL_URL_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?", re.ASC
 # What `rvs net up` reads from the client's service before it mints a key.
 STATUS_QUERY = ("status", "--json", "--peers=false")
 PREFS_QUERY = ("debug", "prefs")
+SERVERS_QUERY = ("server", "list")
 _QUERY_TIMEOUT_SECONDS = 15.0
 # The states of a device that is signed in: connected, connecting, or down.
 _SIGNED_IN_STATES = frozenset({"Running", "Starting", "Stopped"})
 
 
 def _installer_works() -> bool:
-    """Whether this build pins a key that `rvs net install` can install with."""
-    from . import install_trust
+    """Whether this build pins every key that `rvs net install` needs on this device."""
+    from . import install_plan, install_trust
 
-    kinds = (install_trust.OPENPGP, install_trust.APK, install_trust.RELEASE_ROOTS)
-    return any(install_trust.pinned(kind) for kind in kinds)
+    try:
+        method = install_plan.choose_method(install_plan.detect_system(), "auto").method
+    except CodeError:
+        return False
+    return not install_trust.missing(install_plan.METHOD_INFO[method].trust)
 
 
 def install_hint(platform: str | None = None) -> str:
@@ -221,10 +225,12 @@ class SignIn:
     domain: str
     # The control server, exactly as the service holds it.
     control_url: str
+    # Whether the device is connected; else it is connecting, or down.
+    connected: bool = False
 
 
-def _query(program: str, arguments: Sequence[str]) -> Any:
-    """The JSON that *program* prints for *arguments*; ``None`` when it fails or prints none."""
+def _output(program: str, arguments: Sequence[str]) -> bytes | None:
+    """What *program* prints for *arguments*; ``None`` when it fails."""
     try:
         completed = subprocess.run(
             [program, *arguments],
@@ -236,12 +242,28 @@ def _query(program: str, arguments: Sequence[str]) -> Any:
         )
     except OSError, subprocess.SubprocessError:
         return None
-    if completed.returncode != 0:
-        return None
+    return completed.stdout if completed.returncode == 0 else None
+
+
+def _query(program: str, arguments: Sequence[str]) -> Any:
+    """The JSON that *program* prints for *arguments*; ``None`` when it fails or prints none."""
+    text = _output(program, arguments)
     try:
-        return json.loads(completed.stdout)
+        return None if text is None else json.loads(text)
     except ValueError:
         return None
+
+
+def server_url(program: str, server: str) -> str | None:
+    """The URL of *server*: ``--login-server`` takes a URL or a name of ``rvs-net server list``."""
+    if "://" in server:
+        return server
+    listed = _output(program, SERVERS_QUERY) or b""
+    for line in listed.decode("utf-8", "replace").splitlines():
+        words = line.split()
+        if len(words) >= 2 and words[0] == server and "://" in words[1]:
+            return words[1]
+    return None
 
 
 def _key_expired(self_status: dict[str, Any], now: datetime) -> bool:
@@ -287,7 +309,8 @@ def current_sign_in(program: str, *, now: datetime | None = None) -> SignIn | No
     control = prefs.get("ControlURL")
     if not isinstance(control, str) or not control.strip():
         return None
-    return SignIn(domain=domain, control_url=control)
+    connected = status["BackendState"] == "Running"
+    return SignIn(domain=domain, control_url=control, connected=connected)
 
 
 # Where a command keeps the arguments it passes to ``rvs-net`` unchanged.
@@ -346,6 +369,7 @@ __all__ = [
     "CLIENT_SERVICE",
     "FORWARDED_KEY",
     "PREFS_QUERY",
+    "SERVERS_QUERY",
     "STATUS_QUERY",
     "ForwardCommand",
     "SignIn",
@@ -364,4 +388,5 @@ __all__ = [
     "run",
     "run_up",
     "same_control_server",
+    "server_url",
 ]

@@ -120,6 +120,10 @@ _REASON_HINTS = {
     "account_required": f"Pass --account, or choose one with `{COMMAND} account switch`.",
     "ipv4_pool": "Pass each --ipv4-pool as a CIDR range inside 100.64.0.0/10.",
     "pool_excludes_devices": "Keep every device's address inside the new --ipv4-pool.",
+    "pool_overlaps_routes": (
+        "The new --ipv4-pool overlaps an approved subnet route: revoke the route first "
+        f"(`{COMMAND} net route revoke`), or pass other ranges."
+    ),
     "dns_override_without_resolvers": (
         "Pass --resolver with --override-local-dns, or --no-override-local-dns."
     ),

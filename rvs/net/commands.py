@@ -7,7 +7,8 @@ themselves (:mod:`.network`); there is no ``network`` subgroup.
 ``up`` mints a one-use registration key and runs ``rvs-net up`` with it; when
 ``rvs-net up`` fails or is interrupted, it revokes that key. A device that
 ``rvs-netd`` reports signed in to the network already, on the same control
-server, gets no new key: ``up`` runs ``rvs-net up`` without one.
+server, gets no new key: ``up`` runs ``rvs-net up`` without one, or says that
+the device is connected when it is and no option asks for a change.
 Without ``--network``, that network is also the default among the account's
 networks. A device signed in to another network stops ``up`` before it mints a
 key: ``rvs-net up`` keeps a sign-in without ``--force-reauth``.
@@ -27,6 +28,7 @@ from ..api import net_path
 from ..client import ApiError
 from ..code.cli import CodeTyper
 from ..identity import COMMAND
+from ..subprocesses import SignalExit
 from . import client_program, device, dns, install, key, network, policy, route
 from .client_program import FORWARDED_KEY, ForwardCommand, forwarded
 from .context import (
@@ -127,8 +129,9 @@ def net_up(
     account with several networks uses the one this device is signed in to,
     else asks. When `rvs-net status` shows this device signed in to the network
     already, on the same control server and with a key that has not expired, it
-    runs `rvs-net up` without a new key; signed in to another network, it stops,
-    since `rvs-net up` would keep that one. --force-reauth, which also goes to
+    brings the device up without a new key, and without options its settings
+    stay as they are; signed in to another network, it stops, since
+    `rvs-net up` would keep that one. --force-reauth, which also goes to
     `rvs-net up`, and --ephemeral always mint a key. Every other option goes to
     `rvs-net up` unchanged, such as --hostname NAME, --ssh, or --accept-routes.
     The key never appears on a command line: `rvs-net up` reads it from a file
@@ -145,7 +148,7 @@ def net_up(
     program = client_program.client_program()
     net = context(profile, account)
     sign_in = None
-    if not ephemeral and not client_program.forces_reauth(arguments):
+    if not client_program.forces_reauth(arguments):
         sign_in = client_program.current_sign_in(program)
     # The network's DNS domain tells whether the device is signed in to it; without
     # --network, the network it is signed in to is the default among several.
@@ -163,15 +166,12 @@ def net_up(
             code=SIGNED_IN_ELSEWHERE,
             hint=f"Pass --force-reauth to move it to {label(target)}.",
         )
-    if sign_in is not None and _signed_in_to(net, target, sign_in, arguments):
-        output.note(
-            f"This device is signed in to private network {label(target)} already; bringing it up "
-            "without a new registration key. Pass --force-reauth to register it again."
-        )
-        if not client_program.passes_a_login_server(arguments):
-            # The server it is signed in to, as it holds it: rvs-net up keeps it unchanged.
-            arguments = [f"--login-server={sign_in.control_url}", *arguments]
-        client_program.run(program, ["up", *arguments])
+    if (
+        sign_in is not None
+        and not ephemeral
+        and _signed_in_to(net, program, target, sign_in, arguments)
+    ):
+        _bring_up(program, target, sign_in, arguments)
         return
     minted = create_registration_key(net, target["ref"], {"ephemeral": ephemeral}, mint=True)
     try:
@@ -183,14 +183,52 @@ def net_up(
             login_server = client_program.control_url(minted)
         output.note(f"Joining private network {label(target)} with a one-use registration key.")
         client_program.run_up(program, secret, arguments, login_server=login_server)
-    except BaseException:
+    except BaseException as exc:
         # rvs-net up failed, was interrupted, or never ran: the key must not stay usable.
         revoke_minted_key(net, target["ref"], minted)
+        if isinstance(exc, SystemExit) and not isinstance(exc, SignalExit):
+            # rvs-net may have refused the settings this device has unless they are
+            # repeated, with a command that names the key file.
+            output.note(
+                f"If {client_program.CLIENT_PROGRAM} showed a command to run, its registration key "
+                f"is gone: run `{COMMAND} net up` again, with the options that command lists, "
+                "such as --accept-routes."
+            )
         raise
 
 
+def _bring_up(
+    program: str, target: dict[str, Any], sign_in: client_program.SignIn, arguments: list[str]
+) -> None:
+    """Bring up a device that is signed in to *target*, without a new registration key.
+
+    Without options, ``rvs-net up`` gets none either: only then does it keep
+    every setting of the device instead of asking for those that differ from
+    the defaults.
+    """
+    network = f"private network {label(target)}"
+    if not arguments and sign_in.connected:
+        output.note(
+            f"This device is connected to {network} already. "
+            "Pass --force-reauth to register it again."
+        )
+        return
+    output.note(
+        f"This device is signed in to {network} already; bringing it up "
+        "without a new registration key. Pass --force-reauth to register it again."
+    )
+    if arguments and not client_program.passes_a_login_server(arguments):
+        # The server it is signed in to, as it holds it: rvs-net up keeps it unchanged.
+        arguments = [f"--login-server={sign_in.control_url}", *arguments]
+    client_program.run(program, ["up", *arguments])
+
+
 def _signed_in_to(
-    net: Context, target: dict[str, Any], sign_in: client_program.SignIn, arguments: list[str]
+    net: Context,
+    program: str,
+    target: dict[str, Any],
+    sign_in: client_program.SignIn,
+    arguments: list[str],
 ) -> bool:
     """Whether *sign_in* is to the network *target* on the control server ``up`` would use.
 
@@ -200,7 +238,8 @@ def _signed_in_to(
     if not _in_network(target, sign_in):
         return False
     if client_program.passes_a_login_server(arguments):
-        wanted = client_program.given_login_server(arguments)
+        given = client_program.given_login_server(arguments)
+        wanted = None if given is None else client_program.server_url(program, given)
     else:
         wanted = _control_server(net)
     return wanted is not None and client_program.same_control_server(wanted, sign_in.control_url)
