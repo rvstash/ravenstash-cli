@@ -29,7 +29,7 @@ from release_signing import (
     public_key_body,
 )
 from rvs import identity, openpgp
-from rvs.net import install_plan, install_trust, installer
+from rvs.net import client_program, install_plan, install_trust, installer
 from rvs.net.errors import CodeError
 from rvs.net.install_plan import (
     AddLine,
@@ -671,9 +671,9 @@ def test_other_operating_systems_are_not_supported_yet(kernel: str, name: str) -
         choose_method(System(kernel=kernel, machine="x86_64"), "auto")
     assert caught.value.code == "NetInstallUnsupported"
     assert caught.value.message == (
-        f"The Private Networks installer is not available for {name} yet; "
-        "rvs net install installs the Private Networks client on Linux."
+        f"rvs net install installs the Private Networks client on Linux, not on {name}."
     )
+    assert caught.value.hint == client_program.INSTALL_BY_HAND.get(kernel)
 
 
 def test_an_unknown_architecture_is_not_supported() -> None:
@@ -1223,15 +1223,16 @@ def test_a_dry_run_with_pinned_keys_as_json(net_env, host, pinned) -> None:
 
 
 @pytest.mark.parametrize(("kernel", "name"), [("windows", "Windows"), ("darwin", "macOS")])
-def test_windows_and_macos_have_no_installer_yet(net_env, host, kernel: str, name: str) -> None:
+def test_windows_and_macos_point_to_their_installers(net_env, host, kernel: str, name: str) -> None:
     machine = host(System(kernel=kernel, machine="x86_64"))
 
     result = net_env.invoke("install", "--dry-run")
 
     assert result.exit_code == 1
-    assert f"The Private Networks installer is not available for {name} yet" in " ".join(
-        result.stderr.split()
-    )
+    stderr = " ".join(result.stderr.split())
+    assert f"installs the Private Networks client on Linux, not on {name}." in stderr
+    assert "Ravenstash support gives you the client" in stderr
+    assert "run this command again" not in stderr
     assert machine.runs == []
 
 

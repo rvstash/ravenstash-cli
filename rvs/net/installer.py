@@ -11,7 +11,7 @@ root is copied from the staging directory with ``install -m``. A step that fails
 stops the install; the steps before it stay done, and running the command again
 repeats them.
 
-Windows and macOS have no installer yet: the command says so and exits 1.
+On Windows and macOS the command says how to install the client there and exits 1.
 """
 
 import os

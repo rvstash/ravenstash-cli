@@ -215,8 +215,8 @@ def test_up_interrupted_by_a_signal_revokes_the_key(net_env, monkeypatch) -> Non
     ("platform", "expected"),
     [
         ("linux", "sudo systemctl enable --now rvs-netd"),
-        ("win32", r'--statedir="%LOCALAPPDATA%\Ravenstash\Private Networks\state"'),
-        ("darwin", "not available for macOS yet"),
+        ("win32", "Run its installer, which needs an administrator"),
+        ("darwin", "sudo installer -pkg FILE.pkg -target /"),
     ],
 )
 def test_a_missing_client_hint_fits_the_operating_system(platform, expected, monkeypatch) -> None:
@@ -253,7 +253,7 @@ def test_up_without_rvs_net_mints_nothing(net_env) -> None:
     assert result.exit_code == 1
     envelope = json.loads(result.stderr.strip().splitlines()[-1])
     assert envelope["code"] == "NetClientNotFound"
-    # The hint for this operating system: macOS has no client yet.
+    # The hint for this operating system.
     assert envelope["hint"] == client_program.install_hint()
     assert not net_env.requests()
 

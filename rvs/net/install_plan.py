@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from .. import identity
 from . import install_trust
+from .client_program import INSTALL_BY_HAND
 from .errors import CodeError
 from .install_trust import APK, OPENPGP, RELEASE_ROOTS, format_fingerprint
 
@@ -239,8 +240,9 @@ def check_platform(system: System) -> None:
     if system.kernel != "linux":
         name = _OS_NAMES.get(system.kernel, system.kernel or "this operating system")
         raise unsupported(
-            f"The Private Networks installer is not available for {name} yet; "
-            f"{identity.COMMAND} net install installs the Private Networks client on Linux.",
+            f"{identity.COMMAND} net install installs the Private Networks client on Linux, "
+            f"not on {name}.",
+            hint=INSTALL_BY_HAND.get(system.kernel),
         )
     if system.arch is None:
         raise unsupported(

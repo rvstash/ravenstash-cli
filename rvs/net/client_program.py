@@ -20,8 +20,8 @@ means that a new key is needed, as before.
 
 When ``rvs-net`` is missing, the hint says how to install the client on this
 operating system: ``rvs net install`` on Linux once this build pins the client's
-keys, else the client package installed by hand; the portable client on
-Windows. macOS has no client yet.
+keys, else the client package installed by hand; the client's installer on
+Windows and macOS.
 """
 
 import json
@@ -58,8 +58,6 @@ if TYPE_CHECKING:
 
 CLIENT_PROGRAM = "rvs-net"
 CLIENT_SERVICE = "rvs-netd"
-# Where the portable Windows client lives.
-WINDOWS_CLIENT_FOLDER = r"%LOCALAPPDATA%\Ravenstash\Private Networks"
 _GET_THE_CLIENT = "Private Networks is in private beta; Ravenstash support gives you the client."
 INSTALLER_HINT = (
     f"Install the Ravenstash Private Networks client ({CLIENT_PROGRAM} and its service, "
@@ -70,13 +68,19 @@ LINUX_HINT = (
     f"with your package manager, start the service with `sudo systemctl enable --now "
     f"{CLIENT_SERVICE}`, then run this command again."
 )
-WINDOWS_HINT = (
-    f"{_GET_THE_CLIENT} Put its files in {WINDOWS_CLIENT_FOLDER} and add that folder to PATH. "
-    f'Start `{CLIENT_SERVICE}.exe --statedir="{WINDOWS_CLIENT_FOLDER}\\state"` in a Command '
-    "Prompt run as an administrator (it needs that only to create its network adapter), "
-    "then run this command again."
-)
-MACOS_HINT = "The Ravenstash Private Networks client is not available for macOS yet."
+# How to install the client where `rvs net install` cannot, by the name of the system.
+INSTALL_BY_HAND = {
+    "windows": (
+        f"{_GET_THE_CLIENT} Run its installer, which needs an administrator: it adds "
+        f"{CLIENT_PROGRAM} to PATH and starts the service, {CLIENT_SERVICE}."
+    ),
+    "darwin": (
+        f"{_GET_THE_CLIENT} Install its package with `sudo installer -pkg FILE.pkg -target /`: "
+        f"it installs {CLIENT_PROGRAM} and starts the service, {CLIENT_SERVICE}."
+    ),
+}
+WINDOWS_HINT = f"{INSTALL_BY_HAND['windows']} Then run this command again in a new terminal."
+MACOS_HINT = f"{INSTALL_BY_HAND['darwin']} Then run this command again."
 # The options of `rvs-net up` that carry a registration key, and the control server.
 _KEY_OPTIONS = frozenset({"-auth-key", "--auth-key", "-authkey", "--authkey"})
 _LOGIN_SERVER_OPTIONS = frozenset({"-login-server", "--login-server"})
