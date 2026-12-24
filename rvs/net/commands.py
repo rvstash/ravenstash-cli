@@ -133,7 +133,7 @@ def net_up(
     stay as they are; signed in to another network, it stops, since
     `rvs-net up` would keep that one. --force-reauth, which also goes to
     `rvs-net up`, and --ephemeral always mint a key. Every other option goes to
-    `rvs-net up` unchanged, such as --hostname NAME, --ssh, or --accept-routes.
+    `rvs-net up` unchanged, such as --hostname NAME, --shields-up, or --accept-routes.
     The key never appears on a command line: `rvs-net up` reads it from a file
     only you can read, removed when it ends. The network's control server goes to `rvs-net up` as
     --login-server, unless you pass one. When `rvs-net up` fails or is

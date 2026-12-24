@@ -37,16 +37,16 @@ def _minted(**fields) -> dict:
     ("arguments", "own", "rest"),
     [
         ([], [], []),
-        (["--hostname", "box", "--ssh"], [], ["--hostname", "box", "--ssh"]),
+        (["--hostname", "box", "--shields-up"], [], ["--hostname", "box", "--shields-up"]),
         (
-            ["--ssh", "--network", "corp", "--hostname=box", "--ephemeral"],
+            ["--shields-up", "--network", "corp", "--hostname=box", "--ephemeral"],
             ["--network", "corp", "--ephemeral"],
-            ["--ssh", "--hostname=box"],
+            ["--shields-up", "--hostname=box"],
         ),
         (["--network=corp", "--profile", "work"], ["--network=corp", "--profile", "work"], []),
         (["--account", "org:acme", "--qr"], ["--account", "org:acme"], ["--qr"]),
         (["--help"], ["--help"], []),
-        (["--ssh", "--", "--network", "x"], [], ["--ssh", "--", "--network", "x"]),
+        (["--shields-up", "--", "--network", "x"], [], ["--shields-up", "--", "--network", "x"]),
         # A value left out reaches the option parser, which refuses it.
         (["--network"], ["--network"], []),
     ],
@@ -60,8 +60,8 @@ def test_up_splits_its_own_options_from_rvs_net_up(arguments, own, rest) -> None
     [["--auth-key", "x"], ["--auth-key=file:/k"], ["-auth-key=x"], ["--authkey", "x"]],
 )
 def test_a_key_of_ones_own_is_noticed(arguments) -> None:
-    assert client_program.passes_a_key(["--ssh", *arguments])
-    assert not client_program.passes_a_key(["--ssh", "--", *arguments])
+    assert client_program.passes_a_key(["--shields-up", *arguments])
+    assert not client_program.passes_a_key(["--shields-up", "--", *arguments])
 
 
 @pytest.mark.parametrize(
@@ -69,9 +69,9 @@ def test_a_key_of_ones_own_is_noticed(arguments) -> None:
     [["--login-server", "https://x"], ["--login-server=https://x"], ["-login-server=x"]],
 )
 def test_a_login_server_of_ones_own_is_noticed(arguments) -> None:
-    assert client_program.passes_a_login_server(["--ssh", *arguments])
-    assert not client_program.passes_a_login_server(["--ssh", "--", *arguments])
-    assert not client_program.passes_a_login_server(["--ssh"])
+    assert client_program.passes_a_login_server(["--shields-up", *arguments])
+    assert not client_program.passes_a_login_server(["--shields-up", "--", *arguments])
+    assert not client_program.passes_a_login_server(["--shields-up"])
 
 
 def test_the_group_lists_every_command(net_env) -> None:
@@ -91,7 +91,7 @@ def test_up_runs_rvs_net_up_with_a_minted_key_in_a_private_file(net_env) -> None
     net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
-    result = net_env.invoke("up", "--hostname", "box", "--ssh")
+    result = net_env.invoke("up", "--hostname", "box", "--shields-up")
 
     assert result.exit_code == 0, result.output
     assert net_env.write_json("POST", MINT) == {"ephemeral": False}
@@ -103,7 +103,7 @@ def test_up_runs_rvs_net_up_with_a_minted_key_in_a_private_file(net_env) -> None
         f"--login-server={CONTROL}",
         "--hostname",
         "box",
-        "--ssh",
+        "--shields-up",
     ]
     assert run["key"] == SECRET
     assert run["key_mode"] == 0o600
@@ -367,13 +367,13 @@ def test_up_on_a_device_signed_in_to_the_network_mints_no_key(net_env) -> None:
     net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
     net_env.add("GET", META, json=_meta())
 
-    result = net_env.invoke("up", "--hostname", "box", "--ssh")
+    result = net_env.invoke("up", "--hostname", "box", "--shields-up")
 
     assert result.exit_code == 0, result.output
     assert net_env.queries() == QUERIES
     # rvs-net up runs without a key, and keeps the control server it has.
     assert net_env.runs() == [
-        {"arguments": ["up", f"--login-server={CONTROL}", "--hostname", "box", "--ssh"]}
+        {"arguments": ["up", f"--login-server={CONTROL}", "--hostname", "box", "--shields-up"]}
     ]
     assert not net_env.requests("POST")
     assert not net_env.requests("DELETE")
@@ -438,11 +438,11 @@ def test_up_with_an_option_shows_which_settings_rvs_net_wants_repeated(net_env) 
     net_env.add("GET", NETWORK, json=network())
     net_env.add("GET", META, json=_meta())
 
-    result = net_env.invoke("up", "--network", NETWORK_REF, "--ssh")
+    result = net_env.invoke("up", "--network", NETWORK_REF, "--shields-up")
 
     # No key is involved: the command that rvs-net shows works as it is.
     assert result.exit_code == 1
-    assert net_env.runs() == [{"arguments": ["up", f"--login-server={CONTROL}", "--ssh"]}]
+    assert net_env.runs() == [{"arguments": ["up", f"--login-server={CONTROL}", "--shields-up"]}]
     assert "If rvs-net showed a command" not in result.stderr
     assert not net_env.requests("POST")
 
@@ -489,11 +489,11 @@ def test_up_keeps_the_control_server_as_the_device_holds_it(net_env) -> None:
     net_env.add("GET", NETWORK, json=network(dns_domain=DOMAIN.upper() + "."))
     net_env.add("GET", META, json=_meta())
 
-    result = net_env.invoke("up", "--network", NETWORK_REF, "--ssh")
+    result = net_env.invoke("up", "--network", NETWORK_REF, "--shields-up")
 
     assert result.exit_code == 0, result.output
     assert net_env.runs() == [
-        {"arguments": ["up", "--login-server=HTTPS://Control.Net.Example/", "--ssh"]}
+        {"arguments": ["up", "--login-server=HTTPS://Control.Net.Example/", "--shields-up"]}
     ]
 
 
@@ -794,7 +794,7 @@ def test_up_without_its_service_mints_a_key_as_before(net_env) -> None:
     ],
 )
 def test_force_reauth_is_read_as_rvs_net_reads_it(arguments, forced) -> None:
-    assert client_program.forces_reauth(["--ssh", *arguments]) is forced
+    assert client_program.forces_reauth(["--shields-up", *arguments]) is forced
 
 
 @pytest.mark.parametrize(
@@ -809,7 +809,7 @@ def test_force_reauth_is_read_as_rvs_net_reads_it(arguments, forced) -> None:
     ],
 )
 def test_a_login_server_of_ones_own_is_read(arguments, server) -> None:
-    assert client_program.given_login_server(["--ssh", *arguments]) == server
+    assert client_program.given_login_server(["--shields-up", *arguments]) == server
 
 
 def test_a_query_that_cannot_start_reads_as_no_sign_in(tmp_path) -> None:
