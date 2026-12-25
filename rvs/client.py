@@ -910,8 +910,12 @@ class ApiClient:
         json: Any = None,
         *,
         timeout: float | None = None,
+        idempotent: bool = False,
     ) -> httpx.Response:
-        extra: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
+        """Send a DELETE; ``idempotent=True`` marks one that is safe to repeat (see :meth:`post`)."""
+        extra: dict[str, Any] = {"idempotent": idempotent}
+        if timeout is not None:
+            extra["timeout"] = timeout
         if json is None:
             return self._request("DELETE", path, params=params, **extra)
         return self._request("DELETE", path, params=params, json=json, **extra)

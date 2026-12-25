@@ -5,22 +5,28 @@ import os
 import signal
 import subprocess
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx2
 import pytest
 from net_support import (
+    API_URL,
+    CONTROL,
     NETWORK_REF,
     ORG_REF,
     OTHER_NETWORK_REF,
     SECRET,
+    client_sign_in,
+    client_status,
     error,
     network,
     page,
 )
+from net_support import CORP_DOMAIN as DOMAIN
 from rvs import identity
-from rvs.net import client_program
-from rvs.net.commands import command_names, split_up_arguments
+from rvs.net import client_program, sign_in
+from rvs.net.commands import command_names
+from rvs.net.up import split_up_arguments
 
 
 POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX programs and signals")
@@ -29,9 +35,6 @@ NETWORKS = "/v0/net/networks"
 MINT = f"{NETWORKS}/{NETWORK_REF}/registration-keys/mint"
 MINTED_KEY = f"{NETWORKS}/{NETWORK_REF}/registration-keys/nk_k2m3n4p5"
 FORWARDED = ["down", "switch", "status", "ping", "netcheck", "ip", "logout"]
-
-
-CONTROL = "https://control.net.example"
 
 
 def _minted(**fields) -> dict:
@@ -201,6 +204,20 @@ def test_a_failed_revoke_is_only_noted(net_env) -> None:
 
 
 @POSIX
+def test_a_revoke_that_does_not_reach_the_api_is_sent_again(net_env) -> None:
+    net_env.fake_client(exit_code=5)
+    net_env.monkeypatch.setattr("rvs.client.time.sleep", lambda _seconds: None)
+    net_env.add("POST", MINT, status=201, json=_minted())
+    net_env.code.mock.add_exception(httpx2.ConnectError("offline"), method="DELETE")
+    net_env.add("DELETE", MINTED_KEY, status=204)
+
+    result = net_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 5
+    assert "could not be revoked" not in result.stderr
+
+
+@POSIX
 def test_up_interrupted_by_a_signal_revokes_the_key(net_env, monkeypatch) -> None:
     from rvs import subprocesses
 
@@ -223,6 +240,7 @@ def test_up_interrupted_by_a_signal_revokes_the_key(net_env, monkeypatch) -> Non
     ("platform", "expected"),
     [
         ("linux", "sudo systemctl enable --now rvs-netd"),
+        ("linux", "sudo rvs-net set --operator=$USER"),
         ("win32", "Run its installer, which needs an administrator"),
         ("darwin", "sudo installer -pkg FILE.pkg -target /"),
     ],
@@ -331,48 +349,21 @@ def test_up_help_is_rvs_help(net_env) -> None:
 # ── rvs net up on a device that is signed in already ───────────────────────
 
 META = "/v0/net/meta"
+LAB_DOMAIN = "lab-3456789a.net.example"
+IN_LAB = client_sign_in("1a2b", LAB_DOMAIN)
+IN_CORP = client_sign_in("3c4d", DOMAIN)
 NETWORK = f"{NETWORKS}/{NETWORK_REF}"
-DOMAIN = network()["dns_domain"]
-QUERIES = [list(client_program.STATUS_QUERY), list(client_program.PREFS_QUERY)]
-
-
-def _status(state: str = "Running", domain: str = DOMAIN, **fields) -> dict:
-    """``rvs-net status --json --peers=false`` of a device signed in to *domain*."""
-    answer = {
-        "Version": "1.106.7",
-        "BackendState": state,
-        "HaveNodeKey": True,
-        "TailscaleIPs": ["100.112.0.9"],
-        "Self": {
-            "ID": "n1",
-            "DNSName": f"box.{domain}.",
-            "KeyExpiry": "2999-01-01T00:00:00.123456789Z",
-        },
-        "CurrentTailnet": {"Name": domain, "MagicDNSSuffix": domain, "MagicDNSEnabled": True},
-        "Health": [],
-    }
-    answer.update(fields)
-    return answer
-
-
-def _prefs(control: str = CONTROL, **fields) -> dict:
-    """``rvs-net debug prefs`` of a device signed in to *control*."""
-    return {"ControlURL": control, "WantRunning": True, "LoggedOut": False, **fields}
+QUERIES = [list(sign_in.STATUS_QUERY), list(sign_in.CURRENT_QUERY)]
 
 
 def _meta(control: object = CONTROL) -> dict:
     return {"features": [], "limits": {}, "control_url": control}
 
 
-def _signed_in(net_env, status=None, prefs=None) -> None:
-    net_env.fake_client()
-    net_env.daemon(_status() if status is None else status, _prefs() if prefs is None else prefs)
-
-
 @POSIX
 def test_up_on_a_device_that_is_signed_in_stays_in_its_network(net_env) -> None:
     # No network or account named: the device's own network, whichever account it is in.
-    _signed_in(net_env)
+    net_env.signed_in()
 
     result = net_env.invoke("up", "--hostname", "box", "--shields-up")
 
@@ -391,16 +382,27 @@ def test_up_on_a_device_that_is_signed_in_stays_in_its_network(net_env) -> None:
 
 @POSIX
 @pytest.mark.parametrize(
-    ("state", "runs", "said"),
+    ("status", "runs", "said"),
     [
-        ("Running", [], f"connected to private network {DOMAIN} already"),
-        ("Stopped", [{"arguments": ["up"]}], f"signed in to private network {DOMAIN} already"),
+        (client_status(), [], f"connected to private network {DOMAIN} already"),
+        # Down, and not in touch with its control server since the service started.
+        (
+            client_status("Stopped", None),
+            [{"arguments": ["up"]}],
+            f"signed in to private network {DOMAIN} already",
+        ),
+        (
+            client_status("NeedsMachineAuth"),
+            [{"arguments": ["up"]}],
+            f"registered in private network {DOMAIN} and connects once a Network Admin approves it",
+        ),
     ],
+    ids=["connected", "down", "unapproved"],
 )
 def test_a_bare_up_in_the_network_of_the_device_changes_no_setting(
-    net_env, state, runs, said
+    net_env, status, runs, said
 ) -> None:
-    _signed_in(net_env, status=_status(state))
+    net_env.signed_in(status)
 
     result = net_env.invoke("up")
 
@@ -410,10 +412,74 @@ def test_a_bare_up_in_the_network_of_the_device_changes_no_setting(
     assert said in result.stderr
 
 
+# Each needs a new key while no option names a network.
+NEW_KEY = pytest.mark.parametrize(
+    ("state", "arguments"),
+    [("Running", ["--force-reauth"]), ("Running", ["--ephemeral"]), ("NeedsLogin", [])],
+    ids=["force-reauth", "ephemeral", "expired"],
+)
+
+
+@POSIX
+@NEW_KEY
+def test_a_new_key_is_for_the_network_the_device_is_in(net_env, state, arguments) -> None:
+    net_env.signed_in(client_status(state))
+    other = network("lab", ref=OTHER_NETWORK_REF, dns_domain=LAB_DOMAIN)
+    net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([other, network()]))
+    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = net_env.invoke("up", *arguments)
+
+    _assert_minted(net_env, result)
+    assert net_env.runs()[0]["arguments"][0] == "up"
+
+
+@POSIX
+@NEW_KEY
+@pytest.mark.parametrize("networks", [[network()], []], ids=["another", "none"])
+def test_a_new_key_never_takes_the_device_to_another_network_unasked(
+    net_env, state, arguments, networks
+) -> None:
+    # The network of the device belongs to another account than the acting one.
+    net_env.signed_in(client_status(state, LAB_DOMAIN))
+    net_env.add("GET", NETWORKS, params={"limit": 100}, json=page(networks))
+
+    result = net_env.invoke("up", *arguments, root_json=True)
+
+    assert result.exit_code == 1
+    envelope = json.loads(result.stderr.strip().splitlines()[-1])
+    assert f"in the private network {LAB_DOMAIN}" in envelope["message"]
+    assert "--account" in envelope["hint"]
+    assert "--network" in envelope["hint"]
+    # Nothing was created, neither a key nor the first network of the account.
+    assert not net_env.requests("POST")
+    assert net_env.runs() == []
+
+
+@POSIX
+def test_a_network_the_client_forgot_the_name_of_has_to_be_named(net_env) -> None:
+    # As after a registration key that failed.
+    net_env.signed_in(client_status("NoState", None))
+    net_env.client(sign_ins=[client_sign_in("3c4d", "")])
+
+    unnamed = net_env.invoke("up")
+
+    assert unnamed.exit_code == 1
+    assert "Pass --network NETWORK" in unnamed.stderr
+    assert not net_env.requests()
+
+    net_env.add("GET", NETWORK, json=network())
+    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+    named = net_env.invoke("up", "--network", NETWORK_REF)
+
+    assert named.exit_code == 0, named.output
+    assert [run["arguments"][0] for run in net_env.runs()] == ["login"]
+
+
 @POSIX
 def test_up_for_an_account_picks_the_network_the_device_is_signed_in_to(net_env) -> None:
     # Two networks and no terminal: the one this device is signed in to is the default.
-    _signed_in(net_env)
+    net_env.signed_in()
     other = network("lab", ref=OTHER_NETWORK_REF)
     net_env.add(
         "GET",
@@ -435,7 +501,7 @@ def test_up_for_an_account_picks_the_network_the_device_is_signed_in_to(net_env)
 
 @POSIX
 def test_up_for_an_account_asks_when_the_device_is_in_none_of_its_networks(net_env) -> None:
-    _signed_in(net_env, status=_status(domain="elsewhere.net.example"))
+    net_env.signed_in(client_status(domain="elsewhere.net.example"))
     other = network("lab", ref=OTHER_NETWORK_REF)
     net_env.add(
         "GET",
@@ -458,7 +524,7 @@ def test_up_brings_a_device_up_again_with_the_settings_it_has(net_env, state) ->
     # rvs-net up refuses any option, --login-server included, that leaves out a
     # setting other than the default: only a bare one keeps them all.
     settings = {"RouteAll": True, "Hostname": "box", "ExitNodeIP": "100.64.0.9", "RunSSH": True}
-    _signed_in(net_env, status=_status(state), prefs=_prefs(**settings))
+    net_env.signed_in(client_status(state), **settings)
     net_env.add("GET", NETWORK, json=network())
     net_env.add("GET", META, json=_meta())
 
@@ -471,8 +537,23 @@ def test_up_brings_a_device_up_again_with_the_settings_it_has(net_env, state) ->
 
 
 @POSIX
+def test_a_new_device_that_waits_for_approval_stays_registered(net_env) -> None:
+    # rvs-net up waits for the approval; stopped before it, it fails.
+    net_env.fake_client(exit_code=1)
+    net_env.client(joins=IN_CORP, status_there=client_status("NeedsMachineAuth"))
+    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+    net_env.add("DELETE", MINTED_KEY, status=204)
+
+    result = net_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 1
+    assert "connects once a Network Admin approves it" in result.stderr
+    assert "registration key is gone" not in result.stderr
+
+
+@POSIX
 def test_up_with_an_option_shows_which_settings_rvs_net_wants_repeated(net_env) -> None:
-    _signed_in(net_env, prefs=_prefs(RouteAll=True))
+    net_env.signed_in(RouteAll=True)
     net_env.add("GET", NETWORK, json=network())
     net_env.add("GET", META, json=_meta())
 
@@ -487,34 +568,35 @@ def test_up_with_an_option_shows_which_settings_rvs_net_wants_repeated(net_env) 
 
 @POSIX
 def test_up_signs_an_expired_device_in_again_with_the_settings_it_has(net_env) -> None:
-    net_env.fake_client(keeps_settings=True)
-    net_env.daemon(_status("NeedsLogin"), _prefs(RouteAll=True))
+    net_env.signed_in(client_status("NeedsLogin"), RouteAll=True)
+    net_env.add("GET", NETWORK, json=network())
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
     result = net_env.invoke("up", "--network", NETWORK_REF)
 
     # Only how to sign in, so that rvs-net keeps the settings.
-    _assert_minted(net_env, result, queries=QUERIES[:1])
+    _assert_minted(net_env, result)
     assert net_env.runs()[0]["arguments"][2:] == [f"--login-server={CONTROL}"]
 
 
 @POSIX
 def test_a_client_that_wants_every_setting_repeated_is_explained(net_env) -> None:
-    # Up to 0.1.6, rvs-net up shows a command with the key file, which is gone by then.
-    net_env.fake_client()
-    net_env.daemon(_status("NeedsLogin"), _prefs(RouteAll=True))
+    # rvs-net up shows a command with the key file, which is gone by then.
+    net_env.signed_in(client_status("NeedsLogin"), RouteAll=True)
+    net_env.add("GET", NETWORK, json=network())
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
     net_env.add("DELETE", MINTED_KEY, status=204)
 
-    refused = net_env.invoke("up", "--network", NETWORK_REF)
+    refused = net_env.invoke("up", "--network", NETWORK_REF, "--shields-up")
 
     assert refused.exit_code == 1
     assert "its registration key is gone" in refused.stderr
     assert "with the options that command lists, such as --accept-routes" in refused.stderr
     assert len(net_env.requests("DELETE", MINTED_KEY)) == 1
 
+    net_env.add("GET", NETWORK, json=network())
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
-    repeated = net_env.invoke("up", "--network", NETWORK_REF, "--accept-routes")
+    repeated = net_env.invoke("up", "--network", NETWORK_REF, "--shields-up", "--accept-routes")
 
     assert repeated.exit_code == 0, repeated.output
     assert "registration key is gone" not in repeated.stderr
@@ -523,7 +605,7 @@ def test_a_client_that_wants_every_setting_repeated_is_explained(net_env) -> Non
 @POSIX
 def test_up_keeps_the_control_server_as_the_device_holds_it(net_env) -> None:
     # Another spelling of the same origin: rvs-net up must not see a new server.
-    _signed_in(net_env, prefs=_prefs("HTTPS://Control.Net.Example/"))
+    net_env.signed_in(control="HTTPS://Control.Net.Example/")
     net_env.add("GET", NETWORK, json=network(dns_domain=DOMAIN.upper() + "."))
     net_env.add("GET", META, json=_meta())
 
@@ -541,7 +623,7 @@ def test_up_keeps_the_control_server_as_the_device_holds_it(net_env) -> None:
     [["--login-server", CONTROL], [f"--login-server={CONTROL}"], ["-login-server", CONTROL]],
 )
 def test_up_compares_a_login_server_of_ones_own_without_asking_net(net_env, given) -> None:
-    _signed_in(net_env)
+    net_env.signed_in()
     net_env.add("GET", NETWORK, json=network())
 
     result = net_env.invoke("up", "--network", NETWORK_REF, *given)
@@ -554,9 +636,8 @@ def test_up_compares_a_login_server_of_ones_own_without_asking_net(net_env, give
 
 @POSIX
 def test_up_reads_a_login_server_given_by_name(net_env) -> None:
-    _signed_in(net_env)
-    listed = f"Server      URL                          Login\nproduction  {CONTROL}  ada*\n"
-    net_env.daemon(_status(), _prefs(), listed)
+    net_env.signed_in()
+    net_env.client(servers=f"Server      URL  Login\nproduction  {CONTROL}  ada*\n")
     net_env.add("GET", NETWORK, json=network())
 
     result = net_env.invoke("up", "--network", NETWORK_REF, "--login-server", "production")
@@ -568,20 +649,9 @@ def test_up_reads_a_login_server_given_by_name(net_env) -> None:
 
 
 @POSIX
-def test_a_login_server_by_an_unknown_name_is_left_to_rvs_net(net_env) -> None:
-    net_env.fake_client()
-    program = client_program.client_program()
-    net_env.daemon(servers="Server  URL  Login\n")
-    assert client_program.server_url(program, "lab") is None
-    # The list cannot be read, as with a client that has no server names.
-    net_env.daemon()
-    assert client_program.server_url(program, "lab") is None
-
-
-@POSIX
 def test_a_signed_in_up_that_fails_ends_like_rvs_net_with_nothing_to_revoke(net_env) -> None:
-    _signed_in(net_env, status=_status("Stopped"))
-    net_env.monkeypatch.setenv("FAKE_NET_EXIT", "4")
+    net_env.signed_in(client_status("Stopped"))
+    net_env.client(exit=4)
     net_env.add("GET", NETWORK, json=network())
     net_env.add("GET", META, json=_meta())
 
@@ -603,121 +673,17 @@ def _assert_minted(net_env, result, *, queries=QUERIES) -> None:
     assert "already" not in result.stderr
 
 
-@POSIX
-@pytest.mark.parametrize("state", ["NeedsLogin", "NoState", "NeedsMachineAuth", "Unknown", 3])
-def test_up_mints_a_key_for_a_device_that_needs_a_login(net_env, state) -> None:
-    _signed_in(net_env, status=_status(state))
-    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
-
-    result = net_env.invoke("up", "--network", NETWORK_REF)
-
-    # The state alone decides: no network or control server lookup.
-    _assert_minted(net_env, result, queries=QUERIES[:1])
-    assert not net_env.requests("GET")
-
-
-@POSIX
-@pytest.mark.parametrize(
-    "status",
-    [
-        pytest.param(_status(HaveNodeKey=False), id="no-node-key"),
-        pytest.param(_status(Self={"Expired": True}), id="expired"),
-        pytest.param(_status(Self={"KeyExpiry": "2001-01-01T00:00:00Z"}), id="key-expired"),
-        pytest.param(_status(Self={"KeyExpiry": "soon"}), id="unreadable-expiry"),
-        pytest.param(_status(Self={"KeyExpiry": "2999-01-01T00:00:00"}), id="expiry-without-zone"),
-        pytest.param(_status(Self={"KeyExpiry": 7}), id="odd-expiry"),
-        pytest.param(_status(CurrentTailnet=None), id="no-network"),
-        pytest.param(_status(CurrentTailnet={"Name": ""}), id="empty-network"),
-    ],
-)
-def test_up_mints_a_key_when_the_status_shows_no_usable_sign_in(net_env, status) -> None:
-    _signed_in(net_env, status=status)
-    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
-
-    result = net_env.invoke("up", "--network", NETWORK_REF)
-
-    _assert_minted(net_env, result, queries=QUERIES[:1])
-
-
-@POSIX
-@pytest.mark.parametrize(
-    "status",
-    [
-        pytest.param("", id="empty"),
-        pytest.param("not json", id="not-json"),
-        pytest.param([], id="not-an-object"),
-        pytest.param({}, id="no-fields"),
-        pytest.param({k: v for k, v in _status().items() if k != "HaveNodeKey"}, id="no-node-key"),
-        pytest.param({k: v for k, v in _status().items() if k != "Self"}, id="no-self"),
-    ],
-)
-def test_up_mints_a_key_when_the_status_cannot_tell(net_env, status) -> None:
-    _signed_in(net_env, status=status)
-    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
-
-    result = net_env.invoke("up", "--network", NETWORK_REF)
-
-    _assert_minted(net_env, result, queries=QUERIES[:1])
-
-
-@POSIX
-@pytest.mark.parametrize(
-    "prefs",
-    [
-        pytest.param(_prefs(LoggedOut=True), id="logged-out"),
-        pytest.param({"ControlURL": CONTROL}, id="no-logged-out"),
-        pytest.param(_prefs(""), id="empty-control"),
-        pytest.param(_prefs(None), id="no-control"),
-        pytest.param("[]", id="not-an-object"),
-    ],
-)
-def test_up_mints_a_key_when_the_preferences_show_no_usable_sign_in(net_env, prefs) -> None:
-    _signed_in(net_env, prefs=prefs)
-    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
-
-    result = net_env.invoke("up", "--network", NETWORK_REF)
-
-    _assert_minted(net_env, result)
-    assert not net_env.requests("GET", META)
-
-
-@POSIX
-def test_up_mints_a_key_when_the_preferences_cannot_be_read(net_env) -> None:
-    net_env.fake_client()
-    net_env.daemon(_status(), None)
-    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
-
-    result = net_env.invoke("up", "--network", NETWORK_REF)
-
-    _assert_minted(net_env, result)
-
-
 # ── From one network to another ──────────────────────────────────────────────
 
-LAB_DOMAIN = "lab-3456789a.net.example"
-SIGN_IN_QUERIES = [*QUERIES, list(client_program.SIGN_INS_QUERY)]
 
+def _in_lab(net_env, *others, state="Running", there="Running", compares=False) -> None:
+    """A device in the network lab that is asked for corp, with *others* as other sign-ins.
 
-def _sign_in(ref: str, domain: str, control: str = CONTROL) -> dict:
-    """A sign-in as the client's service lists it."""
-    return {
-        "ID": ref,
-        "Name": "ada",
-        "ControlURL": control,
-        "NetworkProfile": {"DomainName": domain, "MagicDNSName": domain, "DisplayName": domain},
-    }
-
-
-IN_LAB = _sign_in("1a2b", LAB_DOMAIN)
-IN_CORP = _sign_in("3c4d", DOMAIN)
-
-
-def _in_lab(net_env, *, compares: bool = False) -> None:
-    """A device that uses its sign-in to the network lab, and is asked for corp.
-
-    With *compares*, it has a sign-in to corp, whose control server is compared.
+    *there* is its state once it moved. With *compares*, the control server of its
+    sign-in to corp is compared.
     """
-    _signed_in(net_env, status=_status(domain=LAB_DOMAIN))
+    net_env.signed_in(client_status(state, LAB_DOMAIN))
+    net_env.sign_ins(IN_LAB, *others, current="1a2b", there=client_status(there))
     net_env.add("GET", NETWORK, json=network())
     if compares:
         net_env.add("GET", META, json=_meta())
@@ -725,8 +691,7 @@ def _in_lab(net_env, *, compares: bool = False) -> None:
 
 @POSIX
 def test_up_switches_to_the_sign_in_the_device_has_in_the_network(net_env) -> None:
-    _in_lab(net_env, compares=True)
-    net_env.sign_ins(IN_LAB, IN_CORP, current="1a2b", status_there=_status("Stopped"))
+    _in_lab(net_env, IN_CORP, there="Stopped", compares=True)
 
     result = net_env.invoke("up", "--network", NETWORK_REF, "--shields-up")
 
@@ -750,8 +715,7 @@ def test_up_switches_to_the_sign_in_the_device_has_in_the_network(net_env) -> No
 def test_a_switch_without_options_keeps_the_settings_the_device_has_there(
     net_env, state, after
 ) -> None:
-    _in_lab(net_env, compares=True)
-    net_env.sign_ins(IN_LAB, IN_CORP, current="1a2b", status_there=_status(state))
+    _in_lab(net_env, IN_CORP, there=state, compares=True)
 
     result = net_env.invoke("up", "--network", NETWORK_REF)
 
@@ -762,8 +726,7 @@ def test_a_switch_without_options_keeps_the_settings_the_device_has_there(
 
 @POSIX
 def test_up_mints_a_key_when_the_sign_in_it_switched_to_needs_one(net_env) -> None:
-    _in_lab(net_env, compares=True)
-    net_env.sign_ins(IN_LAB, IN_CORP, current="1a2b", status_there=_status("NeedsLogin"))
+    _in_lab(net_env, IN_CORP, there="NeedsLogin", compares=True)
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
     result = net_env.invoke("up", "--network", NETWORK_REF)
@@ -779,13 +742,12 @@ def test_up_mints_a_key_when_the_sign_in_it_switched_to_needs_one(net_env) -> No
 def test_up_adds_a_sign_in_to_a_network_the_device_is_not_in(net_env) -> None:
     # rvs-net up would keep the device in lab, and leave the new key unused.
     _in_lab(net_env)
-    net_env.sign_ins(IN_LAB, current="1a2b")
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
     result = net_env.invoke("up", "--network", NETWORK_REF, "--shields-up")
 
     assert result.exit_code == 0, result.output
-    assert net_env.queries() == SIGN_IN_QUERIES
+    assert net_env.queries() == [*QUERIES, list(sign_in.SAVED_QUERY)]
     (run,) = net_env.runs()
     assert run["arguments"] == [
         "login",
@@ -802,16 +764,14 @@ def test_up_adds_a_sign_in_to_a_network_the_device_is_not_in(net_env) -> None:
 @pytest.mark.parametrize(
     ("other", "compares"),
     [
-        pytest.param([], False, id="unknown"),
         pytest.param(
-            [IN_LAB, _sign_in("5e6f", DOMAIN, "https://elsewhere.example")], True, id="server"
+            client_sign_in("5e6f", DOMAIN, "https://elsewhere.example"), True, id="server"
         ),
-        pytest.param([IN_LAB, {"ID": "5e6f", "ControlURL": CONTROL}], False, id="incomplete"),
+        pytest.param({"ID": "5e6f", "ControlURL": CONTROL}, False, id="incomplete"),
     ],
 )
 def test_up_never_switches_to_a_sign_in_it_cannot_match(net_env, other, compares) -> None:
-    _in_lab(net_env, compares=compares)
-    net_env.sign_ins(*other, current="1a2b")
+    _in_lab(net_env, other, compares=compares)
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
     result = net_env.invoke("up", "--network", NETWORK_REF)
@@ -821,34 +781,93 @@ def test_up_never_switches_to_a_sign_in_it_cannot_match(net_env, other, compares
 
 
 @POSIX
-def test_a_failed_sign_in_takes_the_device_back_and_revokes_the_key(net_env) -> None:
-    _in_lab(net_env)
-    net_env.sign_ins(IN_LAB, current="1a2b", status_there=_status(domain=LAB_DOMAIN))
-    net_env.monkeypatch.setenv("FAKE_NET_EXIT", "6")
+@pytest.mark.parametrize(
+    ("others", "there", "command"),
+    [([], "NeedsLogin", "login"), ([IN_CORP], "NeedsLogin", "up")],
+    ids=["new", "expired"],
+)
+def test_a_failed_sign_in_revokes_the_key_and_takes_the_device_back(
+    net_env, others, there, command
+) -> None:
+    _in_lab(net_env, *others, there=there, compares=bool(others))
+    net_env.client(exit=6)
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
-    net_env.add("DELETE", MINTED_KEY, status=204)
+    before_revoke: list[str] = []
+
+    def revoke(_request) -> httpx2.Response:
+        before_revoke.extend(run["arguments"][0] for run in net_env.runs())
+        return httpx2.Response(204)
+
+    net_env.code.mock.add_callback(revoke, method="DELETE", url=f"{API_URL}{MINTED_KEY}")
 
     result = net_env.invoke("up", "--network", NETWORK_REF)
 
-    # The status of rvs-net login stays the command's.
+    # The status of rvs-net stays the command's.
     assert result.exit_code == 6
-    assert net_env.runs()[1:] == [{"arguments": ["switch", "1a2b"]}]
-    assert len(net_env.requests("DELETE", MINTED_KEY)) == 1
+    # The switch back can take long: the key goes first.
+    assert before_revoke[-1] == command
+    assert net_env.runs()[len(before_revoke) :] == [{"arguments": ["switch", "1a2b"]}]
+    assert f"goes back to the private network {LAB_DOMAIN}" in result.stderr
+
+
+@POSIX
+def test_a_refused_key_takes_the_device_back_from_an_expired_sign_in(net_env) -> None:
+    _in_lab(net_env, IN_CORP, there="NeedsLogin", compares=True)
+    net_env.add("POST", MINT, status=403, json=error("AdminRequired", "Not allowed."))
+
+    result = net_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 1
+    assert [run["arguments"] for run in net_env.runs()] == [["switch", "3c4d"], ["switch", "1a2b"]]
+
+
+@POSIX
+def test_a_stopped_wait_for_approval_takes_the_device_back(net_env) -> None:
+    _in_lab(net_env, IN_CORP, there="NeedsMachineAuth", compares=True)
+    net_env.client(exit=1)
+
+    result = net_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 1
+    assert "connects once a Network Admin approves it" in result.stderr
+    assert not net_env.requests("POST")
+    assert [run["arguments"] for run in net_env.runs()] == [
+        ["switch", "3c4d"],
+        ["up"],
+        ["switch", "1a2b"],
+    ]
+
+
+@POSIX
+@pytest.mark.parametrize("state", ["NeedsLogin", "NeedsMachineAuth"])
+@pytest.mark.parametrize("others", [[IN_CORP], []], ids=["saved", "new"])
+def test_a_sign_in_that_cannot_connect_does_not_hold_the_device(net_env, state, others) -> None:
+    # A key given to `rvs-net up` here would be refused: the device's node key belongs to lab.
+    _in_lab(net_env, *others, state=state, compares=bool(others))
+    if not others:
+        net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
+
+    result = net_env.invoke("up", "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    (run,) = net_env.runs()
+    assert run["arguments"][0] == ("switch" if others else "login")
+    assert len(net_env.requests("POST", MINT)) == (0 if others else 1)
 
 
 @POSIX
 def test_up_stops_when_the_device_did_not_switch(net_env) -> None:
-    _in_lab(net_env, compares=True)
-    net_env.sign_ins(IN_LAB, IN_CORP, current="1a2b", switches=False)
+    _in_lab(net_env, IN_CORP, compares=True)
+    net_env.client(switches=False)
 
     result = net_env.invoke("up", "--network", NETWORK_REF, root_json=True)
 
     assert result.exit_code == 1
     envelope = json.loads(result.stderr.strip().splitlines()[-1])
     assert envelope["code"] == "NetSwitchFailed"
-    assert envelope["hint"] == f"Run `rvs-net switch {DOMAIN}` to see why."
+    assert envelope["hint"] == "Run `rvs-net switch 3c4d` to see why."
     # It neither brings the wrong network up nor mints a key for it.
-    assert [run["arguments"][0] for run in net_env.runs()] == ["switch"]
+    assert [run["arguments"] for run in net_env.runs()] == [["switch", "3c4d"], ["switch", "1a2b"]]
     assert not net_env.requests("POST")
 
 
@@ -857,12 +876,12 @@ def test_up_stops_when_the_device_did_not_switch(net_env) -> None:
     ("arguments", "passed", "ephemeral"),
     [
         (["--ephemeral"], [], True),
-        (["--force-reauth", "--reset", "--shields-up"], ["--shields-up"], False),
+        (["--force-reauth", "--shields-up"], ["--shields-up"], False),
+        (["--force-reauth", "--accept-risk", "all", "--qr"], ["--qr"], False),
     ],
 )
 def test_a_new_key_in_another_network_adds_a_sign_in(net_env, arguments, passed, ephemeral) -> None:
-    _in_lab(net_env)
-    net_env.sign_ins(IN_LAB, IN_CORP, current="1a2b")
+    _in_lab(net_env, IN_CORP)
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
     result = net_env.invoke("up", "--network", NETWORK_REF, *arguments)
@@ -871,16 +890,27 @@ def test_a_new_key_in_another_network_adds_a_sign_in(net_env, arguments, passed,
     assert net_env.write_json("POST", MINT) == {"ephemeral": ephemeral}
     (run,) = net_env.runs()
     assert run["arguments"][0] == "login"
-    # rvs-net login has neither --force-reauth nor --reset.
+    # rvs-net login has neither --force-reauth nor --accept-risk.
     assert run["arguments"][2:] == [f"--login-server={CONTROL}", *passed]
 
 
 def test_login_takes_what_follows_a_double_dash_unchanged() -> None:
-    assert client_program.login_arguments(["--reset=true", "--shields-up", "--", "--reset"]) == [
-        "--shields-up",
-        "--",
-        "--reset",
-    ]
+    given = ["--accept-risk=all", "--shields-up", "--", "--reset", "--json"]
+
+    assert client_program.login_arguments(given) == ["--shields-up", "--", "--reset", "--json"]
+
+
+@POSIX
+@pytest.mark.parametrize("option", ["--json", "--reset"])
+def test_an_option_that_login_lacks_is_refused_before_a_new_sign_in(net_env, option) -> None:
+    _in_lab(net_env)
+
+    result = net_env.invoke("up", "--network", NETWORK_REF, option)
+
+    assert result.exit_code == 2
+    assert f"takes no {option}" in result.stderr
+    assert not net_env.requests("POST")
+    assert net_env.runs() == []
 
 
 # ── The first network of an account ──────────────────────────────────────────
@@ -908,7 +938,7 @@ def test_up_creates_the_personal_network_with_the_first_device(net_env) -> None:
 @POSIX
 def test_a_device_in_a_network_never_creates_one_unasked(net_env) -> None:
     # Its account may have no network of its own: the device stays where it is.
-    _signed_in(net_env, status=_status("Stopped", domain=LAB_DOMAIN))
+    net_env.signed_in(client_status("Stopped", LAB_DOMAIN))
 
     result = net_env.invoke("up")
 
@@ -996,7 +1026,7 @@ def test_a_member_is_told_who_turns_private_networks_on(net_env) -> None:
 
 @POSIX
 def test_up_mints_a_key_for_a_network_without_a_dns_domain(net_env) -> None:
-    _signed_in(net_env)
+    net_env.signed_in()
     answer = network()
     del answer["dns_domain"]
     net_env.add("GET", NETWORK, json=answer)
@@ -1010,7 +1040,7 @@ def test_up_mints_a_key_for_a_network_without_a_dns_domain(net_env) -> None:
 @POSIX
 def test_up_mints_a_key_for_another_control_server(net_env) -> None:
     # Down: rvs-net up changes the server of a connected device only with --force-reauth.
-    _signed_in(net_env, status=_status("Stopped"), prefs=_prefs("https://elsewhere.example"))
+    net_env.signed_in(client_status("Stopped"), control="https://elsewhere.example")
     net_env.add("GET", NETWORK, json=network())
     net_env.add("GET", META, json=_meta())
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
@@ -1023,7 +1053,7 @@ def test_up_mints_a_key_for_another_control_server(net_env) -> None:
 
 @POSIX
 def test_up_mints_a_key_for_a_login_server_of_ones_own_that_differs(net_env) -> None:
-    _signed_in(net_env, status=_status("Stopped"))
+    net_env.signed_in(client_status("Stopped"))
     net_env.add("GET", NETWORK, json=network())
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
@@ -1045,7 +1075,7 @@ def test_up_mints_a_key_for_a_login_server_of_ones_own_that_differs(net_env) -> 
     ],
 )
 def test_up_mints_a_key_when_net_does_not_name_its_control_server(net_env, meta) -> None:
-    _signed_in(net_env)
+    net_env.signed_in()
     net_env.add("GET", NETWORK, json=network())
     net_env.add("GET", META, **meta)
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
@@ -1061,7 +1091,7 @@ def test_up_mints_a_key_when_net_does_not_name_its_control_server(net_env, meta)
     [["--force-reauth"], ["-force-reauth"], ["--force-reauth=true"]],
 )
 def test_up_always_mints_a_key_when_asked_to_register_again(net_env, arguments) -> None:
-    _signed_in(net_env)
+    net_env.signed_in()
     net_env.add("GET", NETWORK, json=network())
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
@@ -1073,7 +1103,7 @@ def test_up_always_mints_a_key_when_asked_to_register_again(net_env, arguments) 
 
 @POSIX
 def test_up_mints_a_key_to_register_a_signed_in_device_as_ephemeral(net_env) -> None:
-    _signed_in(net_env)
+    net_env.signed_in()
     net_env.add("GET", NETWORK, json=network())
     net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
 
@@ -1084,19 +1114,26 @@ def test_up_mints_a_key_to_register_a_signed_in_device_as_ephemeral(net_env) -> 
 
 
 @POSIX
-def test_up_without_its_service_mints_a_key_as_before(net_env) -> None:
-    # rvs-net status fails while rvs-netd is not running: rvs-net up says so
-    # itself, and the key it was given is revoked.
-    net_env.fake_client(exit_code=1)
-    net_env.add("POST", MINT, status=201, json=_minted(control_url=CONTROL))
-    net_env.add("DELETE", MINTED_KEY, status=204)
+@pytest.mark.parametrize(
+    ("client", "code", "said"),
+    [
+        ({"running": False}, "NetServiceUnavailable", "failed to connect to rvs-netd"),
+        ({"operator": False}, "NetOperatorRequired", "sudo rvs-net set --operator=$USER"),
+    ],
+    ids=["no-service", "not-the-operator"],
+)
+def test_up_stops_before_the_api_when_the_client_would_refuse(net_env, client, code, said) -> None:
+    net_env.fake_client()
+    net_env.client(**client)
 
-    result = net_env.invoke("up", "--network", NETWORK_REF)
+    result = net_env.invoke("up", "--network", NETWORK_REF, root_json=True)
 
     assert result.exit_code == 1
-    assert net_env.queries() == QUERIES[:1]
-    assert len(net_env.requests("POST", MINT)) == 1
-    assert len(net_env.requests("DELETE", MINTED_KEY)) == 1
+    envelope = json.loads(result.stderr.strip().splitlines()[-1])
+    assert envelope["code"] == code
+    assert said in envelope["message"] + envelope["hint"]
+    assert not net_env.requests()
+    assert net_env.runs() == []
 
 
 @pytest.mark.parametrize(
@@ -1131,47 +1168,6 @@ def test_force_reauth_is_read_as_rvs_net_reads_it(arguments, forced) -> None:
 )
 def test_a_login_server_of_ones_own_is_read(arguments, server) -> None:
     assert client_program.given_login_server(["--shields-up", *arguments]) == server
-
-
-def test_a_query_that_cannot_start_reads_as_no_sign_in(tmp_path) -> None:
-    assert client_program.current_sign_in(str(tmp_path / "missing")) is None
-
-
-def test_a_query_that_hangs_reads_as_no_sign_in(monkeypatch) -> None:
-    def hang(*_args, **_kwargs):
-        raise subprocess.TimeoutExpired("rvs-net", 15)
-
-    monkeypatch.setattr(client_program.subprocess, "run", hang)
-
-    assert client_program.current_sign_in("rvs-net") is None
-
-
-def test_a_key_expiry_is_compared_with_now(monkeypatch) -> None:
-    answers = {
-        client_program.STATUS_QUERY: _status(Self={"KeyExpiry": "2027-01-01T00:00:00+07:00"}),
-        client_program.PREFS_QUERY: _prefs(),
-    }
-    monkeypatch.setattr(client_program, "_query", lambda _program, query: answers[query])
-
-    before = datetime(2026, 12, 31, 16, 59, tzinfo=UTC)
-    after = datetime(2026, 12, 31, 17, 0, tzinfo=UTC)
-    assert client_program.current_sign_in("rvs-net", now=before) == client_program.SignIn(
-        domain=DOMAIN, control_url=CONTROL, connected=True
-    )
-    assert client_program.current_sign_in("rvs-net", now=after) is None
-
-
-def test_a_key_that_never_expires_stays_usable(monkeypatch) -> None:
-    # A tagged device's key has no expiry: the status leaves KeyExpiry out.
-    answers = {
-        client_program.STATUS_QUERY: _status(Self={"ID": "n1", "DNSName": f"ci.{DOMAIN}."}),
-        client_program.PREFS_QUERY: _prefs(),
-    }
-    monkeypatch.setattr(client_program, "_query", lambda _program, query: answers[query])
-
-    assert client_program.current_sign_in("rvs-net") == client_program.SignIn(
-        domain=DOMAIN, control_url=CONTROL, connected=True
-    )
 
 
 # ── Forwarded commands ───────────────────────────────────────────────────────

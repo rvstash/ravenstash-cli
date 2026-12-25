@@ -29,6 +29,8 @@ from typing import TYPE_CHECKING, Any
 
 from .. import identity
 from . import install_trust
+from .client_program import CLIENT_PROGRAM as CLIENT
+from .client_program import CLIENT_SERVICE as DAEMON
 from .client_program import INSTALL_BY_HAND
 from .errors import CodeError
 from .install_trust import APK, OPENPGP, RELEASE_ROOTS, format_fingerprint
@@ -42,8 +44,6 @@ INSTALL_UNSUPPORTED = "NetInstallUnsupported"
 
 TRACKS = ("stable", "unstable")
 METHODS = ("auto", "apt", "dnf", "zypper", "apk", "pacman", "archive")
-DAEMON = "rvs-netd"
-CLIENT = "rvs-net"
 # Programs run as root are looked up here only, never in the caller's PATH.
 SYSTEM_DIRECTORIES = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
 # The PATH of every program the install runs: Linux's separator, whatever

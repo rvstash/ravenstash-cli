@@ -10,18 +10,15 @@ Use the ``net_env`` fixture (from ``conftest.py``)::
 It is ``code_env``'s isolated profile and fake API (a real
 :class:`rvs.client.ApiClient` behind ``httpx2_mock``). ``fake_client`` puts an
 ``rvs-net`` on ``PATH`` that logs its arguments, the registration key it was
-given and that file's mode, then exits with ``FAKE_NET_EXIT``. It answers the
-read-only queries of ``rvs net up`` (``status --json --peers=false``, ``debug
-prefs``, and ``server list``) with what ``daemon`` set, logged apart in
-``queries``; without an answer, it fails as when its service is not running.
-``sign_ins`` gives it sign-ins to several networks, which ``switch`` moves
-between.
+given and that file's mode, then exits with the given status. Its device is new
+until ``signed_in`` (one network) or ``sign_ins`` (several, which ``switch``
+moves between) says otherwise.
 
-``up`` refuses what the real one refuses on a device whose preferences
-``daemon`` set: options that leave out a setting other than the default, and
-another control server while it is connected. Only a bare ``up`` keeps every
-setting; from the client release after 0.1.6 (``keeps_settings``), so does one
-whose options only say how to sign in.
+It refuses what the real one refuses: a registration key for another network
+while the device has a sign-in, options that leave out a setting other than the
+default, another control server while the device is connected, any change by a
+user who may not manage it (``client(operator=False)``), and everything while
+its service is down (``client(running=False)``).
 """
 
 import json
@@ -29,14 +26,10 @@ import os
 import re
 import stat
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from code_support import API_URL, ORG_REF, PERSONAL_REF, CodeEnv, error, page, runner
 from rvs import output
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 NETWORK_REF = "nw_23456789"
@@ -45,6 +38,9 @@ DEVICE_REF = "nd_abcdefgh2345"
 OTHER_DEVICE_REF = "nd_bcdefghi2345"
 KEY_REF = "nk_k2m3n4p5"
 NAMESPACE_REF = "in_abcdefgh"
+# The control server, and the DNS domain of `network()`.
+CONTROL = "https://control.net.example"
+CORP_DOMAIN = "corp-23456789.net.example"
 # Made up: the registration key prefix and the 34 characters of its alphabet.
 SECRET_PREFIX = "rvs-net-key-"
 SECRET = SECRET_PREFIX + "0123456789abcdefghijkmnpqrstuvwxyz"
@@ -53,6 +49,8 @@ IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:-]{16,128}")
 
 __all__ = [
     "API_URL",
+    "CONTROL",
+    "CORP_DOMAIN",
     "DEVICE_REF",
     "KEY_REF",
     "NAMESPACE_REF",
@@ -63,6 +61,8 @@ __all__ = [
     "PERSONAL_REF",
     "SECRET",
     "NetEnv",
+    "client_sign_in",
+    "client_status",
     "device",
     "error",
     "network",
@@ -154,40 +154,77 @@ def registration_key(*, ref: str = KEY_REF, **overrides: Any) -> dict[str, Any]:
     return item
 
 
+def client_status(state: str = "Running", domain: str | None = CORP_DOMAIN, **fields: Any) -> Any:
+    """``rvs-net status --json --peers=false`` of a device signed in to *domain*."""
+    answer = {
+        "Version": "0.1.8",
+        "BackendState": state,
+        "HaveNodeKey": True,
+        "Self": {"ID": DEVICE_REF, "KeyExpiry": "2999-01-01T00:00:00.123456789Z"},
+        "Health": [],
+    }
+    if domain is not None:
+        # The client leaves it out while it has not reached the control server.
+        answer["CurrentTailnet"] = {"Name": domain, "MagicDNSSuffix": domain}
+    return {**answer, **fields}
+
+
+def client_sign_in(ref: str, domain: str, control: str = CONTROL) -> dict[str, Any]:
+    """A sign-in as the client's service lists it."""
+    return {
+        "ID": ref,
+        "Name": "ada",
+        "ControlURL": control,
+        "NetworkProfile": {"DomainName": domain, "MagicDNSName": domain, "DisplayName": domain},
+        "NodeID": DEVICE_REF,
+    }
+
+
 FAKE_CLIENT = """\
 import json, os, stat, sys
 
 arguments = sys.argv[1:]
-sign_ins = json.loads(os.environ.get("FAKE_NET_SIGN_INS", "[]"))
-moved = os.environ["FAKE_NET_LOG"] + ".current"
-current = os.environ.get("FAKE_NET_CURRENT", "")
-if os.path.exists(moved):
-    with open(moved, encoding="utf-8") as handle:
-        current = handle.read()
-answers = {
-    "status --json --peers=false": os.environ.get("FAKE_NET_STATUS"),
-    "debug prefs": os.environ.get("FAKE_NET_PREFS"),
-    "server list": os.environ.get("FAKE_NET_SERVERS"),
-    "debug localapi /localapi/v0/profiles/": json.dumps(sign_ins) if sign_ins else None,
-    "debug localapi /localapi/v0/profiles/current": json.dumps(
-        next((item for item in sign_ins if item["ID"] == current), {"ID": ""})
-    ),
+with open(os.environ["FAKE_NET"], encoding="utf-8") as handle:
+    fake = json.load(handle)
+
+
+def log(name, entry):
+    with open(os.environ["FAKE_NET"] + name, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\\n")
+
+
+def move(ref):
+    fake["current"] = ref
+    fake["status"], fake["status_there"] = fake["status_there"], fake["status"]
+    with open(os.environ["FAKE_NET"], "w", encoding="utf-8") as handle:
+        json.dump(fake, handle)
+
+
+def fail(message):
+    print(message, file=sys.stderr, flush=True)
+    sys.exit(1)
+
+
+empty = {"ID": "", "ControlURL": "", "NetworkProfile": {"DomainName": ""}}
+current = next((item for item in fake["sign_ins"] if item["ID"] == fake["current"]), empty)
+queries = {
+    "status --json --peers=false": fake["status"],
+    "debug localapi /localapi/v0/profiles/": fake["sign_ins"],
+    "debug localapi /localapi/v0/profiles/current": current,
+    "server list": fake["servers"],
 }
-if os.path.exists(moved):
-    answers["status --json --peers=false"] = os.environ["FAKE_NET_STATUS_THERE"]
 query = " ".join(arguments)
-if query in answers:
-    with open(os.environ["FAKE_NET_LOG"] + ".queries", "a", encoding="utf-8") as log:
-        log.write(json.dumps(arguments) + "\\n")
-    if answers[query] is None:
-        print("failed to connect to the local Private Networks service", file=sys.stderr)
-        sys.exit(1)
-    print(answers[query])
+if query in queries:
+    log(".queries", arguments)
+    if not fake["running"]:
+        fail("failed to connect to rvs-netd; is it running?")
+    if "profiles" in query and not fake["operator"]:
+        print("profiles access denied")
+        fail("# Response status 403 Forbidden\\n403 Forbidden")
+    answer = queries[query]
+    print(answer if isinstance(answer, str) else json.dumps(answer))
     sys.exit(0)
 record = {"arguments": arguments}
-if arguments[0] == "switch" and "FAKE_NET_SWITCH_REFUSED" not in os.environ:
-    with open(moved, "w", encoding="utf-8") as handle:
-        handle.write(arguments[1])
 for argument in arguments:
     if argument.startswith("--auth-key=file:"):
         path = argument.removeprefix("--auth-key=file:")
@@ -195,26 +232,25 @@ for argument in arguments:
         record["key_mode"] = stat.S_IMODE(os.stat(path).st_mode)
         with open(path, encoding="utf-8") as handle:
             record["key"] = handle.read()
-with open(os.environ["FAKE_NET_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps(record) + "\\n")
-
-
-def answer(name):
-    try:
-        value = json.loads(os.environ.get(name, "{}"))
-    except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
+log(".runs", record)
+if arguments[0] in {"up", "login", "switch"} and not (fake["running"] and fake["operator"]):
+    fail("Access denied: prefs write access denied")
+if arguments[0] == "switch" and arguments[1] in [item["ID"] for item in fake["sign_ins"]]:
+    if fake["switches"]:
+        move(arguments[1])
+    sys.exit(0)
 
 
 def refusal():
     # cmd/tailscale/cli/up.go: checkForAccidentalSettingReverts and updatePrefs.
     default_server = "https://default.net.example"
-    status = answer("FAKE_NET_STATUS_THERE" if os.path.exists(moved) else "FAKE_NET_STATUS")
-    state, prefs = status.get("BackendState"), answer("FAKE_NET_PREFS")
-    held = prefs.get("ControlURL")
+    state, prefs = fake["status"]["BackendState"], fake["prefs"]
+    held = current["ControlURL"]
     if not held:
         return None
+    network = current["NetworkProfile"]["DomainName"]
+    if "key" in record and "--force-reauth" not in arguments and network != fake["key_network"]:
+        return "backend error: This node key belongs to another device."
     given, value_of = {}, None
     for argument in arguments[1:]:
         if argument == "--":
@@ -226,16 +262,14 @@ def refusal():
         elif value_of:
             given[value_of], value_of = argument, None
     server = given.get("login-server", default_server)
-    for line in os.environ.get("FAKE_NET_SERVERS", "").splitlines():
+    for line in fake["servers"].splitlines():
         if line.split()[:1] == [server]:
             server = line.split()[1]
     changed = server.rstrip("/").lower() != held.rstrip("/").lower()
     bare = not given and state != "NeedsLogin"
     how_to_sign_in = {"auth-key", "login-server", "qr", "json", "timeout"}
-    keeps = "FAKE_NET_KEEPS" in os.environ and not changed and set(given) <= how_to_sign_in
-    if changed and state == "Running" and "force-reauth" not in given and not (
-        bare and "FAKE_NET_KEEPS" in os.environ
-    ):
+    keeps = not changed and set(given) <= how_to_sign_in
+    if changed and state == "Running" and "force-reauth" not in given and not bare:
         return "can't change --login-server without --force-reauth"
     if bare or keeps:
         return None
@@ -263,12 +297,17 @@ def refusal():
     )
 
 
-refused = refusal() if arguments[:1] == ["up"] else None
+refused = refusal() if arguments[0] == "up" else None
 if refused:
-    print(refused, file=sys.stderr, flush=True)
-    sys.exit(1)
+    fail(refused)
+if "key" in record and fake["joins"]:
+    fake["sign_ins"].append(fake["joins"])
+    move(fake["joins"]["ID"])
+elif arguments[0] == "login":
+    # The device leaves its network before it signs in to the other one.
+    move("")
 print("rvs-net ran", flush=True)
-sys.exit(int(os.environ.get("FAKE_NET_EXIT", "0")))
+sys.exit(fake["exit"])
 """
 
 
@@ -279,7 +318,8 @@ class NetEnv:
         self.code = code_env
         self.monkeypatch = code_env.monkeypatch
         self.tmp_path = code_env.tmp_path
-        self.log = code_env.tmp_path / "rvs-net.log"
+        self.fake = code_env.tmp_path / "rvs-net.json"
+        self._client: dict[str, Any] = {}
 
     def add(self, method: str, path: str, **kwargs: Any) -> None:
         self.code.add(method, path, **kwargs)
@@ -317,64 +357,63 @@ class NetEnv:
         output.set_json(False)
         return result
 
-    def fake_client(self, exit_code: int = 0, *, keeps_settings: bool = False) -> Path:
-        """Put a fake ``rvs-net`` first on ``PATH``; return its directory.
-
-        *keeps_settings* makes it a release after 0.1.6 (see the module's text).
-        """
+    def fake_client(self, exit_code: int = 0) -> None:
+        """Put a fake ``rvs-net`` first on ``PATH``, on a device that is in no network."""
         directory = self.tmp_path / "net-bin"
         directory.mkdir(exist_ok=True)
         program = directory / "rvs-net"
         program.write_text(f"#!{sys.executable}\n{FAKE_CLIENT}", encoding="utf-8")
         program.chmod(program.stat().st_mode | stat.S_IXUSR)
         self.monkeypatch.setenv("PATH", f"{directory}{os.pathsep}/usr/bin{os.pathsep}/bin")
-        self.monkeypatch.setenv("FAKE_NET_LOG", str(self.log))
-        self.monkeypatch.setenv("FAKE_NET_EXIT", str(exit_code))
-        if keeps_settings:
-            self.monkeypatch.setenv("FAKE_NET_KEEPS", "1")
-        return directory
+        self.monkeypatch.setenv("FAKE_NET", str(self.fake))
+        self._client = {
+            "running": True,
+            "operator": True,
+            "exit": exit_code,
+            "status": {"BackendState": "NeedsLogin", "HaveNodeKey": False},
+            "status_there": {"BackendState": "NeedsLogin", "HaveNodeKey": False},
+            "sign_ins": [],
+            "current": "",
+            "prefs": {},
+            "servers": "",
+            # The sign-in a registration key adds: with one, the device registered.
+            "joins": None,
+            "switches": True,
+            "key_network": CORP_DOMAIN,
+        }
+        self.client()
 
-    def daemon(self, status: Any = None, prefs: Any = None, servers: str | None = None) -> None:
-        """What the fake ``rvs-net`` prints for ``status --json``, ``debug prefs``, ``server list``.
+    def client(self, **changes: Any) -> None:
+        """Change how the fake ``rvs-net`` answers (see ``fake_client`` for the names)."""
+        assert changes.keys() <= self._client.keys()
+        self._client |= changes
+        self.fake.write_text(json.dumps(self._client), encoding="utf-8")
 
-        An object is printed as JSON and a string as it is; ``None`` makes the
-        query fail, as when the service is not running.
+    def signed_in(self, status: Any = None, *, control: str = CONTROL, **prefs: Any) -> None:
+        """A fake ``rvs-net`` whose device is signed in to the network of *status*.
+
+        *prefs* are the device's settings, by their names in ``rvs-net debug prefs``.
         """
-        for name, answer in (
-            ("FAKE_NET_STATUS", status),
-            ("FAKE_NET_PREFS", prefs),
-            ("FAKE_NET_SERVERS", servers),
-        ):
-            if answer is None:
-                self.monkeypatch.delenv(name, raising=False)
-            else:
-                text = answer if isinstance(answer, str) else json.dumps(answer)
-                self.monkeypatch.setenv(name, text)
+        status = client_status() if status is None else status
+        domain = status.get("CurrentTailnet", {}).get("Name", CORP_DOMAIN)
+        self.fake_client()
+        self.client(
+            status=status,
+            sign_ins=[client_sign_in("3c4d", domain, control)],
+            current="3c4d",
+            prefs=prefs,
+        )
 
-    def sign_ins(
-        self,
-        *sign_ins: dict[str, Any],
-        current: str,
-        status_there: Any = None,
-        switches: bool = True,
-    ) -> None:
+    def sign_ins(self, *sign_ins: dict[str, Any], current: str, there: Any = None) -> None:
         """The sign-ins the fake ``rvs-net`` keeps, and the ID of the one it uses.
 
-        After a ``switch``, its status is *status_there*; without *switches*, a
-        ``switch`` changes nothing.
+        *there* is its status in another one, once the device moved there.
         """
-        self.monkeypatch.setenv("FAKE_NET_SIGN_INS", json.dumps(sign_ins))
-        self.monkeypatch.setenv("FAKE_NET_CURRENT", current)
-        self.monkeypatch.setenv("FAKE_NET_STATUS_THERE", json.dumps(status_there))
-        if not switches:
-            self.monkeypatch.setenv("FAKE_NET_SWITCH_REFUSED", "1")
+        self.client(sign_ins=sign_ins, current=current, status_there=there or client_status())
 
     def queries(self) -> list[list[str]]:
         """The read-only queries the fake ``rvs-net`` answered or refused, in order."""
-        path = self.log.with_name(self.log.name + ".queries")
-        if not path.exists():
-            return []
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return self._logged(".queries")
 
     def no_client(self) -> None:
         empty = self.tmp_path / "empty-bin"
@@ -383,6 +422,10 @@ class NetEnv:
 
     def runs(self) -> list[dict[str, Any]]:
         """What the fake ``rvs-net`` recorded, one entry per run."""
-        if not self.log.exists():
+        return self._logged(".runs")
+
+    def _logged(self, name: str) -> list[Any]:
+        path = self.fake.with_name(self.fake.name + name)
+        if not path.exists():
             return []
-        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
