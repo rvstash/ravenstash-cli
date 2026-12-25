@@ -59,13 +59,6 @@ def person_name(person: Any) -> str:
     return _text(found.get("handle") or found.get("display_label"))
 
 
-def namespace_label(network: dict[str, Any]) -> str:
-    """``name (in_...)`` of a network's namespace, or whichever of the two the server sent."""
-    namespace = _object(network.get("namespace"))
-    name, ref = _text(namespace.get("name")), _text(namespace.get("ref"))
-    return f"{name} ({ref})" if name and ref else name or ref
-
-
 def account_label(network: dict[str, Any]) -> str:
     """``handle (ac_...)`` of the account that owns a network."""
     account = _object(network.get("account"))
@@ -78,15 +71,11 @@ def account_label(network: dict[str, Any]) -> str:
 
 def network_table(networks: list[dict[str, Any]]) -> None:
     output.table(
-        ["NAME", "ID", "NAMESPACE", "ROLE", "DEVICES", "STATE", "APPROVAL", "KEY EXPIRY"],
+        ["NAME", "ID", "ROLE", "DEVICES", "STATE", "APPROVAL", "KEY EXPIRY"],
         [
             [
                 _text(item.get("name")),
                 _text(item.get("ref")),
-                _text(
-                    _object(item.get("namespace")).get("name")
-                    or _object(item.get("namespace")).get("ref")
-                ),
                 _text(item.get("role")),
                 _text(item.get("device_count")),
                 _text(item.get("state")),
@@ -95,7 +84,7 @@ def network_table(networks: list[dict[str, Any]]) -> None:
             ]
             for item in networks
         ],
-        optional=("KEY EXPIRY", "APPROVAL", "NAMESPACE", "DEVICES"),
+        optional=("KEY EXPIRY", "APPROVAL", "DEVICES"),
     )
 
 
@@ -104,6 +93,9 @@ def network_view(network: dict[str, Any]) -> None:
     state = _text(network.get("state"))
     if network.get("state_reason"):
         state = f"{state} ({network['state_reason']})"
+    # A personal account has no members to give a role.
+    organization = _object(network.get("account")).get("type") == "organization"
+    members = {"Every member": _text(settings.get("member_role"))} if organization else {}
     output.kv(
         {
             "Name": _text(network.get("name")),
@@ -111,8 +103,8 @@ def network_view(network: dict[str, Any]) -> None:
             "DNS label": _text(network.get("dns_label")),
             "DNS domain": _text(network.get("dns_domain")),
             "Account": account_label(network),
-            "Namespace": namespace_label(network),
             "Your role": _text(network.get("role")),
+            **members,
             "State": state,
             "Device approval": _on_off(settings.get("device_approval")),
             "Key expiry": f"{settings.get('key_expiry_days')} days",

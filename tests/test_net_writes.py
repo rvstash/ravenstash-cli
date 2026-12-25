@@ -16,14 +16,12 @@ from net_support import (
     DEVICE_REF,
     IDEMPOTENCY_KEY,
     KEY_REF,
-    NAMESPACE_REF,
     NETWORK_REF,
     ORG_REF,
     SECRET,
     device,
     error,
     network,
-    page,
     registration_key,
 )
 
@@ -47,16 +45,6 @@ def waits(monkeypatch) -> list[float]:
 
 def _envelope(result) -> dict:
     return json.loads(result.stderr.strip().splitlines()[-1])
-
-
-def _namespace() -> dict:
-    return {
-        "account": {"handle": "acme", "ref": ORG_REF, "type": "organization"},
-        "is_default": True,
-        "name": "acme",
-        "realm": "internal",
-        "ref": NAMESPACE_REF,
-    }
 
 
 # ── Idempotency keys ─────────────────────────────────────────────────────────
@@ -280,7 +268,6 @@ def test_an_account_the_credential_cannot_act_for_is_named(net_env) -> None:
 
 
 def test_network_create_names_an_account_it_cannot_act_for(net_env) -> None:
-    net_env.add("GET", "/v0/platform/namespaces", any_params=True, json=page([_namespace()]))
     net_env.add(
         "POST",
         NETWORKS,
@@ -289,7 +276,7 @@ def test_network_create_names_an_account_it_cannot_act_for(net_env) -> None:
         json=error("NotFound", "Not found."),
     )
 
-    result = net_env.invoke("create", "corp", root_json=True)
+    result = net_env.invoke("create", "corp", "--account", ORG_REF, root_json=True)
 
     assert result.exit_code == 1
     envelope = _envelope(result)

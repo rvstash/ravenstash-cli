@@ -14,6 +14,8 @@ given and that file's mode, then exits with ``FAKE_NET_EXIT``. It answers the
 read-only queries of ``rvs net up`` (``status --json --peers=false``, ``debug
 prefs``, and ``server list``) with what ``daemon`` set, logged apart in
 ``queries``; without an answer, it fails as when its service is not running.
+``sign_ins`` gives it sign-ins to several networks, which ``switch`` moves
+between.
 
 ``up`` refuses what the real one refuses on a device whose preferences
 ``daemon`` set: options that leave out a setting other than the default, and
@@ -81,7 +83,7 @@ def network(name: str = "corp", *, ref: str = NETWORK_REF, **overrides: Any) -> 
         "state": "active",
         "state_reason": None,
         "role": "admin",
-        "settings": {"device_approval": True, "key_expiry_days": 180},
+        "settings": {"device_approval": True, "key_expiry_days": 180, "member_role": "user"},
         "ipv4_pool": ["100.64.0.0/10"],
         "ipv6_prefix": "fd7a:115c:a1e0:ab12::/64",
         "device_count": 2,
@@ -156,20 +158,36 @@ FAKE_CLIENT = """\
 import json, os, stat, sys
 
 arguments = sys.argv[1:]
-query = {
-    "status --json --peers=false": "FAKE_NET_STATUS",
-    "debug prefs": "FAKE_NET_PREFS",
-    "server list": "FAKE_NET_SERVERS",
-}.get(" ".join(arguments))
-if query is not None:
+sign_ins = json.loads(os.environ.get("FAKE_NET_SIGN_INS", "[]"))
+moved = os.environ["FAKE_NET_LOG"] + ".current"
+current = os.environ.get("FAKE_NET_CURRENT", "")
+if os.path.exists(moved):
+    with open(moved, encoding="utf-8") as handle:
+        current = handle.read()
+answers = {
+    "status --json --peers=false": os.environ.get("FAKE_NET_STATUS"),
+    "debug prefs": os.environ.get("FAKE_NET_PREFS"),
+    "server list": os.environ.get("FAKE_NET_SERVERS"),
+    "debug localapi /localapi/v0/profiles/": json.dumps(sign_ins) if sign_ins else None,
+    "debug localapi /localapi/v0/profiles/current": json.dumps(
+        next((item for item in sign_ins if item["ID"] == current), {"ID": ""})
+    ),
+}
+if os.path.exists(moved):
+    answers["status --json --peers=false"] = os.environ["FAKE_NET_STATUS_THERE"]
+query = " ".join(arguments)
+if query in answers:
     with open(os.environ["FAKE_NET_LOG"] + ".queries", "a", encoding="utf-8") as log:
         log.write(json.dumps(arguments) + "\\n")
-    if query not in os.environ:
+    if answers[query] is None:
         print("failed to connect to the local Private Networks service", file=sys.stderr)
         sys.exit(1)
-    print(os.environ[query])
+    print(answers[query])
     sys.exit(0)
 record = {"arguments": arguments}
+if arguments[0] == "switch" and "FAKE_NET_SWITCH_REFUSED" not in os.environ:
+    with open(moved, "w", encoding="utf-8") as handle:
+        handle.write(arguments[1])
 for argument in arguments:
     if argument.startswith("--auth-key=file:"):
         path = argument.removeprefix("--auth-key=file:")
@@ -192,7 +210,8 @@ def answer(name):
 def refusal():
     # cmd/tailscale/cli/up.go: checkForAccidentalSettingReverts and updatePrefs.
     default_server = "https://default.net.example"
-    state, prefs = answer("FAKE_NET_STATUS").get("BackendState"), answer("FAKE_NET_PREFS")
+    status = answer("FAKE_NET_STATUS_THERE" if os.path.exists(moved) else "FAKE_NET_STATUS")
+    state, prefs = status.get("BackendState"), answer("FAKE_NET_PREFS")
     held = prefs.get("ControlURL")
     if not held:
         return None
@@ -331,6 +350,24 @@ class NetEnv:
             else:
                 text = answer if isinstance(answer, str) else json.dumps(answer)
                 self.monkeypatch.setenv(name, text)
+
+    def sign_ins(
+        self,
+        *sign_ins: dict[str, Any],
+        current: str,
+        status_there: Any = None,
+        switches: bool = True,
+    ) -> None:
+        """The sign-ins the fake ``rvs-net`` keeps, and the ID of the one it uses.
+
+        After a ``switch``, its status is *status_there*; without *switches*, a
+        ``switch`` changes nothing.
+        """
+        self.monkeypatch.setenv("FAKE_NET_SIGN_INS", json.dumps(sign_ins))
+        self.monkeypatch.setenv("FAKE_NET_CURRENT", current)
+        self.monkeypatch.setenv("FAKE_NET_STATUS_THERE", json.dumps(status_there))
+        if not switches:
+            self.monkeypatch.setenv("FAKE_NET_SWITCH_REFUSED", "1")
 
     def queries(self) -> list[list[str]]:
         """The read-only queries the fake ``rvs-net`` answered or refused, in order."""

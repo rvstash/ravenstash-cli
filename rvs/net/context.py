@@ -30,7 +30,7 @@ import typer
 
 from .. import config as cfg_mod
 from .. import output
-from ..api import collection_all, net_path, platform_path, segment
+from ..api import collection_all, net_path, segment
 from ..auth import control
 from ..client import ApiClient, ApiError
 from ..code.cli import interactive
@@ -49,7 +49,6 @@ _NET_REF_ID = r"[23456789abcdefghijkmnpqrstuvwxyz]{8,12}"
 NETWORK_REF_RE = re.compile(rf"^nw_{_NET_REF_ID}$")
 DEVICE_REF_RE = re.compile(rf"^nd_{_NET_REF_ID}$")
 KEY_REF_RE = re.compile(rf"^nk_{_NET_REF_ID}$")
-NAMESPACE_REF_RE = re.compile(rf"^in_{_REF_ID}$")
 _ACCOUNT_REF_RE = re.compile(rf"^ac_{_REF_ID}$")
 
 NETWORK_HELP = (
@@ -207,12 +206,14 @@ def resolve_network(
     *,
     fetch: bool = True,
     prefer: Callable[[dict[str, Any]], bool] | None = None,
+    first: Callable[[], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The network *selector* names, or the account's only one when it is ``None``.
 
     An ``nw_...`` reference is read from the server, or with ``fetch=False``
     returned as ``{"ref": ...}`` without a call. Without *selector*, an account
-    with several networks gives the one network *prefer* accepts, else asks.
+    with several networks gives the one network *prefer* accepts, else asks, and
+    one without any gives what *first* creates.
     """
     if selector is not None and NETWORK_REF_RE.match(selector.strip()):
         ref = selector.strip()
@@ -222,10 +223,15 @@ def resolve_network(
     networks = list_networks(ctx)
     if selector is None:
         if not networks:
+            if first is not None:
+                return first()
             raise CodeError(
                 "No private network in this account.",
                 code=NOT_FOUND,
-                hint=f"Create one with `{COMMAND} net create NAME`, or pass --account.",
+                hint=(
+                    f"`{COMMAND} net up` creates it with your first device; so does "
+                    f"`{COMMAND} net create`. For another account, pass --account."
+                ),
             )
         if len(networks) == 1:
             return networks[0]
@@ -393,63 +399,6 @@ def _revoke_unheld_key(ctx: Context, network_ref: str, created: dict[str, Any]) 
             raise
 
 
-# ── Namespaces ───────────────────────────────────────────────────────────────
-
-
-def resolve_namespace(ctx: Context, selector: str | None) -> dict[str, Any]:
-    """The internal namespace a new network goes to: by name or ``in_...`` ID.
-
-    Without *selector*, the default namespace of the acting account (else of the
-    personal account).
-    """
-    account_ref = ctx.account_ref
-    if (
-        selector is None
-        and account_ref is None
-        and control.credential_source()
-        not in {
-            control.TOKEN,
-            control.OIDC,
-        }
-    ):
-        profile = cfg_mod.load().profiles.get(ctx.profile_name)
-        account_ref = profile.account_ref if profile is not None else None
-    params = {"account_ref": account_ref} if account_ref else None
-    namespaces = [
-        item
-        for item in collection_all(ctx.client, platform_path("namespaces"), params)
-        if item.get("realm") == "internal"
-    ]
-    if selector is None:
-        matches = [item for item in namespaces if item.get("is_default")]
-    else:
-        wanted = selector.strip()
-        matches = [
-            item
-            for item in namespaces
-            if item.get("ref") == wanted
-            or str(item.get("name", "")).casefold() == wanted.casefold()
-        ]
-    if not matches:
-        raise CodeError(
-            f"No namespace {selector or '(default)'} you can use.",
-            code=NOT_FOUND,
-            hint="Pass --namespace NAME, or --account for another account.",
-        )
-    if len(matches) > 1:
-        return choose(
-            matches,
-            what="namespace",
-            code="NamespaceAmbiguous",
-            hint="Pass --account, or the namespace's in_... ID.",
-            describe=lambda item: (
-                f"{item.get('name')} ({item.get('ref')}, "
-                f"{(item.get('account') or {}).get('handle')})"
-            ),
-        )
-    return matches[0]
-
-
 __all__ = [
     "Context",
     "account_not_found",
@@ -470,7 +419,6 @@ __all__ = [
     "profile_option",
     "resolve_device",
     "resolve_key",
-    "resolve_namespace",
     "resolve_network",
     "selected_account_ref",
     "write",

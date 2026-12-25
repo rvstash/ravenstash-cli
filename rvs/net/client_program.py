@@ -18,6 +18,11 @@ state, network, and node key, and ``rvs-net debug prefs`` for its control
 server. Both only read; an answer that is missing, unreadable, or incomplete
 means that a new key is needed, as before.
 
+The service keeps a sign-in for each network this device joined and uses one at
+a time (:func:`saved_sign_ins`). For another network, ``rvs net up`` switches to
+the sign-in it has there (:func:`switch_to`), else adds one with ``rvs-net
+login`` (:func:`run_login`), which keeps the others.
+
 When ``rvs-net`` is missing, the hint says how to install the client on this
 operating system: ``rvs net install`` on Linux once this build pins the client's
 keys, else the client package installed by hand; the client's installer on
@@ -31,7 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,7 +52,7 @@ from ..subprocesses import (
     spawn_and_wait,
     terminate_after_cleanup,
 )
-from .errors import NET_CLIENT_NOT_FOUND, CodeError
+from .errors import NET_CLIENT_NOT_FOUND, NET_SWITCH_FAILED, CodeError
 
 
 if TYPE_CHECKING:
@@ -85,6 +90,8 @@ MACOS_HINT = f"{INSTALL_BY_HAND['darwin']} Then run this command again."
 _KEY_OPTIONS = frozenset({"-auth-key", "--auth-key", "-authkey", "--authkey"})
 _LOGIN_SERVER_OPTIONS = frozenset({"-login-server", "--login-server"})
 _REAUTH_OPTIONS = frozenset({"-force-reauth", "--force-reauth"})
+# `rvs-net login` always signs in again, with new settings: it has neither option.
+_UP_ONLY_OPTIONS = _REAUTH_OPTIONS | {"-reset", "--reset"}
 # The values that turn off a boolean option of `rvs-net` (Go's strconv.ParseBool).
 _FALSE_VALUES = frozenset({"0", "f", "F", "false", "FALSE", "False"})
 # An http(s) origin without a path, as the server names its control server.
@@ -93,7 +100,12 @@ _CONTROL_URL_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?", re.ASC
 STATUS_QUERY = ("status", "--json", "--peers=false")
 PREFS_QUERY = ("debug", "prefs")
 SERVERS_QUERY = ("server", "list")
+# The sign-ins the service keeps, one per network this device joined, and the one in use.
+SIGN_INS_QUERY = ("debug", "localapi", "/localapi/v0/profiles/")
+CURRENT_SIGN_IN_QUERY = ("debug", "localapi", "/localapi/v0/profiles/current")
 _QUERY_TIMEOUT_SECONDS = 15.0
+# `rvs-net switch` waits until the device is connected to the other network.
+_SWITCH_TIMEOUT_SECONDS = 45.0
 # The states of a device that is signed in: connected, connecting, or down.
 _SIGNED_IN_STATES = frozenset({"Running", "Starting", "Stopped"})
 
@@ -205,6 +217,13 @@ def forces_reauth(arguments: Sequence[str]) -> bool:
     return forced
 
 
+def login_arguments(arguments: Sequence[str]) -> list[str]:
+    """The arguments of ``rvs-net up`` as ``rvs-net login`` takes them."""
+    end = arguments.index("--") if "--" in arguments else len(arguments)
+    kept = [item for item in arguments[:end] if item.split("=", 1)[0] not in _UP_ONLY_OPTIONS]
+    return [*kept, *arguments[end:]]
+
+
 def same_control_server(first: str, second: str) -> bool:
     """Whether two control server origins name the same server."""
     return first.strip().rstrip("/").casefold() == second.strip().rstrip("/").casefold()
@@ -313,6 +332,67 @@ def current_sign_in(program: str, *, now: datetime | None = None) -> SignIn | No
     return SignIn(domain=domain, control_url=control, connected=connected)
 
 
+@dataclass(frozen=True)
+class SavedSignIn:
+    """A sign-in the client's service keeps for one network."""
+
+    ref: str
+    domain: str
+    control_url: str
+
+    def as_sign_in(self) -> SignIn:
+        return SignIn(domain=self.domain, control_url=self.control_url)
+
+
+def _saved_sign_in(profile: Any) -> SavedSignIn | None:
+    if not isinstance(profile, dict):
+        return None
+    ref, control = profile.get("ID"), profile.get("ControlURL")
+    network = profile.get("NetworkProfile")
+    domain = dns_domain(network.get("DomainName")) if isinstance(network, dict) else None
+    if not isinstance(ref, str) or not ref or not isinstance(control, str) or domain is None:
+        return None
+    return SavedSignIn(ref=ref, domain=domain, control_url=control)
+
+
+def saved_sign_ins(program: str) -> list[SavedSignIn]:
+    """The sign-ins the client's service keeps; none when it cannot tell."""
+    profiles = _query(program, SIGN_INS_QUERY)
+    if not isinstance(profiles, list):
+        return []
+    return [found for item in profiles if (found := _saved_sign_in(item)) is not None]
+
+
+def _switch(program: str, ref: str) -> None:
+    """Run ``rvs-net switch``, whose exit status also fails for a network that is down."""
+    with suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            [program, "switch", ref],
+            check=False,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_SWITCH_TIMEOUT_SECONDS,
+            env=child_environment(),
+        )
+
+
+def switch_to(program: str, saved: SavedSignIn) -> SignIn | None:
+    """Switch this device to *saved*; ``None`` when it cannot connect there without a new key."""
+    _switch(program, saved.ref)
+    current = _saved_sign_in(_query(program, CURRENT_SIGN_IN_QUERY))
+    if current is None or current.ref != saved.ref:
+        raise CodeError(
+            f"This device could not switch to the private network {saved.domain}.",
+            code=NET_SWITCH_FAILED,
+            hint=f"Run `{CLIENT_PROGRAM} switch {saved.domain}` to see why.",
+        )
+    status = _query(program, STATUS_QUERY)
+    state = status.get("BackendState") if isinstance(status, dict) else None
+    if state not in _SIGNED_IN_STATES:
+        return None
+    return SignIn(saved.domain, saved.control_url, connected=state == "Running")
+
+
 # Where a command keeps the arguments it passes to ``rvs-net`` unchanged.
 FORWARDED_KEY = "rvs_net_forwarded"
 
@@ -352,7 +432,12 @@ def key_file(secret: str) -> Iterator[Path]:
 
 
 def run_up(
-    program: str, secret: str, arguments: Sequence[str], *, login_server: str | None = None
+    program: str,
+    secret: str,
+    arguments: Sequence[str],
+    *,
+    login_server: str | None = None,
+    command: str = "up",
 ) -> None:
     """Run ``rvs-net up`` with the registration key *secret* and *arguments*.
 
@@ -361,17 +446,40 @@ def run_up(
     server = [f"--login-server={login_server}"] if login_server else []
     with terminate_after_cleanup(), key_file(secret) as path:
         # Raised inside the block, so the key file goes first.
-        run(program, ["up", f"--auth-key=file:{path}", *server, *arguments])
+        run(program, [command, f"--auth-key=file:{path}", *server, *arguments])
+
+
+def run_login(
+    program: str,
+    secret: str,
+    arguments: Sequence[str],
+    *,
+    login_server: str | None = None,
+    back_to: SavedSignIn | None = None,
+) -> None:
+    """Run ``rvs-net login``: this device joins another network and keeps the ones it has.
+
+    When it fails, the device goes back to *back_to*, the sign-in it used before.
+    """
+    try:
+        run_up(program, secret, arguments, login_server=login_server, command="login")
+    except BaseException:
+        if back_to is not None:
+            _switch(program, back_to.ref)
+        raise
 
 
 __all__ = [
     "CLIENT_PROGRAM",
     "CLIENT_SERVICE",
+    "CURRENT_SIGN_IN_QUERY",
     "FORWARDED_KEY",
     "PREFS_QUERY",
     "SERVERS_QUERY",
+    "SIGN_INS_QUERY",
     "STATUS_QUERY",
     "ForwardCommand",
+    "SavedSignIn",
     "SignIn",
     "auth_key_command",
     "client_program",
@@ -383,10 +491,14 @@ __all__ = [
     "given_login_server",
     "install_hint",
     "key_file",
+    "login_arguments",
     "passes_a_key",
     "passes_a_login_server",
     "run",
+    "run_login",
     "run_up",
     "same_control_server",
+    "saved_sign_ins",
     "server_url",
+    "switch_to",
 ]

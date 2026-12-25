@@ -2,8 +2,11 @@
 
 These commands create, list, show, change, and delete networks. They sit at the
 top of `rvs net`, in no group of their own (:data:`COMMANDS`). Creating,
-changing, and deleting a network needs a Network Admin of the network's
-namespace; reading one needs a role in it.
+changing, and deleting one is for its Network Admins, who include the account's
+admins; reading one needs a role in it.
+
+A network belongs to an account, and almost every account has one:
+``rvs net up`` creates it with the account's first device (:func:`first_network`).
 """
 
 from typing import Any
@@ -12,10 +15,11 @@ import typer
 
 from .. import output
 from ..client import ApiError
-from ..code.cli import confirm_typed_name, yes_option
+from ..code.cli import confirm_typed_name, interactive, yes_option
 from ..identity import COMMAND
 from . import render
 from .context import (
+    Context,
     account_not_found,
     account_option,
     context,
@@ -24,13 +28,15 @@ from .context import (
     network_path,
     networks_path,
     profile_option,
-    resolve_namespace,
     resolve_network,
     write,
 )
-from .errors import UsageError, net_command
+from .errors import ADMIN_REQUIRED, NAME_CONFLICT, NOT_FOUND, CodeError, UsageError, net_command
 
 
+# The name of an account's first network, which only accounts with several ever see.
+FIRST_NETWORK_NAME = "main"
+MEMBER_ROLES = ("none", "user", "admin")
 NETWORK_ARGUMENT_HELP = "The network's name or nw_... ID. Default: the account's only network."
 
 
@@ -67,8 +73,23 @@ def _ipv4_pool_option() -> Any:
     )
 
 
+def _member_role_option() -> Any:
+    return typer.Option(
+        None,
+        "--member-role",
+        metavar="ROLE",
+        help=(
+            "Role of every member of the organization in the network: user, admin, or none "
+            "for organization admins and Teams with a role only."
+        ),
+    )
+
+
 def _settings(
-    device_approval: bool | None, key_expiry_days: int | None, ipv4_pool: list[str] | None
+    device_approval: bool | None,
+    key_expiry_days: int | None,
+    ipv4_pool: list[str] | None,
+    member_role: str | None,
 ) -> dict[str, Any]:
     """The body fields of a create or change: ``settings`` holds only the settings given,
     in the shape the network answers; the IPv4 pool stays beside it."""
@@ -78,11 +99,70 @@ def _settings(
         settings["device_approval"] = device_approval
     if key_expiry_days is not None:
         settings["key_expiry_days"] = key_expiry_days
+    if member_role is not None:
+        role = member_role.strip().casefold()
+        if role not in MEMBER_ROLES:
+            raise UsageError(
+                f'Invalid value "{member_role}" for --member-role: use {", ".join(MEMBER_ROLES)}.'
+            )
+        settings["member_role"] = role
     if settings:
         body["settings"] = settings
     if ipv4_pool:
         body["ipv4_pool"] = ipv4_pool
     return body
+
+
+def create_network(net: Context, payload: dict[str, Any]) -> dict[str, Any]:
+    """Create a network in the acting account and return it."""
+    params = {"account_ref": net.account_ref} if net.account_ref else None
+    try:
+        return write(net, "POST", networks_path(), payload, params=params)
+    except ApiError as exc:
+        if exc.status_code != 404 or not net.account_ref:
+            raise
+        raise account_not_found(exc, net.account_ref) from None
+
+
+def first_network(net: Context) -> dict[str, Any]:
+    """The account's first network, created as this device joins it.
+
+    An organization's network is for every member, so its admin confirms it in a
+    terminal; without one, they run ``rvs net create``.
+    """
+    from ..account.commands import ensure_active_account
+
+    _, account = ensure_active_account(net.profile_name, net.account_ref)
+    if account.account_type != "personal":
+        name = f"org:{account.account_handle}" if account.account_handle else "The organization"
+        if not interactive():
+            raise CodeError(
+                f"{name} has no private network you can join.",
+                code=NOT_FOUND,
+                hint=(
+                    f"One of its admins turns it on for every member with `{COMMAND} net create`. "
+                    "For another account, pass --account."
+                ),
+            )
+        output.note(f"{name} has no private network you can join.")
+        if not typer.confirm("Turn on Private Networks for every member?", err=True):
+            raise typer.Exit(1)
+    try:
+        created = create_network(net, {"name": FIRST_NETWORK_NAME})
+    except ApiError as exc:
+        if exc.code == NAME_CONFLICT:
+            # Another device of the account was first.
+            return resolve_network(net, None)
+        if exc.code != ADMIN_REQUIRED:
+            raise
+        raise CodeError(
+            "This account has no private network you can join, and only its admins can create it.",
+            code=ADMIN_REQUIRED,
+            hint=f"Ask one of them to run `{COMMAND} net create`, or pass --account for another account.",
+            http_status=exc.status_code,
+        ) from None
+    output.success("Turned on Private Networks for the account.")
+    return created
 
 
 @net_command
@@ -98,7 +178,7 @@ def network_list(
         render.print_json(networks)
         return
     if not networks:
-        output.note(f"No private networks. Create one with `{COMMAND} net create NAME`.")
+        output.note(f"No private networks. `{COMMAND} net up` creates one with your first device.")
         return
     render.network_table(networks)
 
@@ -124,43 +204,31 @@ def network_get(
 @net_command
 def network_create(
     name: str = typer.Argument(
-        ...,
-        metavar="NAME",
+        FIRST_NETWORK_NAME,
+        metavar="[NAME]",
         help="Lowercase letters, digits, and single hyphens, starting with a letter.",
-    ),
-    namespace: str | None = typer.Option(
-        None,
-        "--namespace",
-        metavar="NAMESPACE",
-        help="Namespace (name or in_... ID) the network belongs to. Default: the account's default.",
     ),
     device_approval: bool | None = _device_approval_option(),
     key_expiry_days: int | None = _key_expiry_option(),
+    member_role: str | None = _member_role_option(),
     ipv4_pool: list[str] | None = _ipv4_pool_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Create a private network.
+    """Create a private network in the account.
 
-    Device approval is on by default for organizations and off for personal
-    accounts. Without --key-expiry-days, device keys last Ravenstash's default.
+    One network is enough for most accounts. Another keeps devices apart, such
+    as production and a lab: a device is connected to one at a time. In an
+    organization, every member can connect devices to it, unless --member-role
+    says otherwise. Device approval is on by default for organizations and off
+    for personal accounts. Without --key-expiry-days, device keys last
+    Ravenstash's default.
     """
+    payload = {"name": name, **_settings(device_approval, key_expiry_days, ipv4_pool, member_role)}
     as_json = render.use_json(json_output)
     net = context(profile, account)
-    target = resolve_namespace(net, namespace)
-    payload: dict[str, Any] = {"name": name, "namespace_ref": target["ref"]}
-    payload.update(_settings(device_approval, key_expiry_days, ipv4_pool))
-    # The namespace's account acts; without one known, the server takes the
-    # namespace's owner (a CLI sign-in) or the token's own account.
-    account_ref = (target.get("account") or {}).get("ref") or net.account_ref
-    params = {"account_ref": account_ref} if account_ref else None
-    try:
-        created = write(net, "POST", networks_path(), payload, params=params)
-    except ApiError as exc:
-        if exc.status_code != 404 or not account_ref:
-            raise
-        raise account_not_found(exc, account_ref) from None
+    created = create_network(net, payload)
     if as_json:
         render.print_json(created)
         return
@@ -175,19 +243,20 @@ def network_set(
     new_name: str | None = typer.Option(None, "--name", metavar="NAME", help="New name."),
     device_approval: bool | None = _device_approval_option(),
     key_expiry_days: int | None = _key_expiry_option(),
+    member_role: str | None = _member_role_option(),
     ipv4_pool: list[str] | None = _ipv4_pool_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
     """Change a private network's name or settings."""
-    payload = _settings(device_approval, key_expiry_days, ipv4_pool)
+    payload = _settings(device_approval, key_expiry_days, ipv4_pool, member_role)
     if new_name is not None:
         payload["name"] = new_name
     if not payload:
         raise UsageError(
             "Nothing to change: pass --name, --device-approval or --no-device-approval, "
-            "--key-expiry-days, or --ipv4-pool."
+            "--key-expiry-days, --member-role, or --ipv4-pool."
         )
     as_json = render.use_json(json_output)
     net = context(profile, account)

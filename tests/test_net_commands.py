@@ -34,18 +34,6 @@ DEVICES = f"{NETWORK}/devices"
 KEYS = f"{NETWORK}/registration-keys"
 
 
-def _namespace(name: str = "acme", *, ref: str = NAMESPACE_REF, **overrides):
-    item = {
-        "account": {"handle": "acme", "ref": ORG_REF, "type": "organization"},
-        "is_default": True,
-        "name": name,
-        "realm": "internal",
-        "ref": ref,
-    }
-    item.update(overrides)
-    return item
-
-
 def _envelope(result) -> dict:
     return json.loads(result.stderr.strip().splitlines()[-1])
 
@@ -221,9 +209,9 @@ def test_network_get_by_reference_reads_it(net_env) -> None:
     assert result.exit_code == 0, result.output
     assert "Device approval" in result.stdout
     assert "corp-23456789" in result.stdout
-    # The network embeds its account and namespace.
     assert f"acme ({ORG_REF})" in result.stdout
-    assert f"acme ({NAMESPACE_REF})" in result.stdout
+    # A network belongs to its account: no namespace, which it carries for the API only.
+    assert NAMESPACE_REF not in result.stdout
     assert not net_env.requests("GET", NETWORKS)
 
 
@@ -260,7 +248,8 @@ def test_no_network_says_how_to_create_one(net_env) -> None:
     assert result.exit_code == 1
     envelope = _envelope(result)
     assert envelope["code"] == "NotFound"
-    assert "rvs net create NAME" in envelope["hint"]
+    assert "rvs net up" in envelope["hint"]
+    assert "rvs net create" in envelope["hint"]
 
 
 def test_unknown_network_name_is_not_found(net_env) -> None:
@@ -305,21 +294,19 @@ def test_several_networks_in_a_terminal_ask_which(net_env) -> None:
     assert OTHER_NETWORK_REF in result.stdout
 
 
-def test_network_create_uses_the_default_namespace(net_env) -> None:
-    net_env.add(
-        "GET",
-        "/v0/platform/namespaces",
-        any_params=True,
-        json=page([_namespace("other", ref="in_bcdefghi", is_default=False), _namespace()]),
-    )
+def test_network_create_creates_it_in_the_account(net_env) -> None:
     net_env.add("POST", NETWORKS, params={"account_ref": ORG_REF}, status=201, json=network())
 
     result = net_env.invoke(
         "create",
         "corp",
+        "--account",
+        ORG_REF,
         "--no-device-approval",
         "--key-expiry-days",
         "30",
+        "--member-role",
+        "None",
         "--ipv4-pool",
         "100.100.0.0/16",
         "--ipv4-pool",
@@ -327,44 +314,61 @@ def test_network_create_uses_the_default_namespace(net_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert net_env.requests("GET", "/v0/platform/namespaces")[0].url.params["account_ref"] == (
-        PERSONAL_REF
-    )
-    # The namespace's account acts, named in the query, never in the body.
+    # The account acts, named in the query, never in the body.
     assert net_env.write_json("POST", NETWORKS) == {
         "name": "corp",
-        "namespace_ref": NAMESPACE_REF,
-        "settings": {"device_approval": False, "key_expiry_days": 30},
+        "settings": {"device_approval": False, "key_expiry_days": 30, "member_role": "none"},
         "ipv4_pool": ["100.100.0.0/16", "100.101.0.0/16"],
     }
+    assert not net_env.requests("GET")
     assert "Created private network corp" in result.stdout
     assert "rvs net up" in result.stderr
 
 
-def test_network_create_takes_a_namespace_by_name(net_env) -> None:
-    net_env.add(
-        "GET",
-        "/v0/platform/namespaces",
-        any_params=True,
-        json=page(
-            [
-                _namespace("other", ref="in_bcdefghi", is_default=False),
-                _namespace(),
-                _namespace("other", ref="gn_bcdefghi", realm="global"),
-            ]
-        ),
-    )
-    net_env.add("POST", NETWORKS, any_params=True, status=201, json=network())
+def test_the_first_network_needs_no_name(net_env) -> None:
+    net_env.add("POST", NETWORKS, status=201, json=network("main"))
 
-    result = net_env.invoke("create", "corp", "--namespace", "other", "--json")
+    result = net_env.invoke("create", "--json")
 
     assert result.exit_code == 0, result.output
-    assert net_env.write_json("POST", NETWORKS)["namespace_ref"] == "in_bcdefghi"
-    assert json.loads(result.stdout) == network()
+    assert net_env.write_json("POST", NETWORKS) == {"name": "main"}
+    assert json.loads(result.stdout) == network("main")
+
+
+@pytest.mark.parametrize(
+    ("role", "shown"),
+    [("user", "User"), ("admin", "Admin"), ("none", "none")],
+)
+def test_an_organization_network_shows_the_role_of_every_member(net_env, role, shown) -> None:
+    item = network()
+    item["settings"]["member_role"] = role
+    net_env.add("GET", NETWORK, json=item)
+
+    result = net_env.invoke("get", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    (row,) = [line for line in result.stdout.splitlines() if "Every member" in line]
+    assert shown.casefold() in row.casefold()
+
+
+def test_a_personal_network_has_no_members(net_env) -> None:
+    account = {"ref": PERSONAL_REF, "handle": "ada", "type": "personal"}
+    net_env.add("GET", NETWORK, json=network(account=account))
+
+    result = net_env.invoke("get", NETWORK_REF)
+
+    assert "Every member" not in result.stdout
+
+
+def test_an_unknown_member_role_is_refused_before_a_request(net_env) -> None:
+    result = net_env.invoke("set", NETWORK_REF, "--member-role", "owner")
+
+    assert result.exit_code == 2
+    assert "none, user, admin" in result.stderr
+    assert not net_env.requests()
 
 
 def test_network_create_without_beta_access_says_so(net_env) -> None:
-    net_env.add("GET", "/v0/platform/namespaces", any_params=True, json=page([_namespace()]))
     net_env.add(
         "POST",
         NETWORKS,
@@ -535,7 +539,6 @@ def test_day_counts_outside_the_server_range_are_usage_errors(net_env, arguments
 
 
 def test_limit_refusal_names_the_limit(net_env) -> None:
-    net_env.add("GET", "/v0/platform/namespaces", any_params=True, json=page([_namespace()]))
     net_env.add(
         "POST",
         NETWORKS,
@@ -544,7 +547,7 @@ def test_limit_refusal_names_the_limit(net_env) -> None:
         json=error(
             "LimitExceeded",
             "A Private Networks limit was reached.",
-            {"limit": "networks_per_customer", "maximum": 5},
+            {"limit": "networks_per_customer", "maximum": 3},
         ),
     )
 
@@ -555,12 +558,11 @@ def test_limit_refusal_names_the_limit(net_env) -> None:
     assert envelope["code"] == "LimitExceeded"
     assert (
         envelope["message"]
-        == "A Private Networks limit was reached (networks per customer: at most 5)."
+        == "A Private Networks limit was reached (networks per customer: at most 3)."
     )
 
 
 def test_validation_errors_name_the_fields_and_the_fix(net_env) -> None:
-    net_env.add("GET", "/v0/platform/namespaces", any_params=True, json=page([_namespace()]))
     net_env.add(
         "POST",
         NETWORKS,

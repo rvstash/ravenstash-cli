@@ -10,14 +10,17 @@ themselves (:mod:`.network`); there is no ``network`` subgroup.
 server, gets no new key: ``up`` runs ``rvs-net up`` without one, or says that
 the device is connected when it is and no option asks for a change.
 Without ``--network``, that network is also the default among the account's
-networks. A device signed in to another network stops ``up`` before it mints a
-key: ``rvs-net up`` keeps a sign-in without ``--force-reauth``.
-``down``, ``status``, ``ping``, ``netcheck``, ``ip``, and ``logout`` run the
+networks, and an account without one gets its first. A device is connected to
+one network at a time and keeps its sign-in to each: ``up`` for another network
+switches to the sign-in the device has there, else runs ``rvs-net login`` with
+a new key instead of ``rvs-net up``.
+``down``, ``switch``, ``status``, ``ping``, ``netcheck``, ``ip``, and ``logout`` run the
 ``rvs-net`` command of the same name with every argument unchanged, ``--help``
 included. The network commands and ``device``, ``key``, ``policy``, ``dns``, and
 ``route`` call the Ravenstash API (``dns status`` runs ``rvs-net dns status``).
 """
 
+import functools
 from typing import TYPE_CHECKING, Any
 
 import typer
@@ -29,7 +32,8 @@ from ..client import ApiError
 from ..code.cli import CodeTyper
 from ..identity import COMMAND
 from ..subprocesses import SignalExit
-from . import client_program, device, dns, install, key, network, policy, route
+from . import client_program, device, dns, install, key, policy, route
+from . import network as network_commands
 from .client_program import FORWARDED_KEY, ForwardCommand, forwarded
 from .context import (
     KEY_REF_RE,
@@ -50,8 +54,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-# `rvs net up` on a device signed in to another network: rvs-net up would keep it.
-SIGNED_IN_ELSEWHERE = "NetSignedInElsewhere"
 # `rvs net up`'s own options: whether each takes a value.
 _UP_OPTIONS = {"--network": True, "--account": True, "--profile": True, "--ephemeral": False}
 _HELP_OPTIONS = frozenset({"--help", "-h"})
@@ -104,7 +106,7 @@ app = CodeTyper(
 
 
 # The network commands come first: `rvs net create|list|get|set|delete`.
-for _name, _function in network.COMMANDS:
+for _name, _function in network_commands.COMMANDS:
     app.command(_name)(_function)
 app.command("install")(install.net_install)
 
@@ -125,15 +127,19 @@ def net_up(
     """Join this device to a private network, or bring it up again.
 
     Mints a short-lived, one-use registration key with your sign-in and runs
-    `rvs-net up` with it; the device belongs to you. Without --network, an
-    account with several networks uses the one this device is signed in to,
-    else asks. When `rvs-net status` shows this device signed in to the network
-    already, on the same control server and with a key that has not expired, it
-    brings the device up without a new key, and without options its settings
-    stay as they are; signed in to another network, it stops, since
-    `rvs-net up` would keep that one. --force-reauth, which also goes to
-    `rvs-net up`, and --ephemeral always mint a key. Every other option goes to
-    `rvs-net up` unchanged, such as --hostname NAME, --shields-up, or --accept-routes.
+    `rvs-net up` with it; the device belongs to you. The first device of an
+    account creates its network. A device that `rvs-net status` shows signed in
+    already, with a key that has not expired, comes up without a new one, and
+    without options its settings stay as they are.
+
+    A device is connected to one network at a time and keeps its sign-in to
+    each. Without --network, --account, or --profile, it stays in the network it
+    is in. For another one, it switches to the sign-in it has there, else signs
+    in with a new key (`rvs-net login`). `rvs-net switch` takes it back.
+
+    --force-reauth, which also goes to `rvs-net up`, and --ephemeral always mint
+    a key. Every other option goes to `rvs-net up` unchanged, such as
+    --hostname NAME, --shields-up, or --accept-routes.
     The key never appears on a command line: `rvs-net up` reads it from a file
     only you can read, removed when it ends. The network's control server goes to `rvs-net up` as
     --login-server, unless you pass one. When `rvs-net up` fails or is
@@ -146,10 +152,13 @@ def net_up(
             hint="To join with a key of your own, run `rvs-net up --auth-key ...`.",
         )
     program = client_program.client_program()
+    sign_in = client_program.current_sign_in(program)
+    new_key = ephemeral or client_program.forces_reauth(arguments)
+    chosen = (network, account, profile, client_program.given_login_server(arguments))
+    if sign_in is not None and not new_key and all(choice is None for choice in chosen):
+        _bring_up(program, sign_in.domain, sign_in, arguments, others=True)
+        return
     net = context(profile, account)
-    sign_in = None
-    if not client_program.forces_reauth(arguments):
-        sign_in = client_program.current_sign_in(program)
     # The network's DNS domain tells whether the device is signed in to it; without
     # --network, the network it is signed in to is the default among several.
     target = resolve_network(
@@ -157,22 +166,61 @@ def net_up(
         network,
         fetch=sign_in is not None,
         prefer=None if sign_in is None else lambda item: _in_network(item, sign_in),
+        first=lambda: network_commands.first_network(net),
     )
     if sign_in is not None and _in_another_network(target, sign_in):
-        # rvs-net up keeps the sign-in a device has: a new key would go unused.
-        raise UsageError(
-            f"This device is signed in to another private network ({sign_in.domain}); "
-            f"{client_program.CLIENT_PROGRAM} up keeps that sign-in.",
-            code=SIGNED_IN_ELSEWHERE,
-            hint=f"Pass --force-reauth to move it to {label(target)}.",
-        )
+        _move(net, program, target, sign_in, arguments, new_key=new_key, ephemeral=ephemeral)
+        return
     if (
         sign_in is not None
-        and not ephemeral
+        and not new_key
         and _signed_in_to(net, program, target, sign_in, arguments)
     ):
-        _bring_up(program, target, sign_in, arguments)
+        _bring_up(program, label(target), sign_in, arguments)
         return
+    output.note(f"Joining private network {label(target)} with a one-use registration key.")
+    _join(net, program, target, arguments, client_program.run_up, ephemeral=ephemeral)
+
+
+def _bring_up(
+    program: str,
+    network: str,
+    sign_in: client_program.SignIn,
+    arguments: list[str],
+    *,
+    others: bool = False,
+) -> None:
+    """Bring up a device that is signed in to *network*, without a new registration key.
+
+    Without options, ``rvs-net up`` gets none either: only then does it keep
+    every setting of the device instead of asking for those that differ from
+    the defaults. With *others*, the note says how to reach another network.
+    """
+    advice = "Pass --force-reauth to register it again"
+    advice += ", or --network or --account for another network." if others else "."
+    if not arguments and sign_in.connected:
+        output.note(f"This device is connected to private network {network} already. {advice}")
+        return
+    output.note(
+        f"This device is signed in to private network {network} already; bringing it up "
+        f"without a new registration key. {advice}"
+    )
+    if arguments and not client_program.passes_a_login_server(arguments):
+        # The server it is signed in to, as it holds it: rvs-net up keeps it unchanged.
+        arguments = [f"--login-server={sign_in.control_url}", *arguments]
+    client_program.run(program, ["up", *arguments])
+
+
+def _join(
+    net: Context,
+    program: str,
+    target: dict[str, Any],
+    arguments: list[str],
+    run: Callable[..., None],
+    *,
+    ephemeral: bool = False,
+) -> None:
+    """Mint a key for *target* and *run* the client with it; revoke the key when that fails."""
     minted = create_registration_key(net, target["ref"], {"ephemeral": ephemeral}, mint=True)
     try:
         secret = minted.get("secret")
@@ -181,12 +229,15 @@ def net_up(
         login_server = None
         if not client_program.passes_a_login_server(arguments):
             login_server = client_program.control_url(minted)
-        output.note(f"Joining private network {label(target)} with a one-use registration key.")
-        client_program.run_up(program, secret, arguments, login_server=login_server)
+        run(program, secret, arguments, login_server=login_server)
     except BaseException as exc:
         # rvs-net up failed, was interrupted, or never ran: the key must not stay usable.
         revoke_minted_key(net, target["ref"], minted)
-        if isinstance(exc, SystemExit) and not isinstance(exc, SignalExit):
+        if (
+            run is client_program.run_up
+            and isinstance(exc, SystemExit)
+            and not isinstance(exc, SignalExit)
+        ):
             # rvs-net may have refused the settings this device has unless they are
             # repeated, with a command that names the key file.
             output.note(
@@ -197,30 +248,51 @@ def net_up(
         raise
 
 
-def _bring_up(
-    program: str, target: dict[str, Any], sign_in: client_program.SignIn, arguments: list[str]
+def _move(
+    net: Context,
+    program: str,
+    target: dict[str, Any],
+    sign_in: client_program.SignIn,
+    arguments: list[str],
+    *,
+    new_key: bool,
+    ephemeral: bool,
 ) -> None:
-    """Bring up a device that is signed in to *target*, without a new registration key.
+    """Take this device from the network of *sign_in* to *target*.
 
-    Without options, ``rvs-net up`` gets none either: only then does it keep
-    every setting of the device instead of asking for those that differ from
-    the defaults.
+    ``rvs-net up`` would keep the sign-in the device uses, so the device first
+    switches to the one it has in *target*; without one, or for a new key,
+    ``rvs-net login`` adds it.
     """
-    network = f"private network {label(target)}"
-    if not arguments and sign_in.connected:
-        output.note(
-            f"This device is connected to {network} already. "
-            "Pass --force-reauth to register it again."
+    saved = client_program.saved_sign_ins(program)
+    output.note(f"This device leaves the private network {sign_in.domain} for {label(target)}.")
+    there = [
+        item
+        for item in saved
+        if not new_key and _signed_in_to(net, program, target, item.as_sign_in(), arguments)
+    ]
+    if not there:
+        here = [
+            item
+            for item in saved
+            if item.domain == sign_in.domain
+            and client_program.same_control_server(item.control_url, sign_in.control_url)
+        ]
+        login = functools.partial(
+            client_program.run_login, back_to=here[0] if len(here) == 1 else None
         )
+        login_arguments = client_program.login_arguments(arguments)
+        _join(net, program, target, login_arguments, login, ephemeral=ephemeral)
         return
-    output.note(
-        f"This device is signed in to {network} already; bringing it up "
-        "without a new registration key. Pass --force-reauth to register it again."
-    )
-    if arguments and not client_program.passes_a_login_server(arguments):
-        # The server it is signed in to, as it holds it: rvs-net up keeps it unchanged.
-        arguments = [f"--login-server={sign_in.control_url}", *arguments]
-    client_program.run(program, ["up", *arguments])
+    now = client_program.switch_to(program, there[0])
+    if now is None:
+        # Its key there expired, or it was signed out.
+        _join(net, program, target, arguments, client_program.run_up)
+        return
+    if now.connected and not arguments:
+        output.note(f"This device is connected to private network {label(target)}.")
+        return
+    _bring_up(program, label(target), now, arguments)
 
 
 def _signed_in_to(
@@ -303,6 +375,7 @@ def _forwarder(command: str, summary: str) -> Callable[..., None]:
 
 _FORWARDED_COMMANDS = (
     ("down", "Disconnect this device from its private network; it stays registered."),
+    ("switch", "Switch this device to another network it joined; --list shows them."),
     ("status", "Show this device's private network connection and its peers."),
     ("ping", "Ping a peer by name or address, over the private network."),
     ("netcheck", "Check this device's network conditions for Private Networks."),
@@ -328,7 +401,7 @@ app.add_typer(route.app, name="route")
 def command_names() -> list[str]:
     """Every command of `rvs net`, for tests and documentation checks."""
     return [
-        *(name for name, _ in network.COMMANDS),
+        *(name for name, _ in network_commands.COMMANDS),
         "install",
         "up",
         *(name for name, _ in _FORWARDED_COMMANDS),

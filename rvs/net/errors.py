@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 
 NET_BETA_ACCESS_REQUIRED = "PrivateNetworksBetaAccessRequired"
 NET_CLIENT_NOT_FOUND = "NetClientNotFound"
+NET_SWITCH_FAILED = "NetSwitchFailed"
 AMBIGUOUS_NETWORK = "AmbiguousNetwork"
 AMBIGUOUS_DEVICE = "AmbiguousDevice"
 NOT_FOUND = code_errors.NOT_FOUND

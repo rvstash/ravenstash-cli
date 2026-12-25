@@ -2,7 +2,7 @@
 
 `rvs` cannot import the server's own definitions: the reference grammar of the
 public API's references (``nw_``, ``nd_`` and ``nk_`` take 8 to 12 characters
-of the unique-ID alphabet, the account and namespace references 8) and Private
+of the unique-ID alphabet, the account references 8) and Private
 Networks' address ranges (every pool inside 100.64.0.0/10, new networks from
 100.112.0.0/12). When the server changes one of them, change it
 here and in the code that repeats it, in one commit.
@@ -21,7 +21,6 @@ REFERENCES = {
     "nw": (context.NETWORK_REF_RE, 8, 12),
     "nd": (context.DEVICE_REF_RE, 8, 12),
     "nk": (context.KEY_REF_RE, 8, 12),
-    "in": (context.NAMESPACE_REF_RE, 8, 8),
 }
 NET_IPV4_RANGE = ipaddress.ip_network("100.64.0.0/10")
 DEFAULT_IPV4_POOL = ipaddress.ip_network("100.112.0.0/12")
