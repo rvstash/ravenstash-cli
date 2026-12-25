@@ -21,7 +21,6 @@ import typer
 from .. import output
 from ..client import ApiError
 from ..code.cli import CodeTyper, confirm, yes_option
-from ..code.discussion import read_text_file
 from ..identity import COMMAND
 from . import render
 from .context import (
@@ -57,6 +56,9 @@ def _object(payload: Any, what: str) -> dict[str, Any]:
 
 
 def _read(path: str) -> str:
+    # Here, because its imports are many and only the commands that take a file need them.
+    from ..code.discussion import read_text_file
+
     text = read_text_file(path, what="policy")
     if not text.strip():
         raise UsageError(f"The policy file {path} is empty.")
@@ -296,10 +298,12 @@ def policy_apply(
             output.note(
                 f"Against version {base}: {gained} device pair(s) gain access, {lost} lose access."
             )
-            changes = _changes(preview)
-            _print_lines(changes[:SHOWN_CHANGES])
-            if len(changes) > SHOWN_CHANGES or preview.get("truncated"):
-                _print_lines(["... and more; `--dry-run --json` lists the changes."])
+        if preview.get("incomplete"):
+            output.warn("Only a part of the devices was compared; more may gain or lose access.")
+        changes = _changes(preview)
+        _print_lines(changes[:SHOWN_CHANGES])
+        if len(changes) > SHOWN_CHANGES or preview.get("truncated"):
+            _print_lines(["... and more; `--dry-run --json` lists the changes."])
     if dry_run:
         if not as_json:
             output.note("Dry run: nothing was saved.")

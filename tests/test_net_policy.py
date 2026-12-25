@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from net_support import NETWORK_REF, error, network, page
 
 
@@ -281,6 +282,24 @@ def test_apply_dry_run_saves_nothing(net_env, tmp_path) -> None:
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["pairs_lost"] == 1
     assert not net_env.requests("PUT")
+
+
+@pytest.mark.parametrize(
+    ("fields", "said"),
+    # An earlier server does not send the field.
+    [({"incomplete": True}, True), ({}, False)],
+    ids=["incomplete", "no-field"],
+)
+def test_a_preview_of_a_part_of_the_devices_says_so(net_env, tmp_path, fields, said) -> None:
+    preview = _preview(changes=[], pairs_gained=0, pairs_lost=0, **fields)
+    net_env.add("POST", f"{POLICY}/preview", json=preview)
+
+    result = net_env.invoke(
+        "policy", "apply", _file(tmp_path), "--network", NETWORK_REF, "--dry-run"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert ("Only a part of the devices was compared" in result.stderr) is said
 
 
 def test_apply_stops_on_an_invalid_policy(net_env, tmp_path) -> None:
