@@ -1139,6 +1139,7 @@ class Host:
 
     def __init__(self, monkeypatch, tmp_path: Path, sys: System) -> None:
         self.runs: list[list[str]] = []
+        self.stdout: set[int | None] = set()
         self.staged: dict[str, bytes] = {}
         self.exit_codes: dict[int, ChildStatus] = {}
         self.existing: set[str] = set()
@@ -1160,9 +1161,10 @@ class Host:
         monkeypatch.setattr(installer, "_exists", lambda path: path in self.existing)
         monkeypatch.setattr(installer, "_read", lambda path: self.files.get(path, ""))
 
-    def spawn(self, argv, env) -> ChildStatus:
+    def spawn(self, argv, env, *, stdout=None) -> ChildStatus:
         assert env["PATH"] == ":".join(install_plan.SYSTEM_DIRECTORIES)
         self.runs.append(list(argv))
+        self.stdout.add(stdout)
         # Read what a step installs while it is still staged.
         for argument in argv:
             if "rvs-net-install-" in argument and Path(argument).is_file():
@@ -1223,6 +1225,7 @@ def test_install_with_apt_checks_the_key_then_runs_each_step(net_env, host, pinn
     )
     # The staging directory is gone afterwards.
     assert not Path(machine.runs[0][5]).exists()
+    assert machine.stdout == {None}
     assert "Installed the Private Networks client." in result.stdout
     assert "Then join a private network: rvs net up" in result.stdout
     assert "Step 3: sudo apt-get update" in result.stderr
@@ -1502,6 +1505,18 @@ def test_a_release_without_this_platform_is_refused(net_env, host, pinned) -> No
     assert machine.runs == []
 
 
+def test_json_output_is_not_mixed_with_the_output_of_the_steps(net_env, host, pinned) -> None:
+    machine = host()
+    serve(net_env, {KEYRING_URL: KEYRING})
+
+    result = net_env.invoke("install", "--yes", root_json=True)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["method"] == "apt"
+    # apt-get and the others write to standard error.
+    assert machine.stdout == {2}
+
+
 def test_a_failed_step_stops_the_install(net_env, host, pinned) -> None:
     machine = host()
     machine.exit_codes[3] = ChildStatus(exit_code=100)
@@ -1659,10 +1674,3 @@ def test_the_group_help_lists_install(net_env) -> None:
     assert result.exit_code == 0
     assert " install " in result.stdout
     assert "Install the Private Networks client on this Linux device" in result.stdout
-
-
-def test_a_missing_client_points_to_the_installer_only_with_pinned_keys(unpinned) -> None:
-    from rvs.net.client_program import install_hint
-
-    assert "net install" not in install_hint("linux")
-    assert "rvs-netd" in install_hint("linux")

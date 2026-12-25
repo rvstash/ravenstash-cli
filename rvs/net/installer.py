@@ -262,6 +262,8 @@ def run_steps(system: System, steps: Sequence[Step], staging: Path) -> None:
     """Run privileged steps in order; stop at the first that fails."""
     sudo = _sudo(system)
     environment = _environment()
+    # With --json, standard output holds the plan alone: the steps write to standard error.
+    stdout = 2 if output.is_json() else None
     for number, step in enumerate(steps, start=1):
         text = install_plan.step_lines(step, sudo=sudo is not None)[0]
         if isinstance(step, Run) and step.unless_exists and _exists(step.unless_exists):
@@ -283,7 +285,7 @@ def run_steps(system: System, steps: Sequence[Step], staging: Path) -> None:
             )
         command = [program, *argv[1:]]
         output.note(f"Step {number}: {text}")
-        status = spawn_and_wait([sudo, *command] if sudo else command, environment)
+        status = spawn_and_wait([sudo, *command] if sudo else command, environment, stdout=stdout)
         if not status.succeeded:
             _failed(number, text, status)
 
@@ -335,6 +337,17 @@ def _report_installed(
             output.console.print(line, markup=False, highlight=False, soft_wrap=True)
 
 
+def _report_done(message: str, notes: Sequence[str]) -> None:
+    if output.is_json():
+        # Standard output holds one JSON object, printed before the steps.
+        for line in (message, *notes):
+            output.note(line)
+        return
+    output.success(message)
+    for note in notes:
+        output.info(note)
+
+
 def _finish(system: System, steps: Sequence[Step], *, yes: bool) -> None:
     """Run the steps an installed client still needs, once confirmed."""
     _sudo(system)
@@ -350,8 +363,10 @@ def _finish(system: System, steps: Sequence[Step], *, yes: bool) -> None:
         raise typer.Exit(1)
     with staging_directory() as staging:
         run_steps(system, steps, staging)
-    output.success("The installation of the Private Networks client is finished.")
-    output.info(f"Then join a private network: {identity.COMMAND} net up")
+    _report_done(
+        "The installation of the Private Networks client is finished.",
+        [f"Then join a private network: {identity.COMMAND} net up"],
+    )
 
 
 def install(*, track: str, tray: bool, method: str, dry_run: bool, yes: bool) -> None:
@@ -408,9 +423,7 @@ def install(*, track: str, tray: bool, method: str, dry_run: bool, yes: bool) ->
         if plan.service_files is not None:
             fetch_archive(plan, found, staging, plan.service_files)
         run_steps(system, plan.steps, staging)
-    output.success("Installed the Private Networks client.")
-    for note in plan.notes:
-        output.info(note)
+    _report_done("Installed the Private Networks client.", plan.notes)
 
 
 __all__ = [

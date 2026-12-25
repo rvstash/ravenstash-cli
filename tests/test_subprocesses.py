@@ -742,6 +742,16 @@ def test_a_byte_environment_reaches_the_child_unchanged(tmp_path: Path) -> None:
     assert out.read_bytes() == b"caf\xe9"
 
 
+def test_a_child_can_write_to_standard_error_instead_of_standard_output(capfd) -> None:
+    status = subprocesses.spawn_and_wait(
+        [sys.executable, "-c", "print('done')"], subprocesses.child_environment(), stdout=2
+    )
+
+    written = capfd.readouterr()
+    assert status.succeeded
+    assert (written.out, written.err.strip()) == ("", "done")
+
+
 @POSIX
 def test_find_program_never_searches_the_working_directory(monkeypatch, tmp_path: Path) -> None:
     here = tmp_path / "here"

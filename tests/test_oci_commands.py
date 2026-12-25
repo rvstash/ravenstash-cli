@@ -179,7 +179,7 @@ def test_docker_uses_exact_ephemeral_helper_without_secret_in_argv(
     captured: dict[str, Any] = {}
 
     class FakeProcess:
-        def __init__(self, cmd, *, env):
+        def __init__(self, cmd, *, env, stdout=None):
             captured["cmd"] = cmd
             captured["env"] = env.copy()
             assert "RVS_TOKEN" not in env
@@ -374,7 +374,7 @@ def test_docker_preserves_other_native_credentials_but_replaces_ravenstash(
     captured: dict[str, Any] = {}
 
     class FakeProcess:
-        def __init__(self, _cmd, *, env):
+        def __init__(self, _cmd, *, env, stdout=None):
             generated = json.loads((Path(env["DOCKER_CONFIG"]) / "config.json").read_text())
             captured.update(generated)
 
@@ -413,7 +413,7 @@ def test_native_signal_is_forwarded_with_shell_exit_code_and_secret_cleanup(
     captured: dict[str, Any] = {"signals": []}
 
     class FakeProcess:
-        def __init__(self, _cmd, *, env):
+        def __init__(self, _cmd, *, env, stdout=None):
             captured["broker"] = Path(env["RVS_OCI_CREDENTIAL_FILE"])
 
         def poll(self):
