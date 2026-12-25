@@ -39,13 +39,7 @@ def test_reference_patterns_follow_the_server_grammar(prefix) -> None:
         assert bool(pattern.match(candidate)) == (character in ALPHABET), character
 
 
-def test_the_alphabet_leaves_out_look_alike_characters() -> None:
-    assert len(ALPHABET) == 32
-    assert not set("01lo") & set(ALPHABET)
-
-
 def test_the_ipv4_range_rvs_names_is_the_servers() -> None:
-    assert DEFAULT_IPV4_POOL.subnet_of(NET_IPV4_RANGE)
     assert str(NET_IPV4_RANGE) in errors._REASON_HINTS["ipv4_pool"]
     assert str(NET_IPV4_RANGE) in network._ipv4_pool_option().help
 

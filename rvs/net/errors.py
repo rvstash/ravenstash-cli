@@ -49,6 +49,8 @@ if TYPE_CHECKING:
 
 NET_BETA_ACCESS_REQUIRED = "PrivateNetworksBetaAccessRequired"
 NET_CLIENT_NOT_FOUND = "NetClientNotFound"
+NET_OPERATOR_REQUIRED = "NetOperatorRequired"
+NET_SERVICE_UNAVAILABLE = "NetServiceUnavailable"
 NET_SWITCH_FAILED = "NetSwitchFailed"
 AMBIGUOUS_NETWORK = "AmbiguousNetwork"
 AMBIGUOUS_DEVICE = "AmbiguousDevice"
@@ -87,14 +89,6 @@ _CODE_HINTS = {
         "Someone changed the network's DNS settings meanwhile; check them with "
         f"`{COMMAND} net dns get`, then run the command again."
     ),
-    "NetworkVersionConflict": (
-        f"Someone changed the network meanwhile; check it with `{COMMAND} net get`, "
-        "then run the command again."
-    ),
-    "DeviceVersionConflict": (
-        f"Someone changed the device meanwhile; check it with `{COMMAND} net device get`, "
-        "then run the command again."
-    ),
     "IdempotencyConflict": "Run the command again; each run sends a new idempotency key.",
     "TagNotOwned": (
         "The network's policy (tagOwners) names who may apply these tags; a token that "
@@ -116,6 +110,10 @@ _BUSY_HINT = (
     "the command again."
 )
 
+_RESERVED_DOMAIN_HINT = (
+    "The network answers its own domain and the reverse zones of its addresses itself; "
+    "route another domain."
+)
 # Private Networks' validation (and address) reasons that a command line can fix.
 _REASON_HINTS = {
     "account_required": f"Pass --account, or choose one with `{COMMAND} account switch`.",
@@ -128,6 +126,7 @@ _REASON_HINTS = {
     "dns_override_without_resolvers": (
         "Pass --resolver with --override-local-dns, or --no-override-local-dns."
     ),
+    "dns_reserved_domain": _RESERVED_DOMAIN_HINT,
     "dns_duplicate_route": "Pass each --route domain once.",
     "dns_duplicate_record": "Pass each --record once.",
 }
@@ -141,9 +140,7 @@ _RULE_HINTS = {
         "A domain takes letters, digits, hyphens, and dots; write an internationalized "
         "name in its xn-- form."
     ),
-    "dns_reserved_domain": (
-        "The network answers the reverse zones of its own addresses; route another domain."
-    ),
+    "dns_reserved_domain": _RESERVED_DOMAIN_HINT,
     "dns_record_name": "A record name is one or more DNS labels inside the network's domain.",
     "dns_record_value": "Pass --record NAME=ADDRESS with an IPv4 or IPv6 address.",
     "dns_duplicate": "Pass each value once.",
@@ -403,6 +400,9 @@ __all__ = [
     "NAME_CONFLICT",
     "NET_BETA_ACCESS_REQUIRED",
     "NET_CLIENT_NOT_FOUND",
+    "NET_OPERATOR_REQUIRED",
+    "NET_SERVICE_UNAVAILABLE",
+    "NET_SWITCH_FAILED",
     "NET_UNAVAILABLE",
     "NOT_FOUND",
     "PLATFORM_UNAVAILABLE",

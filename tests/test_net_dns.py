@@ -282,6 +282,8 @@ def test_set_usage_errors_send_nothing(net_env, arguments, message) -> None:
         ),
         ({"reason": "dns_override_without_resolvers"}, "not valid", "--override-local-dns"),
         ({"reason": "dns_duplicate_route"}, "not valid", "--route domain once"),
+        # A route under the network's own domain.
+        ({"reason": "dns_reserved_domain"}, "not valid", "answers its own domain"),
     ],
 )
 def test_dns_validation_errors_get_a_hint(net_env, details, shown, hint) -> None:

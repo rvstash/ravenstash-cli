@@ -599,7 +599,9 @@ def test_an_expired_sign_in_says_to_log_in(net_env) -> None:
     result = net_env.invoke("list", root_json=True)
 
     assert result.exit_code == 1
-    assert _envelope(result)["code"] == "NotSignedIn"
+    envelope = _envelope(result)
+    assert envelope["code"] == "NotSignedIn"
+    assert "auth login" in envelope["hint"]
 
 
 def test_network_set_needs_a_change(net_env) -> None:

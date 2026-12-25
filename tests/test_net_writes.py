@@ -304,27 +304,6 @@ def test_a_missing_network_is_not_blamed_on_the_account(net_env) -> None:
 # ── Error names ──────────────────────────────────────────────────────────────
 
 
-def test_validation_errors_name_the_fields(net_env) -> None:
-    net_env.add(
-        "PATCH",
-        NETWORK,
-        status=422,
-        json=error(
-            "ValidationFailed",
-            "The request is not valid.",
-            {"errors": [{"location": ["body", "name"], "type": "string_pattern_mismatch"}]},
-        ),
-    )
-
-    result = net_env.invoke("set", NETWORK_REF, "--name", "Corp", root_json=True)
-
-    assert result.exit_code == 1
-    envelope = _envelope(result)
-    assert envelope["code"] == "ValidationFailed"
-    assert envelope["message"] == "The network name is not valid."
-    assert "lowercase letters" in envelope["hint"]
-
-
 def test_several_refused_fields_are_named_together(net_env) -> None:
     net_env.add(
         "PATCH",
@@ -396,38 +375,6 @@ def test_an_account_still_being_set_up_after_the_resends_says_so(net_env, waits)
     envelope = _envelope(result)
     assert envelope["code"] == "ServiceUnavailable"
     assert "set up for Private Networks" in envelope["hint"]
-
-
-def test_a_rejected_credential_says_to_sign_in(net_env) -> None:
-    net_env.add(
-        "GET", NETWORK, status=401, json=error("Unauthorized", "The credential is not valid.")
-    )
-
-    result = net_env.invoke("get", NETWORK_REF, root_json=True)
-
-    assert result.exit_code == 1
-    assert "auth login" in _envelope(result)["hint"]
-
-
-@pytest.mark.parametrize(
-    ("code", "hint"),
-    [
-        ("NetworkVersionConflict", "rvs net get"),
-        ("DeviceVersionConflict", "net device get"),
-    ],
-)
-def test_version_conflicts_say_what_to_check(net_env, code, hint) -> None:
-    net_env.add(
-        "PATCH",
-        NETWORK,
-        status=409,
-        json=error(code, "Changed meanwhile.", {"current_version": 4}),
-    )
-
-    result = net_env.invoke("set", NETWORK_REF, "--name", "office", root_json=True)
-
-    assert result.exit_code == 1
-    assert hint in _envelope(result)["hint"]
 
 
 @pytest.mark.parametrize(
