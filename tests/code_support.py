@@ -98,7 +98,7 @@ def git_repository(
         "allow_rebase_merge": False,
         "allow_squash_merge": True,
         "archived_at": None,
-        "birds_count": 3,
+        "stars_count": 3,
         "capabilities": [
             "code.content.read",
             "code.content.write",

@@ -44,7 +44,7 @@ FEATURE = meta.FEATURE_WEBHOOKS
 SESSION_REQUIRED = "DeveloperSessionRequired"
 EVENTS_HELP = (
     "Events to send, comma-separated: push, create, delete, pull_request, "
-    "pull_request_review, pull_request_review_comment, issue_comment, issues, status, bird, "
+    "pull_request_review, pull_request_review_comment, issue_comment, issues, status, star, "
     'milestone, release, fork, deploy_key, label, member, repository, or "*" for all.'
 )
 NUMBER_HELP = f"The webhook's number (its id in `{COMMAND} code webhook list`)."

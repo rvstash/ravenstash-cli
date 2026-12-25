@@ -332,7 +332,7 @@ REPOSITORY_FIELDS = field_set(
         "squashMergeAllowed": key("allow_squash_merge"),
         "sshUrl": key("clone_ssh_url"),
         "stableCloneUrl": key("stable_url"),
-        "stargazerCount": lambda r: r.get("birds_count") or 0,
+        "stargazerCount": lambda r: r.get("stars_count") or 0,
         "state": lambda r: upper(r.get("state")),
         "updatedAt": key("updated_at"),
         "url": key("html_url"),
