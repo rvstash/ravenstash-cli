@@ -37,7 +37,7 @@ from ..auth import control
 from ..client import ApiError
 from ..identity import COMMAND
 from . import errors, fields, gitlocal, hostconfig
-from .cli import interactive
+from .cli import can_choose, choose
 from .client import code_client, ref_segments, repository_path
 from .errors import UsageError
 from .meta import FEATURE_REPOSITORIES, GitHosts, Realm, git_hosts, require_feature
@@ -412,19 +412,9 @@ def infer_selector(hosts: GitHosts, *, cwd: str | Path | None = None) -> tuple[s
             return name, selector
     if len(candidates) == 1:
         return candidates[0]
-    if interactive():
-        from ..interactive import select_index
-
-        index = select_index(
-            item_count=len(candidates),
-            initial_index=0,
-            render=lambda selected: "\n".join(
-                f"{'>' if position == selected else ' '} {name} ({selector.display})"
-                for position, (name, selector) in enumerate(candidates)
-            ),
-            unavailable_message="Several remotes are on Ravenstash Git hosts; pass -R.",
-        )
-        return candidates[index]
+    if can_choose():
+        names = [f"{name} ({selector.display})" for name, selector in candidates]
+        return candidates[choose(names, "Which remote?")]
     raise UsageError(
         "Several remotes of this checkout are on Ravenstash Git hosts and none is origin.",
         code=errors.AMBIGUOUS_REPOSITORY,

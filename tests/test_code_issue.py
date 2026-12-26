@@ -462,7 +462,7 @@ def test_issue_commands_need_the_issues_feature(code_env: CodeEnv) -> None:
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
-def test_list_prints_gh_style_rows(code_env: CodeEnv) -> None:
+def test_list_prints_gh_style_rows(code_env: CodeEnv, terminal) -> None:
     resolved(code_env)
     code_env.add(
         "GET",
@@ -507,7 +507,7 @@ def test_list_sends_the_filters(code_env: CodeEnv) -> None:
     )  # fmt: skip
 
     assert result.exit_code == 0, result.stderr
-    assert "Showing 1 closed issue in acme/widget" in result.stdout
+    assert result.stdout == "3\tCLOSED\tIssue 3\tbug\t2026-12-16T12:00:00Z\n"
 
 
 def test_list_without_milestone_and_by_milestone_title(code_env: CodeEnv) -> None:
@@ -778,6 +778,21 @@ def test_view_json_reads_comments_when_asked(code_env: CodeEnv) -> None:
     data = validate_output(result.stdout, "issue", partial=True)
     assert list(data) == ["title", "comments", "author", "body"]
     assert data["comments"][0]["id"] == "c1"
+
+
+@pytest.mark.parametrize("words", [["--comments"], ["--json", "comments"]])
+def test_view_shows_every_comment(code_env: CodeEnv, words: list[str]) -> None:
+    resolved(code_env)
+    code_env.add("GET", f"{BASE}/issues/12", json=detail(comments_count=120))
+    path = f"{BASE}/issues/12/comments"
+    comments = [comment(f"c{number}") for number in range(120)]
+    code_env.add("GET", path, params={"limit": 100}, json=page(comments[:100], "second"))
+    code_env.add("GET", path, params={"cursor": "second", "limit": 100}, json=page(comments[100:]))
+
+    result = code_env.invoke("issue", "view", "12", "-R", "acme/widget", *words)
+
+    assert result.exit_code == 0, result.stderr
+    assert "comment c119" in result.stdout
 
 
 def test_view_takes_the_issue_url(code_env: CodeEnv) -> None:

@@ -333,7 +333,7 @@ def test_ssh_key_list_table(code_env: CodeEnv) -> None:
     assert result.exit_code == 0, result.output
     assert "ann@laptop" in result.stdout
     assert "uk_3456789a" in result.stdout
-    assert "2026-12-02 08:00 UTC" in result.stdout
+    assert "2026-12-02T08:00:00Z" in result.stdout
     assert "never" in result.stdout
 
 
@@ -592,7 +592,7 @@ def test_gpg_key_list(code_env: CodeEnv) -> None:
     assert result.exit_code == 0, result.output
     assert "3AA5C34371567BD2" in result.stdout
     assert "revoked" in result.stdout
-    assert "2027-01-01 00:00 UTC" in result.stdout
+    assert "2027-01-01T00:00:00Z" in result.stdout
     assert "never" in result.stdout
 
 

@@ -8,7 +8,7 @@ in the browser only when stdin is a terminal and ``-n`` is absent.
 import re
 import webbrowser
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import quote
 
 import typer
@@ -31,6 +31,16 @@ def _open_url(url: str) -> bool:
     return webbrowser.open(url)
 
 
+def is_web_address(value: object) -> TypeGuard[str]:
+    """Whether *value* can be printed and opened: an address without spaces or controls."""
+    return (
+        isinstance(value, str)
+        and value.startswith(("https://", "http://"))
+        and value.isprintable()
+        and " " not in value
+    )
+
+
 def web_address(item: dict[str, Any], *views: str | int, what: str = "this Git repository") -> str:
     """The server's ``html_url`` of *item*, with *views* appended as path segments.
 
@@ -39,7 +49,7 @@ def web_address(item: dict[str, Any], *views: str | int, what: str = "this Git r
     the address itself: one the server did not send is an unexpected answer.
     """
     url = item.get("html_url")
-    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+    if not is_web_address(url):
         raise CodeError(
             f"The server did not send the web address of {what}.",
             code=INVALID_RESPONSE,

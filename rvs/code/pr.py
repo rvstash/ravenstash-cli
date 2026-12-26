@@ -5,6 +5,7 @@ acts on the current branch's pull request. Human output follows gh's; root
 ``--json`` prints whole objects and ``--json FIELDS`` gh's fields.
 """
 
+import shlex
 import sys
 import time
 from typing import Any
@@ -20,7 +21,10 @@ from .browse import show_web, web_address
 from .cli import (
     CodeTyper,
     account_option,
+    ask,
+    can_choose,
     choice,
+    choose,
     interactive,
     only_one,
     profile_option,
@@ -34,11 +38,14 @@ from .discussion import (
     check_comment_options,
     delete_last_comment,
     edit_title_and_body,
+    elapsed,
     find_milestone,
+    listing,
     login,
     mentions_note,
     print_line,
     split_values,
+    time_cell,
     write_comment,
 )
 from .errors import CodeError, UsageError, code_command
@@ -121,20 +128,6 @@ def _title(pull: dict[str, Any]) -> str:
     return str(pull.get("title") or "")
 
 
-def _choose(options: list[str], message: str) -> int:
-    from ..interactive import select_index
-
-    output.note(message)
-    return select_index(
-        item_count=len(options),
-        initial_index=0,
-        render=lambda selected: "\n".join(
-            f"{'>' if index == selected else ' '} {option}" for index, option in enumerate(options)
-        ),
-        unavailable_message=message,
-    )
-
-
 def _patch(target: PullTarget, body: dict[str, Any]) -> dict[str, Any]:
     return target.context.client.patch(target.path(), json=body).json()
 
@@ -203,7 +196,7 @@ def _templates(context: RepoContext) -> list[dict[str, Any]]:
     return [item for item in payload.get("items") or [] if isinstance(item, dict)]
 
 
-def _template_body(context: RepoContext, name: str | None, *, choose: bool) -> str | None:
+def _template_body(context: RepoContext, name: str | None, *, offer: bool) -> str | None:
     """``-T`` by file name or path; else the default template, or a choice in a terminal."""
     templates = _templates(context)
     if name is not None:
@@ -218,9 +211,9 @@ def _template_body(context: RepoContext, name: str | None, *, choose: bool) -> s
     defaults = [item for item in templates if item.get("default")]
     if defaults:
         return str(defaults[0].get("body") or "")
-    if templates and choose:
+    if templates and offer:
         options = [str(item.get("file_name")) for item in templates] + ["Open a blank pull request"]
-        index = _choose(options, "Choose a template")
+        index = choose(options, "Choose a template")
         return str(templates[index].get("body") or "") if index < len(templates) else None
     return None
 
@@ -246,7 +239,7 @@ def _create_payload_lines(payload: dict[str, Any], extras: dict[str, str]) -> li
         f"Head: {payload['head']}",
     ]
     lines += [f"{name}: {value}" for name, value in extras.items() if name != "base" and value]
-    lines += ["Body:", payload.get("body") or ""]
+    lines += ["Body:", *str(payload.get("body") or "").splitlines()]
     return lines
 
 
@@ -425,7 +418,7 @@ def create(
         title = title if title is not None else fill_title
         text = text if text is not None else fill_body
     elif template is not None and not prompting:
-        text = _template_body(context, template, choose=False) or ""
+        text = _template_body(context, template, offer=False) or ""
     if editor:
         default = pr_git.fill_text(commits, branch)[0] if commits is not None else ""
         title, text = edit_title_and_body(
@@ -433,9 +426,9 @@ def create(
         )
     if title is None:
         default = pr_git.fill_text(commits, branch)[0] if commits is not None else ""
-        title = typer.prompt("Title", default=default or None, err=True)
+        title = ask("Title", default=default or None)
     if text is None:
-        start = _template_body(context, template, choose=True) or ""
+        start = _template_body(context, template, offer=can_choose()) or ""
         text = gitlocal.edit_text(start, filename="PULL_REQUEST_EDITMSG.md")
     title = (title or "").strip()
     if not title:
@@ -600,21 +593,28 @@ def list_pulls(
             noun = "" if state == "all" else f"{state} "
             output.note(f"No {noun}pull requests in {context.full_name}")
         return
-    if output.console.is_terminal:
-        noun = "" if state == "all" else f"{state} "
-        print_line(f"Showing {len(items)} {noun}pull requests in {context.full_name}")
-        print_line()
-    output.table(
+    noun = "" if state == "all" else f"{state} "
+    listing(
         ["ID", "TITLE", "BRANCH", "CREATED AT"],
         [
             [
                 f"#{item.get('number')}",
                 _title(item) + (" (draft)" if item.get("is_draft") else ""),
                 str(item.get("head_ref") or ""),
-                output.utc_time(item.get("created_at")) or "",
+                time_cell(item.get("created_at"), output.utc_time),
+            ]
+            if diffs.stdout_is_terminal()
+            # gh's cells for a script.
+            else [
+                str(item.get("number")),
+                _title(item),
+                str(item.get("head_ref") or ""),
+                "DRAFT" if item.get("is_draft") else str(fields.upper(item.get("state"))),
+                time_cell(item.get("created_at")),
             ]
             for item in items
         ],
+        heading=f"Showing {len(items)} {noun}pull requests in {context.full_name}",
     )
 
 
@@ -953,7 +953,7 @@ def review(
     only_one(("--approve", approve), ("--request-changes", request_changes), ("--comment", comment))
     text = body_text(body, body_file)
     prompting = interactive()
-    if not chosen and not prompting:
+    if not chosen and not can_choose():
         raise UsageError("Without a terminal, pass --approve, --request-changes, or --comment.")
     needs_body = {"comment": "comment", "request_changes": "request-changes"}
     if chosen and chosen[0] in needs_body and not (text or "").strip() and not prompting:
@@ -964,7 +964,7 @@ def review(
     else:
         options = ["Approve", "Request changes", "Comment"]
         event = ("approve", "request_changes", "comment")[
-            _choose(options, "What kind of review do you want to give?")
+            choose(options, "What kind of review do you want to give?")
         ]
     if event in needs_body and not (text or "").strip():
         text = gitlocal.edit_text("", filename="PULL_REQUEST_REVIEW.md")
@@ -1032,7 +1032,7 @@ def _choose_method(target: PullTarget) -> str:
         "squash",
         "rebase",
     ]
-    index = _choose(
+    index = choose(
         [_METHOD_LABELS.get(method, method) for method in allowed],
         "What merge method would you like to use?",
     )
@@ -1113,8 +1113,7 @@ def merge(
     message = body_text(body, body_file)
     if disable_auto and (methods or delete_branch or message is not None or subject is not None):
         raise UsageError("--disable-auto takes no merge options.")
-    prompting = interactive()
-    if not methods and not disable_auto and not prompting:
+    if not methods and not disable_auto and not can_choose():
         raise UsageError("Without a terminal, pass --merge, --squash, or --rebase.")
     target = _target(value, repo, account, profile)
     client = target.context.client
@@ -1220,7 +1219,8 @@ def _delete_closed_head(target: PullTarget) -> None:
     if checkout is None:
         output.warn(
             f"Kept branch {head_ref} on the server: run "
-            f"`git push origin --delete {head_ref}` in a checkout of {context.full_name}."
+            f"`git push origin --delete {shlex.quote(head_ref)}` in a checkout of "
+            f"{context.full_name}."
         )
         return
     remotes = pr_git.code_remotes(meta.git_hosts(context.profile))
@@ -1229,10 +1229,11 @@ def _delete_closed_head(target: PullTarget) -> None:
     repositories.advise_git_setup(remote.url if remote is not None else destination)
     failure = pr_git.delete_remote_branch(destination, head_ref)
     if failure is not None:
+        retry = shlex.join(["git", "push", destination, "--delete", head_ref])
         raise CodeError(
             f"Could not delete branch {head_ref} on the server: {failure}",
             code=errors.GIT_FAILED,
-            hint=f"The pull request is closed. Retry with `git push {destination} --delete {head_ref}`.",
+            hint=f"The pull request is closed. Retry with `{retry}`.",
         )
     if not quiet:
         output.success(f"Deleted branch {head_ref}")
@@ -1501,10 +1502,23 @@ def edit(
 
 
 def _check_counts(entries: list[dict[str, Any]]) -> dict[str, int]:
-    counts = {"pass": 0, "fail": 0, "pending": 0}
+    counts = {"pass": 0, "fail": 0, "pending": 0, "skipping": 0, "cancel": 0}
     for entry in entries:
-        counts[pulls.check_bucket(entry.get("state"))] += 1
+        counts[pulls.check_bucket(entry)] += 1
     return counts
+
+
+def _check_cells(entry: dict[str, Any]) -> list[str]:
+    bucket = pulls.check_bucket(entry)
+    name = str(entry.get("context") or "")
+    description = str(entry.get("description") or "")
+    took = elapsed(entry.get("started_at"), entry.get("completed_at"))
+    link = str(entry.get("target_url") or "")
+    if diffs.stdout_is_terminal():
+        shown = bucket + (" (required)" if entry.get("required") else "")
+        return [shown, name, description, took, link]
+    # gh's cells for a script.
+    return [name, "fail" if bucket == "cancel" else bucket, took or "0", link, description]
 
 
 def _print_checks(entries: list[dict[str, Any]]) -> None:
@@ -1513,30 +1527,29 @@ def _print_checks(entries: list[dict[str, Any]]) -> None:
         heading = "Some checks were not successful"
     elif counts["pending"]:
         heading = "Some checks are still pending"
+    elif counts["cancel"]:
+        heading = "Some checks were cancelled"
     else:
         heading = "All checks were successful"
-    print_line(heading)
-    print_line(
-        f"{counts['fail']} failing, {counts['pass']} successful, 0 skipped, and "
-        f"{counts['pending']} pending checks"
-    )
-    print_line()
-    order = {"fail": 0, "pending": 1, "pass": 2}
+    order = {"fail": 0, "cancel": 1, "pending": 2, "pass": 3, "skipping": 4}
     rows = sorted(
-        entries, key=lambda e: (order[pulls.check_bucket(e.get("state"))], str(e.get("context")))
+        entries,
+        key=lambda e: (
+            order[pulls.check_bucket(e)],
+            not e.get("required"),
+            str(e.get("context")),
+        ),
     )
-    output.table(
-        ["STATUS", "NAME", "DESCRIPTION", "URL"],
-        [
-            [
-                pulls.check_bucket(entry.get("state"))
-                + (" (required)" if entry.get("required") else ""),
-                str(entry.get("context") or ""),
-                str(entry.get("description") or ""),
-                str(entry.get("target_url") or ""),
-            ]
-            for entry in rows
-        ],
+    listing(
+        ["STATUS", "NAME", "DESCRIPTION", "ELAPSED", "URL"],
+        [_check_cells(entry) for entry in rows],
+        heading=(
+            f"{heading}\n"
+            f"{counts['cancel']} cancelled, {counts['fail']} failing, "
+            f"{counts['pass']} successful, {counts['skipping']} skipped, "
+            f"and {counts['pending']} pending checks"
+        ),
+        optional=("ELAPSED",),
     )
 
 
@@ -1564,7 +1577,10 @@ def checks(
     account: str | None = account_option(),
     profile: str | None = profile_option(),
 ) -> None:
-    """Show the commit statuses of a pull request's head: exit 1 failing, 8 pending."""
+    """Show the checks of a pull request's head: exit 1 failing or cancelled, 8 pending.
+
+    They are the commit statuses that other tools set and the jobs of its CI runs.
+    """
     if fail_fast and not watch:
         raise UsageError("--fail-fast works only with --watch.")
     if interval is not None and not watch:
@@ -1581,15 +1597,15 @@ def checks(
         output.note(f"Refreshing checks status every {delay} seconds. Press Ctrl+C to quit.")
     while True:
         status = target.context.client.get(target.path("merge-status")).json()
-        entries = list((status.get("status_checks") or {}).get("statuses") or [])
+        entries = pulls.check_entries(status)
         if required:
             entries = [entry for entry in entries if entry.get("required")]
         counts = _check_counts(entries)
-        if not watch or not counts["pending"] or (fail_fast and counts["fail"]):
+        # A cancelled job blocks the merge as a failed one does.
+        failed = counts["fail"] + counts["cancel"]
+        if not watch or not counts["pending"] or (fail_fast and failed):
             break
-        output.note(
-            f"{counts['fail']} failing, {counts['pass']} successful, {counts['pending']} pending"
-        )
+        output.note(f"{failed} failing, {counts['pass']} successful, {counts['pending']} pending")
         time.sleep(delay)
     if not entries:
         kind = "required checks" if required else "checks"
@@ -1601,7 +1617,7 @@ def checks(
         selection.emit_list(entries)
         return
     _print_checks(entries)
-    if counts["fail"]:
+    if failed:
         raise typer.Exit(errors.EXIT_FAILURE)
     if counts["pending"]:
         raise typer.Exit(EXIT_CHECKS_PENDING)

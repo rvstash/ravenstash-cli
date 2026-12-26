@@ -596,27 +596,23 @@ def test_several_code_remotes_without_origin_or_terminal_are_ambiguous(
     assert {item["name"] for item in raised.value.details["remotes"]} == {"upstream", "mine"}
 
 
-def test_several_code_remotes_prompt_in_a_terminal(code_env: CodeEnv, monkeypatch) -> None:
+def test_several_code_remotes_prompt_in_a_terminal(code_env: CodeEnv) -> None:
     code_env.checkout(
         {
             "upstream": "https://git.rvsta.sh/acme/widget.git",
             "mine": "https://git.rvsta.sh/me/widget.git",
         }
     )
-    code_env.interactive()
-    rendered: list[str] = []
-
-    def choose(*, item_count, initial_index, render, unavailable_message):
-        rendered.append(render(0))
-        return 0
-
-    monkeypatch.setattr("rvs.interactive.select_index", choose)
+    screen = code_env.press("enter")
     code_env.resolve("acme/widget", params={"realm": "internal"})
 
     context = selectors.select_repository(None)
 
     assert context.resolved.remote == "upstream"
-    assert "> upstream" in rendered[0]
+    assert screen.lists()[-1] == [
+        "> upstream (https://git.rvsta.sh/acme/widget.git)",
+        "  mine (https://git.rvsta.sh/me/widget.git)",
+    ]
 
 
 def test_outside_a_checkout_names_the_repo_option(code_env: CodeEnv) -> None:

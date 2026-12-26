@@ -22,7 +22,7 @@ from ..client import ApiError
 from ..identity import COMMAND
 from . import errors, fields, gitlocal
 from .errors import CodeError, UsageError
-from .fields import key, person, upper
+from .fields import key, moment, person, upper
 from .meta import FEATURE_PULLS
 from .paging import list_items
 from .repositories import readable_parent
@@ -60,7 +60,7 @@ def _auto_merge(pr: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "commitBody": auto.get("commit_message"),
         "commitHeadline": auto.get("commit_title"),
-        "enabledAt": auto.get("enabled_at"),
+        "enabledAt": moment(auto.get("enabled_at")),
         "enabledBy": person(auto.get("enabled_by")),
         "mergeMethod": upper(auto.get("method")),
     }
@@ -105,7 +105,7 @@ def review(value: dict[str, Any]) -> dict[str, Any]:
         "commit": {"oid": value.get("commit_oid")},
         "id": value.get("id"),
         "state": review_state(value),
-        "submittedAt": value.get("submitted_at"),
+        "submittedAt": moment(value.get("submitted_at")),
     }
 
 
@@ -115,28 +115,76 @@ def _commit(value: dict[str, Any]) -> dict[str, Any]:
     author = value.get("author") or {}
     committer = value.get("committer") or {}
     return {
-        "authoredDate": author.get("date"),
+        "authoredDate": moment(author.get("date")),
         "authors": [{"email": author.get("email"), "name": author.get("name")}],
-        "committedDate": committer.get("date"),
+        "committedDate": moment(committer.get("date")),
         "messageBody": rest.strip(),
         "messageHeadline": value.get("summary") or message.split("\n", 1)[0],
         "oid": value.get("sha"),
     }
 
 
-def check_bucket(state: object) -> str:
-    """gh's check bucket of a commit status: pass, fail, or pending."""
-    return _CHECK_BUCKETS.get(str(state), "pending")
+def check_entries(merge_status: dict[str, Any]) -> list[dict[str, Any]]:
+    """The checks of a merge status: commit statuses, and CI jobs as entries beside them.
+
+    An entry has the words of a commit status only. The ``status`` and the
+    ``conclusion`` of a CI job come from its own record, as ``_run``.
+    """
+    checks = merge_status.get("status_checks") or {}
+    runs = {run["html_url"]: run for run in checks.get("check_runs") or [] if run.get("html_url")}
+    return [
+        {
+            **entry,
+            "_run": runs.get(entry.get("target_url")) if entry.get("source") == "ci" else None,
+        }
+        for entry in checks.get("statuses") or []
+    ]
 
 
-def status_context(entry: dict[str, Any]) -> dict[str, Any]:
-    """A commit status as an entry of gh's ``statusCheckRollup``."""
+def _recorded(entry: dict[str, Any], name: str) -> object:
+    """What the record of a CI job says; ``None`` without one."""
+    return (entry.get("_run") or {}).get(name)
+
+
+def check_bucket(entry: dict[str, Any]) -> str:
+    """gh's bucket of a check: pass, fail, pending, skipping, or cancel."""
+    bucket = _CHECK_BUCKETS.get(str(entry.get("state")), "pending")
+    conclusion = _recorded(entry, "conclusion")
+    if conclusion == "cancelled":
+        return "cancel"
+    # A job skipped because another one failed has the state of a failure, and stays one.
+    if bucket == "pass" and conclusion in {"skipped", "neutral"}:
+        return "skipping"
+    return bucket
+
+
+def _check_state(entry: dict[str, Any]) -> object:
+    """gh's state of a check: the conclusion where the bucket comes from it."""
+    if check_bucket(entry) in {"cancel", "skipping"}:
+        return upper(_recorded(entry, "conclusion"))
+    return upper(entry.get("state"))
+
+
+def rollup_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """A check as an entry of gh's ``statusCheckRollup``: a CI job is a ``CheckRun``."""
+    if entry.get("source") == "ci":
+        return {
+            "__typename": "CheckRun",
+            "completedAt": moment(entry.get("completed_at")),
+            "conclusion": upper(_recorded(entry, "conclusion")) or "",
+            "detailsUrl": entry.get("target_url"),
+            "isRequired": bool(entry.get("required")),
+            "name": entry.get("context"),
+            "startedAt": moment(entry.get("started_at")),
+            # A required job that has not come has no record: PENDING, as its entry says.
+            "status": upper(_recorded(entry, "status") or entry.get("state")),
+        }
     return {
         "__typename": "StatusContext",
         "context": entry.get("context"),
         "description": entry.get("description"),
         "isRequired": bool(entry.get("required")),
-        "startedAt": entry.get("created_at"),
+        "startedAt": moment(entry.get("started_at") or entry.get("created_at")),
         "state": upper(entry.get("state")),
         "targetUrl": entry.get("target_url"),
     }
@@ -249,9 +297,7 @@ _VIEW_EXTRACTORS: dict[str, fields.Extractor] = {
     "mergeStateStatus": merge_state_status,
     "reviews": lambda r: [review(item) for item in r.get("_reviews") or []],
     "statusCheckRollup": lambda r: [
-        status_context(entry)
-        for entry in ((r.get("_merge_status") or {}).get("status_checks") or {}).get("statuses")
-        or []
+        rollup_entry(entry) for entry in check_entries(r.get("_merge_status") or {})
     ],
 }
 PULL_VIEW_FIELDS = fields.field_set(
@@ -269,13 +315,15 @@ REVIEW_FIELDS = fields.mapped_field_set("pull-request-review", review)
 CHECK_FIELDS = fields.field_set(
     "pull-request-check",
     {
-        "bucket": lambda r: check_bucket(r.get("state")),
+        "bucket": check_bucket,
+        "completedAt": key("completed_at"),
         "description": key("description"),
         "isRequired": lambda r: bool(r.get("required")),
         "link": key("target_url"),
         "name": key("context"),
-        "startedAt": key("created_at"),
-        "state": lambda r: upper(r.get("state")),
+        "source": lambda r: r.get("source") or "status",
+        "startedAt": lambda r: moment(r.get("started_at") or r.get("created_at")),
+        "state": _check_state,
     },
 )
 FILE_FIELDS = fields.field_set(
@@ -429,7 +477,10 @@ def branch_pull(
     if parent is None:
         return None
     for state in ("open", "all"):
-        candidates = list_items(parent.client, parent.path("pulls"), {"state": state}, limit=100)
+        # Other forks may have a branch of the same name.
+        candidates = list_items(
+            parent.client, parent.path("pulls"), {"head": branch, "state": state}, limit=None
+        )
         for item in candidates:
             if item.get("head_repository_ref") == context.ref and item.get("head_ref") == branch:
                 return parent, fetch_pull(parent, int(item["number"]))

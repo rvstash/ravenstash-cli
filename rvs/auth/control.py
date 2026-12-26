@@ -56,6 +56,7 @@ ENV_OIDC_TOKEN = "RVS_OIDC_TOKEN"
 ENV_OIDC_AUDIENCE = "RVS_OIDC_AUDIENCE"
 GITHUB_REQUEST_URL = "ACTIONS_ID_TOKEN_REQUEST_URL"
 GITHUB_REQUEST_TOKEN = "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+GITHUB_SERVER_URL = "GITHUB_SERVER_URL"
 ENV_KUBERNETES_TOKEN_FILE = "RVS_KUBERNETES_TOKEN_FILE"
 # `RVS_AUTH=kubernetes`: workload federation with the pod's service-account token.
 AUTH_KUBERNETES = "kubernetes"
@@ -128,6 +129,7 @@ _WORKLOAD_REF = re.compile(r"wk_[23456789abcdefghijkmnpqrstuvwxyz]{8}")
 _SESSION_FORMAT = re.compile(r"rvs_wis[A-Za-z0-9_-]{43}")
 _GITHUB_TIMEOUT_SECONDS = 10.0
 _GITHUB_BACKOFF_SECONDS = (0.5, 1.0)
+_GITHUB_REFUSAL_LENGTH = 200
 _EXCHANGE_TIMEOUT_SECONDS = 15.0
 _EXCHANGE_ATTEMPTS = 3
 _EXCHANGE_BACKOFF_SECONDS = (0.5, 2.0)
@@ -515,20 +517,33 @@ def _assertion(requested_audience: str) -> tuple[str, str]:
     raise missing_assertion_error(requested_audience)
 
 
-def _github_assertion(requested_audience: str) -> str:
-    """Request a GitHub Actions OIDC token for *requested_audience*.
+def github_job_service() -> str:
+    """Name the service that runs this job, for messages.
 
-    Retries twice on a server error or a connection failure. A refusal means the
-    job has no ``id-token: write`` permission.
+    Ravenstash CI gives a job the same variables as GitHub Actions; there the
+    server is a Git host of Ravenstash.
+    """
+    from ..code.hostconfig import base_url_origin, known_git_host_origins
+
+    server = base_url_origin(os.environ.get(GITHUB_SERVER_URL, ""))
+    return "Ravenstash CI" if server in known_git_host_origins() else "GitHub Actions"
+
+
+def _github_assertion(requested_audience: str) -> str:
+    """Request this job's OIDC token for *requested_audience* from GitHub Actions or Ravenstash CI.
+
+    Retries twice on a server error or a connection failure. A refusal mostly
+    means that the job has no ``id-token: write`` permission.
     """
     from ..client import rvs_user_agent
 
+    service = github_job_service()
     base = os.environ[GITHUB_REQUEST_URL]
     parsed = urlsplit(base)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise FederationError(
             f"{GITHUB_REQUEST_URL} is not an https URL, so rvs does not send this job's "
-            "token request to it. It is set by the GitHub Actions runner; do not override it.",
+            f"token request to it. It is set by {service}; do not override it.",
             code="OidcTokenRequestFailed",
         )
     separator = "&" if "?" in base else "?"
@@ -551,10 +566,18 @@ def _github_assertion(requested_audience: str) -> str:
                 if response.status_code >= 500:
                     problem = f"HTTP {response.status_code}"
                 elif not response.is_success:
+                    reason = _github_refusal(response)
+                    message = (
+                        f"{service} refused this job's OIDC token request "
+                        f"(HTTP {response.status_code}{f': {reason}' if reason else ''})."
+                    )
+                    if response.status_code != 429:
+                        message += (
+                            " Check that the job has `permissions: id-token: write`; pull "
+                            "requests from forks never get one."
+                        )
                     raise FederationError(
-                        "GitHub Actions refused this job's OIDC token request "
-                        f"(HTTP {response.status_code}). Check that the job has "
-                        "`permissions: id-token: write`; pull requests from forks never get one.",
+                        message,
                         code="OidcTokenRequestFailed",
                         http_status=response.status_code,
                     )
@@ -562,8 +585,7 @@ def _github_assertion(requested_audience: str) -> str:
                     value = _github_token_value(response)
                     if value is None:
                         raise FederationError(
-                            "GitHub Actions returned an unreadable OIDC token response; "
-                            "retry the job.",
+                            f"{service} returned an unreadable OIDC token response; retry the job.",
                             code="OidcTokenRequestFailed",
                             exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
                         )
@@ -571,10 +593,21 @@ def _github_assertion(requested_audience: str) -> str:
             if attempt < len(_GITHUB_BACKOFF_SECONDS):
                 time.sleep(_GITHUB_BACKOFF_SECONDS[attempt])
     raise FederationError(
-        f"Could not get this job's OIDC token from GitHub Actions ({problem}); retry the job.",
+        f"Could not get this job's OIDC token from {service} ({problem}); retry the job.",
         code="OidcTokenRequestFailed",
         exit_code=FEDERATION_TEMPORARY_EXIT_CODE,
     )
+
+
+def _github_refusal(response: httpx.Response) -> str:
+    """The service's own words about a refusal, on one line and shortened; empty without any."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    message = payload.get("message") if isinstance(payload, dict) else None
+    line = plain(" ".join(message.split())).removesuffix(".") if isinstance(message, str) else ""
+    return line if len(line) <= _GITHUB_REFUSAL_LENGTH else line[: _GITHUB_REFUSAL_LENGTH - 1] + "…"
 
 
 def _github_token_value(response: httpx.Response) -> str | None:

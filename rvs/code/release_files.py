@@ -12,13 +12,20 @@ fetches a source archive the same way, from the signed address Code gives
 for one ref.
 
 Signed addresses are credentials: rvs never prints them, also not in errors.
+
+A download is written neither into a Git folder nor through a link of a
+checkout (:func:`check_folder`): a stranger's repository can bring such a link.
 """
 
+import errno
 import hashlib
 import mimetypes
+import ntpath
 import os
+import secrets
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
@@ -32,11 +39,12 @@ from .errors import CodeError, UsageError
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from .selectors import RepoContext
 
 
+UNSAFE_FOLDER = "UnsafeFolder"
 CHUNK_SIZE = 1024 * 1024
 STORAGE_TIMEOUT = httpx2.Timeout(60.0)
 # How long rvs waits for Code to check a large file before leaving it checking.
@@ -89,8 +97,27 @@ def digest(path: Path) -> tuple[int, str]:
     return size, sha.hexdigest()
 
 
+def _storage(api_url: str, *, follow_redirects: bool = False) -> httpx2.Client:
+    """A client for signed addresses, which sends no Ravenstash credential.
+
+    It takes only https, also after a redirect, unless the API at *api_url* has none itself.
+    """
+
+    def check(request: httpx2.Request) -> None:
+        if request.url.scheme != "https" and not api_url.startswith("http://"):
+            raise httpx2.UnsupportedProtocol("not https", request=request)
+
+    return httpx2.Client(
+        timeout=STORAGE_TIMEOUT,
+        follow_redirects=follow_redirects,
+        event_hooks={"request": [check]},
+    )
+
+
 def _storage_failure(exc: Exception) -> str:
     """Describe a storage failure without echoing the signed address."""
+    if isinstance(exc, httpx2.UnsupportedProtocol):
+        return "the address of the storage service is not https"
     if isinstance(exc, httpx2.HTTPStatusError):
         return f"the storage service answered HTTP {exc.response.status_code}"
     if isinstance(exc, httpx2.HTTPError):
@@ -105,13 +132,10 @@ def assets_path(context: RepoContext, release: dict[str, Any], *parts: str | int
 # ── Upload ───────────────────────────────────────────────────────────────────
 
 
-def _put(upload: dict[str, Any], path: Path) -> None:
+def _put(upload: dict[str, Any], path: Path, api_url: str) -> None:
     """Send the file with the granted request: its method, address, and headers only."""
     headers = {str(name): str(value) for name, value in (upload.get("headers") or {}).items()}
-    with (
-        path.open("rb") as stream,
-        httpx2.Client(timeout=STORAGE_TIMEOUT, follow_redirects=False) as storage,
-    ):
+    with path.open("rb") as stream, _storage(api_url) as storage:
         response = storage.request(
             str(upload.get("method") or "PUT"), str(upload["url"]), headers=headers, content=stream
         )
@@ -170,7 +194,7 @@ def upload(context: RepoContext, release: dict[str, Any], local: LocalFile) -> d
         raise translated from exc
     asset = reservation["asset"]
     try:
-        _put(reservation["upload"], local.path)
+        _put(reservation["upload"], local.path, context.client.api_url)
     except (OSError, httpx2.HTTPError) as exc:
         _discard(context, release, asset)
         raise CodeError(
@@ -202,9 +226,113 @@ def _discard(context: RepoContext, release: dict[str, Any], asset: dict[str, Any
 # ── Download ─────────────────────────────────────────────────────────────────
 
 
+def folded_name(name: str) -> str:
+    """*name* as the least exact file system reads it.
+
+    Some take upper case, dots and spaces at the end, or invisible characters for the same name.
+    """
+    visible = "".join(char for char in name if unicodedata.category(char) != "Cf")
+    return visible.rstrip(". ").casefold()
+
+
+def is_git_folder(name: str) -> bool:
+    """Whether *name* is ``.git`` on some system; what lies there can run with the next git command.
+
+    ``git~1`` is its short name on Windows.
+    """
+    return folded_name(name) in {".git", "git~1"}
+
+
+def holds_git_folder(holds: Callable[[str], bool]) -> bool:
+    """Whether a folder that *holds* these names is a Git folder, whatever its own name is.
+
+    git also takes a folder that names another one for the objects (``commondir``).
+    """
+    return holds("HEAD") and (holds("commondir") or (holds("objects") and holds("refs")))
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+# As many links as Linux follows on the way to one file.
+_MOST_LINKS = 40
+
+
+def _links(path: Path) -> Iterator[Path]:
+    """Every link on the way to *path*, by its real path."""
+    current, *rest = path.absolute().parts
+    current, followed = Path(current), 0
+    while rest:
+        part = rest.pop(0)
+        step = current.parent if part == ".." else current / part
+        if not _is_link(step):
+            current = step
+            continue
+        yield step
+        followed += 1
+        if followed > _MOST_LINKS:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP))
+        target = step.readlink()
+        if target.anchor:
+            current = Path(target.anchor)
+        rest = [*target.parts[1 if target.anchor else 0 :], *rest]
+
+
+def _is_checkout(folder: Path) -> bool:
+    return os.path.lexists(folder / ".git")
+
+
+def check_folder(folder: Path) -> None:
+    """Refuse to write into *folder* when it is a Git folder, or a link of a checkout leads there.
+
+    The next git command could run what lies in a Git folder. A link outside of
+    any checkout is the person's own.
+    """
+    for link in _links(folder):
+        if any(_is_checkout(parent) for parent in link.parents):
+            raise CodeError(
+                f"{link} is a link in a Git checkout; nothing was written through it.",
+                code=UNSAFE_FOLDER,
+                hint="Choose another directory, or name the one that the link leads to.",
+            )
+    real = folder.resolve()
+    for parent in (real, *real.parents):
+        if is_git_folder(parent.name) or holds_git_folder(
+            lambda name, parent=parent: os.path.lexists(parent / name)
+        ):
+            raise CodeError(
+                f"{parent} is a Git folder; nothing was written there.",
+                code=UNSAFE_FOLDER,
+                hint="Choose another directory.",
+            )
+        if _is_checkout(parent):
+            return
+
+
+def make_folder(directory: str | Path) -> Path:
+    """The folder to download into, made if needed."""
+    folder = Path(directory)
+    check_folder(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def is_reserved(name: str) -> bool:
+    """Whether Windows keeps *name* for itself: a device such as ``NUL``, or a character such as ``?``."""
+    return os.name == "nt" and ntpath.isreserved(name)
+
+
 def safe_name(name: str) -> str:
-    """Refuse a file name that would leave the download directory."""
-    if not name or name in {".", ".."} or Path(name).name != name or "\\" in name:
+    """Refuse a file name that would leave the download directory, or be its Git folder."""
+    if (
+        not name
+        or name in {".", ".."}
+        or Path(name).name != name
+        or "\\" in name
+        or is_git_folder(name)
+        or is_reserved(name)
+    ):
         raise CodeError(
             f"Ravenstash sent an unusable file name: {name!r}.", code=errors.INVALID_RESPONSE
         )
@@ -219,24 +347,17 @@ def signed_address(context: RepoContext, release: dict[str, Any], asset: dict[st
     return str(grant["url"])
 
 
-def _copy(response: httpx2.Response, target: BinaryIO) -> tuple[int, str]:
+def _copy(response: httpx2.Response, target: BinaryIO, expected: int | None) -> tuple[int, str]:
+    """Write the body to *target*; stop once it is longer than *expected*."""
     sha = hashlib.sha256()
     size = 0
     for chunk in response.iter_bytes(CHUNK_SIZE):
         sha.update(chunk)
         size += len(chunk)
+        if expected is not None and size > expected:
+            break
         target.write(chunk)
     return size, sha.hexdigest()
-
-
-def _fetch(url: str, target: BinaryIO) -> tuple[int, str]:
-    """GET a signed address without any Ravenstash credential, following storage redirects."""
-    with (
-        httpx2.Client(timeout=STORAGE_TIMEOUT, follow_redirects=True) as storage,
-        storage.stream("GET", url) as response,
-    ):
-        response.raise_for_status()
-        return _copy(response, target)
 
 
 def _check(asset: dict[str, Any], size: int, sha256: str) -> None:
@@ -276,31 +397,46 @@ def save(
     url: str,
     destination: Path | None,
     *,
+    api_url: str,
     label: str,
+    expected: int | None = None,
     check: Callable[[int, str], None] | None = None,
     allow_escape_sequences: bool = False,
 ) -> None:
     """Fetch the signed address *url* into *destination*, or to stdout for ``None``.
 
     A file appears only complete: the bytes go to a hidden partial file first,
-    which *check* (given the size and SHA-256) can refuse. Errors never name
-    *url*. On a terminal, stdout gets terminal controls neutralized unless
+    which *check* (given the size and SHA-256) can refuse. Nothing is read past
+    *expected* bytes. *url* comes from the API at *api_url*; errors never name
+    it. On a terminal, stdout gets terminal controls neutralized unless
     *allow_escape_sequences*; the check still sees the bytes as sent.
     """
+
+    def fetch(target: BinaryIO) -> tuple[int, str]:
+        with (
+            _storage(api_url, follow_redirects=True) as storage,
+            storage.stream("GET", url) as response,
+        ):
+            response.raise_for_status()
+            return _copy(response, target, expected)
+
     try:
         if destination is None:
             stdout: Any = sys.stdout.buffer
             if not allow_escape_sequences and getattr(sys.stdout, "isatty", lambda: False)():
                 stdout = _TerminalSafe(stdout)
-            size, sha256 = _fetch(url, stdout)
+            size, sha256 = fetch(stdout)
             stdout.flush()
             if check is not None:
                 check(size, sha256)
             return
-        partial = destination.with_name(f".{destination.name}.rvs-download")
+        check_folder(destination.parent)
+        # Its own name, so that two downloads of one file do not write into each other's.
+        partial = destination.with_name(f".rvs-download-{secrets.token_hex(8)}")
+        target = partial.open("xb")
         try:
-            with partial.open("wb") as target:
-                size, sha256 = _fetch(url, target)
+            with target:
+                size, sha256 = fetch(target)
             if check is not None:
                 check(size, sha256)
             os.replace(partial, destination)
@@ -326,7 +462,9 @@ def download(
     save(
         signed_address(context, release, asset),
         destination,
+        api_url=context.client.api_url,
         label=str(asset.get("name")),
+        expected=asset.get("size"),
         check=lambda size, sha256: _check(asset, size, sha256),
         allow_escape_sequences=allow_escape_sequences,
     )

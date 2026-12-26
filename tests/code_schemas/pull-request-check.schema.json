@@ -6,6 +6,12 @@
     "bucket": {
       "type": "string"
     },
+    "completedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "description": {
       "type": [
         "string",
@@ -27,6 +33,9 @@
         "null"
       ]
     },
+    "source": {
+      "type": "string"
+    },
     "startedAt": {
       "type": [
         "string",
@@ -42,10 +51,12 @@
   },
   "required": [
     "bucket",
+    "completedAt",
     "description",
     "isRequired",
     "link",
     "name",
+    "source",
     "startedAt",
     "state"
   ],

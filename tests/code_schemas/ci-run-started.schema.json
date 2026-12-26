@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs --json ci run rerun and ci workflow run --json fields",
+  "type": "object",
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "databaseId": {
+      "type": "integer"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "replayed": {
+      "type": "boolean"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "attempt",
+    "databaseId",
+    "ref",
+    "replayed",
+    "url"
+  ],
+  "additionalProperties": false
+}

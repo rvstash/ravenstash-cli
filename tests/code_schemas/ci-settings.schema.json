@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs --json ci enable and ci disable --json fields",
+  "type": "object",
+  "properties": {
+    "accountEnabled": {
+      "type": "boolean"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "newWorkflows": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "runForkPullRequests": {
+      "type": "boolean"
+    },
+    "stop": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "scope": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message",
+            "scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "updatedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "accountEnabled",
+    "enabled",
+    "newWorkflows",
+    "runForkPullRequests",
+    "stop",
+    "updatedAt"
+  ],
+  "additionalProperties": false
+}

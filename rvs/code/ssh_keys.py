@@ -20,6 +20,7 @@ from .cli import (
     yes_option,
 )
 from .client import code_client
+from .discussion import listing, time_cell
 from .errors import CodeError, code_command
 from .keyfiles import default_title, parse_ssh_public_key, read_key_input
 from .paging import list_items
@@ -127,7 +128,7 @@ def ssh_key_list(json_fields: str | None = fields.json_option()) -> None:
     if not keys:
         output.note(f"No SSH keys in your account. Add one with `{COMMAND} ssh-key add`.")
         return
-    output.table(
+    listing(
         ["TITLE", "ID", "FINGERPRINT", "TYPE", "USAGE", "ADDED", "LAST USED"],
         [
             [
@@ -136,8 +137,8 @@ def ssh_key_list(json_fields: str | None = fields.json_option()) -> None:
                 str(key.get("fingerprint") or ""),
                 str(key.get("key_type") or ""),
                 str(key.get("usage") or ""),
-                output.utc_time(key.get("created_at")) or "",
-                output.utc_time(key.get("last_used_at")) or "never",
+                time_cell(key.get("created_at"), output.utc_time),
+                time_cell(key.get("last_used_at"), output.utc_time) or "never",
             ]
             for key in keys
         ],

@@ -7,7 +7,8 @@ becomes the ``cr_...`` reference of the Git repository of ``-R`` or of the
 current checkout. The request is signed with the profile's session, refreshed
 as for every other command; ``-H`` cannot replace the credential and nothing
 prints it. Routes that answer with credentials (``mint-token`` and sign-in
-routes) are refused.
+routes) are refused, and so is setting a secret of CI: a field would put its
+value on the command line.
 
 Fields, as in gh: ``-f key=value`` adds a string, ``-F key=value`` a typed
 value (``true``, ``false``, ``null``, integers, ``@FILE`` or ``@-`` for the
@@ -36,7 +37,14 @@ import typer
 
 from .. import config as cfg_mod
 from .. import output
-from ..api import API_VERSION, CODE_PRODUCT, api_url, is_mint_token_path, is_secrets_path
+from ..api import (
+    API_VERSION,
+    CODE_PRODUCT,
+    api_url,
+    is_ci_secret_path,
+    is_mint_token_path,
+    is_secrets_path,
+)
 from ..identity import COMMAND
 from . import jqfilter
 from .cli import account_option, profile_option, repo_option
@@ -63,6 +71,9 @@ _EMPTY_ARRAY = object()
 def api_path(path: str) -> tuple[str, list[tuple[str, str]]]:
     """The absolute API path of *path* and the parameters of its query string."""
     route, _, query = path.partition("?")
+    if "#" in route:
+        # The rest would not be sent, so the checks below would see another path than the server.
+        raise UsageError(f'Invalid API path "{path}": it cannot contain "#"; write %23.')
     stripped = route.lstrip("/")
     first = stripped.split("/", 1)[0]
     if _VERSION.match(first) and first != API_VERSION:
@@ -96,6 +107,18 @@ def api_path(path: str) -> tuple[str, list[tuple[str, str]]]:
             ),
         )
     return absolute, parse_qsl(query, keep_blank_values=True)
+
+
+def refuse_secret_value(verb: str, absolute: str) -> None:
+    """Refuse the write that carries the value of a CI secret, whatever its body came from."""
+    if verb in {"PUT", "POST", "PATCH"} and is_ci_secret_path(unquote(absolute)):
+        raise UsageError(
+            f"`{COMMAND} code api` does not send the values of secrets.",
+            hint=(
+                f"Use `{COMMAND} ci secret set`, which reads the value from a hidden prompt, "
+                "standard input, or a file."
+            ),
+        )
 
 
 # ── Fields ───────────────────────────────────────────────────────────────────
@@ -355,6 +378,7 @@ def api(
     headers = parse_headers(header or [])
     program = jqfilter.compile_expression(jq_expression) if jq_expression is not None else None
     absolute, query = api_path(path)
+    refuse_secret_value(verb, absolute)
 
     profile_name = profile or cfg_mod.current_profile_name()
     needs_repository = REPO_PLACEHOLDER in path or any(

@@ -293,7 +293,7 @@ def test_reviews_and_line_comments_need_the_review_comments_feature(code_env: Co
 # ── pr review-comment list ───────────────────────────────────────────────────
 
 
-def test_comment_list_of_a_pull_request(code_env: CodeEnv) -> None:
+def test_comment_list_of_a_pull_request(code_env: CodeEnv, terminal) -> None:
     _repository(code_env)
     add_pull(code_env)
     items = [
@@ -317,7 +317,20 @@ def test_comment_list_of_a_pull_request(code_env: CodeEnv) -> None:
     assert "PULL REQUEST" not in text
 
 
-def test_comment_list_all_pages_through_the_repository(code_env: CodeEnv) -> None:
+def test_comment_list_cuts_nothing_for_a_script(code_env: CodeEnv) -> None:
+    _repository(code_env)
+    add_pull(code_env)
+    items = [line_comment(body="word " * 20 + "end.\n\nSecond\tline."), line_comment("rc_2")]
+    code_env.add("GET", f"{PULLS}/7/review-comments", params={"limit": 30}, json=page(items))
+
+    result = code_env.invoke("pr", "review-comment", "list", "7", "-R", "acme/widget")
+
+    first, second = result.stdout.splitlines()
+    assert first.split("\t")[3] == "word " * 20 + "end. Second line."
+    assert second.split("\t")[0] == "rc_2"
+
+
+def test_comment_list_all_pages_through_the_repository(code_env: CodeEnv, terminal) -> None:
     _repository(code_env)
     code_env.add(
         "GET",

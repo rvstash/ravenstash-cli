@@ -172,7 +172,9 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
         return CodeError(message, code=PERMISSION_DENIED, **common)
     if status == 429 or server_code == RATE_LIMITED:
         retry = f" Try again in {exc.retry_after:g} seconds." if exc.retry_after else ""
-        return CodeError(f"{message}.{retry}".replace("..", "."), code=RATE_LIMITED, **common)
+        return CodeError(
+            f"{message}.{retry}".replace("..", "."), code=server_code or RATE_LIMITED, **common
+        )
     if status == 422 and server_code in {None, VALIDATION_FAILED}:
         return CodeError(message, code=VALIDATION_FAILED, **common)
     return CodeError(message, code=server_code or f"HTTP{status}", **common)
@@ -210,6 +212,9 @@ def translate(exc: BaseException) -> CodeError | None:
             code=CONNECTION_FAILED,
             hint="Check the network connection and try again.",
         )
+    if isinstance(exc, UnicodeEncodeError) and "\udc80" <= exc.object[exc.start] <= "\udcff":
+        # Python keeps the bytes of an argument that are no text as these characters.
+        return UsageError("An argument is not valid UTF-8 text.")
     if isinstance(exc, (KeyError, TypeError, ValueError)) and not isinstance(exc, ConfigError):
         return CodeError(f"Ravenstash returned an unexpected answer: {exc}", code=INVALID_RESPONSE)
     return None

@@ -4,7 +4,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from code_support import CODE_META, REPO_REF, error, git_repository, validate_output
+from code_support import CODE_META, REPO_REF, error, git_repository, needs_git, validate_output
 
 
 if TYPE_CHECKING:
@@ -84,6 +84,22 @@ def test_download_to_standard_output(code_env: CodeEnv) -> None:
 
     assert result.exit_code == 0, result.stderr
     assert result.stdout_bytes == DATA
+
+
+@needs_git
+@pytest.mark.parametrize("option", [("-D", "hooks"), ("-O", "hooks/pre-commit")])
+def test_download_leads_through_no_link_of_a_checkout(
+    code_env: CodeEnv, option: tuple[str, str]
+) -> None:
+    root = code_env.checkout()
+    (root / "hooks").symlink_to(".git/hooks", target_is_directory=True)
+    answer(code_env, filename="pre-commit")
+
+    result = code_env.invoke("repo", "download", "acme/widget", *option, root_json=True)
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stderr)["code"] == "UnsafeFolder"
+    assert not (root / ".git" / "hooks" / "pre-commit").exists()
 
 
 def test_json_fields_print_the_link_without_downloading(code_env: CodeEnv) -> None:

@@ -181,7 +181,7 @@ def test_a_fork_checkout_finds_the_pull_request_in_its_parent(code_env: CodeEnv)
     code_env.add(
         "GET",
         parent_pulls,
-        params={"state": "open", "limit": 100},
+        params={"head": "feature", "state": "open", "limit": 100},
         json=page(
             [
                 pull_summary(3, head_ref="feature", head_repository_ref="cr_other234"),
@@ -239,7 +239,7 @@ def test_pull_requests_need_the_pulls_feature(code_env: CodeEnv) -> None:
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
-def test_list_prints_gh_columns(code_env: CodeEnv) -> None:
+def test_list_prints_gh_columns(code_env: CodeEnv, terminal) -> None:
     code_env.resolve("acme/widget")
     code_env.add(
         "GET",
@@ -251,21 +251,23 @@ def test_list_prints_gh_columns(code_env: CodeEnv) -> None:
     result = code_env.invoke("pr", "list", "-R", "acme/widget")
 
     assert result.exit_code == 0, result.output
+    assert "Showing 2 open pull requests in acme/widget" in result.stdout
     assert "ID" in result.stdout and "CREATED AT" in result.stdout
     assert "#8" in result.stdout and "Draft one (draft)" in result.stdout
     assert "feature" in result.stdout and "2026-12-05 10:00 UTC" in result.stdout
 
 
-def test_list_shows_a_heading_in_a_terminal(code_env: CodeEnv, monkeypatch) -> None:
-    from rvs import output
-
-    monkeypatch.setattr(type(output.console), "is_terminal", property(lambda self: True))
+def test_list_prints_ghs_cells_for_a_script(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
-    code_env.add("GET", PULLS, params={"state": "all", "limit": 30}, json=page([pull_summary()]))
+    items = [pull_summary(8, is_draft=True, title="Draft one"), pull_summary(7, state="merged")]
+    code_env.add("GET", PULLS, params={"state": "all", "limit": 30}, json=page(items))
 
     result = code_env.invoke("pr", "list", "-R", "acme/widget", "-s", "all")
 
-    assert "Showing 1 pull requests in acme/widget" in result.stdout
+    assert [line.split("\t") for line in result.stdout.splitlines()] == [
+        ["8", "Draft one", "feature", "DRAFT", "2026-12-05T10:00:00Z"],
+        ["7", "Add the widget", "feature", "MERGED", "2026-12-05T10:00:00Z"],
+    ]
 
 
 def test_list_sends_gh_filters(code_env: CodeEnv) -> None:
@@ -706,11 +708,25 @@ def _view_routes(code_env: CodeEnv) -> None:
             ]
         ),
     )
-    code_env.add(
-        "GET",
-        f"{PULLS}/7/merge-status",
-        json=merge_status([status_entry(), status_entry("ci/lint", "failure", required=True)]),
+    job = "https://app.example.test/job/1"
+    status = merge_status(
+        [
+            status_entry(),
+            status_entry("ci/lint", "failure", required=True),
+            status_entry(
+                "CI / test",
+                "failure",
+                completed_at="2026-12-06T11:01:05Z",
+                source="ci",
+                started_at="2026-12-06T11:00:00Z",
+                target_url=job,
+            ),
+        ]
     )
+    status["status_checks"]["check_runs"] = [
+        {"conclusion": "timed_out", "html_url": job, "status": "completed"}
+    ]
+    code_env.add("GET", f"{PULLS}/7/merge-status", json=status)
 
 
 def test_view_json_reads_only_the_routes_the_fields_need(code_env: CodeEnv) -> None:
@@ -774,6 +790,17 @@ def test_view_root_json_prints_every_field(code_env: CodeEnv) -> None:
         "state": "FAILURE",
         "targetUrl": "https://ci.example.test/ci/lint",
     }
+    # A job of CI has its conclusion, as in gh.
+    assert data["statusCheckRollup"][2] == {
+        "__typename": "CheckRun",
+        "completedAt": "2026-12-06T11:01:05Z",
+        "conclusion": "TIMED_OUT",
+        "detailsUrl": "https://app.example.test/job/1",
+        "isRequired": False,
+        "name": "CI / test",
+        "startedAt": "2026-12-06T11:00:00Z",
+        "status": "COMPLETED",
+    }
     assert data["mergeStateStatus"] == "CLEAN"
     assert data["reviewRequests"][0]["login"] == "carol"
 
@@ -834,7 +861,7 @@ def test_field_mappings_for_sparse_objects() -> None:
     assert fields.assignees([None, {"handle": "ada", "principal_id": "p"}]) == [
         {"handle": "ada", "id": "p", "login": "ada", "name": None}
     ]
-    assert pulls.check_bucket("expected") == "pending"
+    assert pulls.check_bucket({"state": "expected"}) == "pending"
     assert pulls.head_label({"head_ref": "x", "head_repository_ref": FORK_REF}) == "x"
     assert discussion.login(None) == "ghost"
     deleted = {"head_repository_ref": FORK_REF, "head_repository": fork_head(deleted=True)}
@@ -1454,6 +1481,38 @@ def test_create_in_a_terminal_chooses_a_template_or_cancels(code_env: CodeEnv, m
 
     assert result.exit_code == 1
     assert not code_env.requests("POST")
+
+
+def test_create_shows_the_names_of_templates_as_they_are(code_env: CodeEnv, monkeypatch) -> None:
+    screen = code_env.press("down", "enter")
+    monkeypatch.setattr(gitlocal, "edit_text", lambda initial, *, filename: initial)
+    code_env.resolve("acme/widget")
+    _templates(code_env, [_template("[/b].md", "A"), _template("[red]b.md", "B")])
+    created = {"title": "Title", "head": "f", "body": "B"}
+    code_env.add("POST", PULLS, status=201, match_json=created, json=pull_request(12))
+
+    result = code_env.invoke("pr", "create", "-R", "acme/widget", "-H", "f", input="Title\ny\n")
+
+    assert result.exit_code == 0, result.output
+    assert screen.lists()[-1] == ["  [/b].md", "> [red]b.md", "  Open a blank pull request"]
+
+
+def test_create_shows_a_commit_title_without_its_escape_sequences(
+    code_env: CodeEnv, monkeypatch
+) -> None:
+    title = "Add widget\x1b]52;c;cm0gLXJmIH4=\x07"
+    _feature_checkout(code_env)
+    _git(code_env, "commit", "-q", "--amend", "-m", title)
+    _git(code_env, "update-ref", "refs/remotes/origin/feature", "HEAD")
+    code_env.interactive()
+    monkeypatch.setattr(gitlocal, "edit_text", lambda initial, *, filename: initial)
+    code_env.resolve("acme/widget", params={"realm": "internal"})
+    _templates(code_env, [])
+
+    result = code_env.invoke("pr", "create", input="\nn\n")
+
+    assert "Title [Add widget" in result.stderr
+    assert "\x1b]" not in result.stderr
 
 
 def test_create_blank_title_is_refused(code_env: CodeEnv) -> None:

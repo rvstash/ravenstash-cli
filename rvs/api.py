@@ -2,11 +2,11 @@
 
 Every API resource lives below one API generation and one owning group:
 ``/v0/platform/...`` for platform identity and sign-in, and ``/v0/{product}/...``
-for product resources such as ``/v0/artifacts/...``, ``/v0/code/...``,
-``/v0/net/...``, and ``/v0/secrets/...``. Command modules pass group-relative
-paths to :func:`platform_path`, :func:`artifacts_path`, :func:`code_path`, or
-:func:`net_path`, or segments to :func:`secrets_path`; they never spell the
-version or group segments themselves.
+for product resources such as ``/v0/artifacts/...``, ``/v0/ci/...``,
+``/v0/code/...``, ``/v0/net/...``, and ``/v0/secrets/...``. Command modules pass
+group-relative paths to :func:`platform_path`, :func:`artifacts_path`,
+:func:`code_path`, or :func:`net_path`, or segments to :func:`ci_path` and
+:func:`secrets_path`; they never spell the version or group segments themselves.
 """
 
 import re
@@ -21,18 +21,25 @@ API_VERSION = "v0"
 API_STABILITY = "unstable"
 PLATFORM_GROUP = "platform"
 ARTIFACTS_PRODUCT = "artifacts"
+CI_PRODUCT = "ci"
 CODE_PRODUCT = "code"
 NET_PRODUCT = "net"
 SECRETS_PRODUCT = "secrets"
 API_ROUTE_RETIRED = "ApiRouteRetired"
 COLLECTION_PAGE_LIMIT = 100
 
-_GROUPS = frozenset({PLATFORM_GROUP, ARTIFACTS_PRODUCT, CODE_PRODUCT, NET_PRODUCT, SECRETS_PRODUCT})
+_GROUPS = frozenset(
+    {PLATFORM_GROUP, ARTIFACTS_PRODUCT, CI_PRODUCT, CODE_PRODUCT, NET_PRODUCT, SECRETS_PRODUCT}
+)
 _ROOT_RESOURCES = frozenset({"meta"})
 _VERSION_SEGMENT = re.compile(r"v[0-9]+(?:(?:alpha|beta)[0-9]*)?")
 _MINT_TOKEN_PATH = re.compile(
     rf"/{API_VERSION}/(?:{ARTIFACTS_PRODUCT}/(?:repositories|remote-caches)/[^/]+"
     rf"|{CODE_PRODUCT}(?:/repositories/[^/]+)?)/mint-token"
+)
+_CI_SECRET_PATH = re.compile(
+    rf"/{API_VERSION}/{CI_PRODUCT}/(?:repositories/[^/]+/(?:environments/[^/]+/)?)?"
+    r"secrets/[^/]+"
 )
 
 
@@ -48,7 +55,7 @@ def _relative(path: str) -> str:
     if first in _GROUPS:
         raise ValueError(
             "Ravenstash API resource paths must not embed a platform or product segment; "
-            "use platform_path, artifacts_path, code_path, net_path, or secrets_path"
+            "use platform_path, artifacts_path, ci_path, code_path, net_path, or secrets_path"
         )
     return candidate
 
@@ -93,6 +100,18 @@ def net_path(path: str) -> str:
     return _grouped(NET_PRODUCT, path)
 
 
+def ci_path(*segments: str | int) -> str:
+    """Return a CI product resource path from its segments, each encoded on its own.
+
+    Environment names, Git refs, and cache keys may contain ``/`` and travel as
+    query parameters, never here. An account's ``secrets`` are a resource of CI,
+    so the first segment may be the name of another product.
+    """
+    if not segments:
+        raise ValueError("A ci resource path is required")
+    return f"/{API_VERSION}/{CI_PRODUCT}/" + "/".join(segment(str(part)) for part in segments)
+
+
 def secrets_path(*segments: str) -> str:
     """Return a Secrets product resource path from its segments.
 
@@ -102,6 +121,11 @@ def secrets_path(*segments: str) -> str:
     if not segments:
         raise ValueError("A secrets resource path is required")
     return _grouped(SECRETS_PRODUCT, "/".join(segment(part) for part in segments))
+
+
+def is_ci_secret_path(path: str) -> bool:
+    """Whether *path* is one secret of CI, to which a PUT sends the value."""
+    return _CI_SECRET_PATH.fullmatch(path) is not None
 
 
 def is_secrets_path(path: str) -> bool:
@@ -154,7 +178,7 @@ def api_url(base_url: str, path: str) -> str:
     if parts[:2] != ["", API_VERSION] or not (grouped or root_resource):
         raise ValueError(
             "Build Ravenstash API paths with api_path, platform_path, artifacts_path, "
-            "code_path, net_path, or secrets_path"
+            "ci_path, code_path, net_path, or secrets_path"
         )
     return f"{base_url.rstrip('/')}{path}"
 

@@ -41,7 +41,7 @@ def by_name(env: CodeEnv, name: str, items: list[dict]) -> None:
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
-def test_list_sorts_by_creation_and_prints_a_table(code_env: CodeEnv) -> None:
+def test_list_sorts_by_creation_and_prints_a_table(code_env: CodeEnv, terminal) -> None:
     resolved(code_env)
     all_labels(code_env, [label("bug", created="2026-12-02"), label("docs", "0075ca")])
 

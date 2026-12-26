@@ -906,58 +906,120 @@
     "statusCheckRollup": {
       "type": "array",
       "items": {
-        "type": "object",
-        "properties": {
-          "__typename": {
-            "type": "string",
-            "enum": [
-              "StatusContext"
-            ]
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "__typename": {
+                "type": "string",
+                "enum": [
+                  "StatusContext"
+                ]
+              },
+              "context": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "isRequired": {
+                "type": "boolean"
+              },
+              "startedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "targetUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "__typename",
+              "context",
+              "description",
+              "isRequired",
+              "startedAt",
+              "state",
+              "targetUrl"
+            ],
+            "additionalProperties": false
           },
-          "context": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "description": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "isRequired": {
-            "type": "boolean"
-          },
-          "startedAt": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "state": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "targetUrl": {
-            "type": [
-              "string",
-              "null"
-            ]
+          {
+            "type": "object",
+            "properties": {
+              "__typename": {
+                "type": "string",
+                "enum": [
+                  "CheckRun"
+                ]
+              },
+              "completedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "conclusion": {
+                "type": "string"
+              },
+              "detailsUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "isRequired": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "startedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "__typename",
+              "completedAt",
+              "conclusion",
+              "detailsUrl",
+              "isRequired",
+              "name",
+              "startedAt",
+              "status"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "__typename",
-          "context",
-          "description",
-          "isRequired",
-          "startedAt",
-          "state",
-          "targetUrl"
-        ],
-        "additionalProperties": false
+        ]
       }
     },
     "title": {

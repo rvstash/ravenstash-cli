@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import typer
 from typer.core import TyperCommand, TyperGroup
 
+from .ci import CI_COMMANDS_HIDDEN
 from .code import CODE_COMMANDS_HIDDEN
 from .identity import COMMAND, PACKAGE_NAME, PRODUCT_NAME
 from .installations import Installation, write_receipt
@@ -140,6 +141,13 @@ LAZY_COMMANDS = (
         GIT_HOSTING_PANEL,
         hidden=CODE_COMMANDS_HIDDEN,
     ),
+    LazyCommand(
+        "ci",
+        "Run workflows for Git repositories: turn CI on, follow runs, and manage secrets and "
+        "variables.",
+        GIT_HOSTING_PANEL,
+        hidden=CI_COMMANDS_HIDDEN,
+    ),
     LazyCommand("net", _NET_HELP, NETWORKING_PANEL, hidden=NET_COMMANDS_HIDDEN),
     # `rvs network` is the same group as `rvs net`, never listed in `rvs --help`.
     LazyCommand("network", _NET_HELP, NETWORKING_PANEL, hidden=True),
@@ -207,6 +215,10 @@ def _import(name: str) -> typer.Typer | Callable[..., Any]:
             from .code.commands import app as code_app
 
             return code_app
+        case "ci":
+            from .ci.commands import app as ci_app
+
+            return ci_app
         case "net" | "network":
             from .net.commands import app as net_app
 

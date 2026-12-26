@@ -17,6 +17,7 @@ from .cli import (
     profile_option,
     repo_option,
 )
+from .discussion import listing, time_cell
 from .errors import UsageError, code_command
 from .fields import key, person, upper
 from .meta import FEATURE_STATUSES
@@ -136,16 +137,7 @@ def list_statuses(
     if not statuses:
         output.note(f"No commit statuses on {target} ({sha[:7]}) in {selected.full_name}")
         return
-    output.console.print(
-        output.plain(
-            f"{selected.full_name} {sha[:7]}: {state or 'no state'} "
-            f"({len(statuses)} context{'s' if len(statuses) != 1 else ''})"
-        ),
-        markup=False,
-        highlight=False,
-        soft_wrap=True,
-    )
-    output.table(
+    listing(
         ["CONTEXT", "STATE", "REQUIRED", "DESCRIPTION", "TARGET URL", "UPDATED"],
         [
             [
@@ -154,8 +146,12 @@ def list_statuses(
                 "yes" if item.get("required") else "",
                 str(item.get("description") or ""),
                 str(item.get("target_url") or ""),
-                output.utc_time(item.get("created_at")) or "",
+                time_cell(item.get("created_at"), output.utc_time),
             ]
             for item in statuses
         ],
+        heading=(
+            f"{selected.full_name} {sha[:7]}: {state or 'no state'} "
+            f"({len(statuses)} context{'s' if len(statuses) != 1 else ''})"
+        ),
     )

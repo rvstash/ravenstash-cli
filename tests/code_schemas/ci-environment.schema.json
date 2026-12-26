@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs ci env list --json fields",
+  "type": "object",
+  "properties": {
+    "canAdminsBypass": {
+      "type": "boolean"
+    },
+    "createdAt": {
+      "type": "string"
+    },
+    "deploymentBranchPolicy": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "latestDeployment": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "sha": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "createdAt",
+            "id",
+            "ref",
+            "sha",
+            "state",
+            "url"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "protectionRules": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "canAdminsBypass",
+    "createdAt",
+    "deploymentBranchPolicy",
+    "id",
+    "latestDeployment",
+    "name",
+    "protectionRules",
+    "updatedAt",
+    "url"
+  ],
+  "additionalProperties": false
+}

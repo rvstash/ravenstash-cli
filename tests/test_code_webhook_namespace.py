@@ -238,7 +238,7 @@ def test_edit_and_delete(code_env: CodeEnv) -> None:
 # ── deliveries ───────────────────────────────────────────────────────────────
 
 
-def test_deliveries_name_the_git_repository(code_env: CodeEnv) -> None:
+def test_deliveries_name_the_git_repository(code_env: CodeEnv, terminal) -> None:
     code_env.add(
         "GET",
         f"{BASE}/webhooks/1/deliveries",

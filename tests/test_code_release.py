@@ -6,13 +6,24 @@ import mimetypes
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from code_support import REPO_REF, WEB_HOST, CodeEnv, error, git_repository, page, validate_output
-from rvs.code import discussion, release_files
+from code_support import (
+    REPO_REF,
+    WEB_HOST,
+    CodeEnv,
+    error,
+    git_repository,
+    needs_git,
+    page,
+    validate_output,
+)
+from pytest_httpx2 import IteratorStream
 from rvs.code import release as release_mod
+from rvs.code import release_files
 from rvs.code.cli import flag
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 
@@ -404,10 +415,7 @@ def test_files_with_the_same_name_are_refused(code_env: CodeEnv, tmp_path) -> No
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
-def test_list_prints_gh_columns(code_env: CodeEnv, monkeypatch) -> None:
-    from datetime import UTC, datetime
-
-    monkeypatch.setattr(discussion, "_now", lambda: datetime(2026, 12, 17, 11, 0, tzinfo=UTC))
+def test_list_prints_gh_columns(code_env: CodeEnv) -> None:
     resolved(code_env)
     code_env.add(
         "GET",
@@ -428,7 +436,7 @@ def test_list_prints_gh_columns(code_env: CodeEnv, monkeypatch) -> None:
     assert result.exit_code == 0, result.stderr
     rows = result.stdout.splitlines()
     draft = next(row for row in rows if "v2" in row)
-    assert "Draft" in draft and "about 2 days ago" in draft
+    assert "Draft" in draft and "2026-12-15T10:00:00Z" in draft
     assert "Pre-release" in next(row for row in rows if "v1.5" in row)
     assert "Latest" in next(row for row in rows if "v1.0" in row)
     assert not any(
@@ -1089,6 +1097,115 @@ def test_download_refuses_file_names_that_leave_the_directory(code_env: CodeEnv,
 
     assert result.exit_code == 1
     assert json.loads(result.stderr)["code"] == "InvalidResponse"
+
+
+def link(path: Path, target: str) -> None:
+    path.symlink_to(target, target_is_directory=True)
+
+
+@needs_git
+@pytest.mark.parametrize("directory", ["hooks", "dist", "dist/new", ".git/hooks"])
+def test_download_into_no_git_folder_and_through_no_link_of_a_checkout(
+    code_env: CodeEnv, tmp_path: Path, directory: str
+) -> None:
+    root = code_env.checkout()
+    (tmp_path / "outside").mkdir()
+    link(root / "dist", str(tmp_path / "outside"))
+    link(root / "hooks", ".git/hooks")
+    resolved(code_env)
+    by_tag(code_env, release(assets=[asset("pre-commit")]))
+
+    result = code_env.invoke(
+        "release", "download", "v1.0", "-R", "acme/widget", "-D", directory, root_json=True
+    )
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stderr)["code"] == "UnsafeFolder"
+    assert not (root / ".git" / "hooks" / "pre-commit").exists()
+    assert list((tmp_path / "outside").iterdir()) == []
+
+
+def test_download_follows_no_link_in_place_of_its_partial_file(
+    code_env: CodeEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = tmp_path / "mine"
+    mine.write_text("mine")
+    monkeypatch.setattr(release_files.secrets, "token_hex", lambda _size: "0")
+    (code_env.work / ".rvs-download-0").symlink_to(mine)
+    resolved(code_env)
+    by_tag(code_env, release(assets=[asset()]))
+    grant(code_env, "tool.tar.gz")
+
+    result = code_env.invoke("release", "download", "v1.0", "-R", "acme/widget", root_json=True)
+
+    assert json.loads(result.stderr)["code"] == "DownloadFailed"
+    assert mine.read_text() == "mine"
+    assert not (code_env.work / "tool.tar.gz").exists()
+
+
+def test_two_downloads_of_one_file_at_once_are_both_complete(code_env: CodeEnv) -> None:
+    file = code_env.work / "tool.tar.gz"
+    sizes = []
+
+    def save() -> None:
+        release_files.save(
+            SIGNED_URL, file, api_url="https://api.example.test", label="tool", expected=len(DATA)
+        )
+        sizes.append(file.stat().st_size)
+
+    def first() -> Iterator[bytes]:
+        yield DATA[:1]
+        # The second one starts and ends while the first is under way.
+        save()
+        yield DATA[1:]
+
+    code_env.mock.add_response(method="GET", url=SIGNED_URL, stream=IteratorStream(first()))
+    code_env.mock.add_response(method="GET", url=SIGNED_URL, content=DATA)
+
+    save()
+
+    assert sizes == [len(DATA)] * 2
+    assert file.read_bytes() == DATA
+    assert list(code_env.work.iterdir()) == [file]
+
+
+def test_download_stops_after_the_size_of_the_file(code_env: CodeEnv) -> None:
+    def endless() -> Iterator[bytes]:
+        yield b"x" * release_files.CHUNK_SIZE
+        raise AssertionError("the download went on")
+
+    resolved(code_env)
+    by_tag(code_env, release(assets=[asset()]))
+    grant(code_env, "tool.tar.gz")
+    code_env.mock.add_response(method="GET", url=SIGNED_URL, stream=IteratorStream(endless()))
+
+    result = code_env.invoke("release", "download", "v1.0", "-R", "acme/widget", root_json=True)
+
+    assert json.loads(result.stderr)["code"] == "ChecksumMismatch"
+    assert list(code_env.work.iterdir()) == []
+
+
+PLAIN_URL = "http://localhost:9000/object?X-Signature=ghi"
+
+
+def test_download_takes_no_storage_address_without_https(code_env: CodeEnv) -> None:
+    resolved(code_env)
+    by_tag(code_env, release(assets=[asset()]))
+    grant(code_env, "tool.tar.gz", url=PLAIN_URL)
+
+    result = code_env.invoke("release", "download", "v1.0", "-R", "acme/widget", root_json=True)
+
+    message = json.loads(result.stderr)["message"]
+    assert message.endswith("failed: the address of the storage service is not https.")
+    assert list(code_env.work.iterdir()) == []
+
+
+def test_storage_beside_an_api_without_https_needs_none(code_env: CodeEnv, tmp_path: Path) -> None:
+    code_env.mock.add_response(method="GET", url=PLAIN_URL, content=DATA)
+
+    release_files.save(PLAIN_URL, tmp_path / "file", api_url="http://localhost:8080", label="file")
+
+    assert (tmp_path / "file").read_bytes() == DATA
 
 
 # ── delete-asset ─────────────────────────────────────────────────────────────

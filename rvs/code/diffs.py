@@ -11,6 +11,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from .. import output
+from ..secrets.writers import write_stdout
 
 
 if TYPE_CHECKING:
@@ -90,24 +91,63 @@ def stdout_is_terminal() -> bool:
 
 
 # Select Graphic Rendition: the color sequences git and :func:`colorize` write.
-_SGR = re.compile(r"(\x1b\[[0-9;]*m)")
+_SGR = re.compile(r"\x1b\[([0-9;]*)m")
+_RESET = "\x1b[0m"
+_CONCEAL = "8"
+# After one of these, 5 and one number or 2 and three numbers name a color: no 8 there conceals.
+_COLOR_TARGETS = ("38", "48", "58")
+_COLOR_NUMBERS = {"5": 2, "2": 4}
 
 
 def neutralize(text: str) -> str:
     """*text* with every terminal control made harmless except colors (SGR sequences).
 
     Repository content can hold escape sequences that move the cursor, set the
-    title, or write to the clipboard; gh neutralizes them too.
+    title, or write to the clipboard; gh neutralizes them too. No color hides
+    the lines after its own: concealed text is shown, and a color ends with its line.
     """
-    return "".join(
-        part if _SGR.fullmatch(part) else output.plain(part) for part in _SGR.split(text)
+    return "\n".join(
+        _colored(line) if "\x1b" in line else output.plain(line) for line in text.split("\n")
     )
 
 
+def _colored(line: str) -> str:
+    shown: list[str] = []
+    open_color = False
+    # Text and the numbers of a sequence take turns.
+    for position, part in enumerate(_SGR.split(line)):
+        if position % 2 == 0:
+            shown.append(output.plain(part))
+        elif (numbers := _without_conceal(part)) is not None:
+            shown.append(f"\x1b[{numbers}m")
+            open_color = numbers.strip("0") != ""
+    return "".join(shown) + (_RESET if open_color else "")
+
+
+def _without_conceal(numbers: str) -> str | None:
+    """The *numbers* of a color sequence without the one that hides text; ``None`` if alone."""
+    kept: list[str] = []
+    values = numbers.split(";")
+    # How many of the next numbers belong to a color.
+    of_color = 0
+    for position, number in enumerate(values, start=1):
+        code = number.lstrip("0")
+        if of_color:
+            of_color -= 1
+        elif code == _CONCEAL:
+            continue
+        elif code in _COLOR_TARGETS and position < len(values):
+            of_color = _COLOR_NUMBERS.get(values[position].lstrip("0"), 0)
+        kept.append(number)
+    return ";".join(kept) if kept else None
+
+
 def write_text(text: str, *, allow_escape_sequences: bool = False) -> None:
-    """Write *text*; on a terminal, its escape sequences other than colors are neutralized."""
-    stream = sys.stdout
-    if not allow_escape_sequences and getattr(stream, "isatty", lambda: False)():
+    """Write *text*; on a terminal, its escape sequences other than colors are neutralized.
+
+    It is written as UTF-8 bytes: on Windows, a text stream would change the line ends
+    and fail on a character that the code page of a pipe does not have.
+    """
+    if not allow_escape_sequences and stdout_is_terminal():
         text = neutralize(text)
-    stream.write(text)
-    stream.flush()
+    write_stdout(text.encode("utf-8", "replace"))

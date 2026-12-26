@@ -1,0 +1,336 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs ci status --json fields",
+  "type": "object",
+  "properties": {
+    "accountEnabled": {
+      "type": "boolean"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "latestRuns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "handle": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "is_bot": {
+                    "type": "boolean"
+                  },
+                  "login": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "handle",
+                  "id",
+                  "is_bot",
+                  "login",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "conclusion": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "databaseId": {
+            "type": "integer"
+          },
+          "displayTitle": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "headBranch": {
+            "type": "string"
+          },
+          "headSha": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "platformReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "reviewUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "statusMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "triggeringActor": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "handle": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "is_bot": {
+                    "type": "boolean"
+                  },
+                  "login": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "handle",
+                  "id",
+                  "is_bot",
+                  "login",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trust": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "waitingReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflowDatabaseId": {
+            "type": "string"
+          },
+          "workflowName": {
+            "type": "string"
+          },
+          "workflowPath": {
+            "type": "string"
+          },
+          "workflowRef": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor",
+          "attempt",
+          "conclusion",
+          "createdAt",
+          "databaseId",
+          "displayTitle",
+          "event",
+          "headBranch",
+          "headSha",
+          "name",
+          "number",
+          "origin",
+          "platformReason",
+          "ref",
+          "reviewUrl",
+          "startedAt",
+          "status",
+          "statusMessage",
+          "triggeringActor",
+          "trust",
+          "updatedAt",
+          "url",
+          "waitingReason",
+          "workflowDatabaseId",
+          "workflowName",
+          "workflowPath",
+          "workflowRef"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "newWorkflows": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "runForkPullRequests": {
+      "type": "boolean"
+    },
+    "stop": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "scope": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message",
+            "scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "updatedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "workflows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "waitsForMaintainer": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "createdAt",
+          "id",
+          "name",
+          "path",
+          "state",
+          "updatedAt",
+          "url",
+          "waitsForMaintainer"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "accountEnabled",
+    "enabled",
+    "latestRuns",
+    "newWorkflows",
+    "runForkPullRequests",
+    "stop",
+    "updatedAt",
+    "workflows"
+  ],
+  "additionalProperties": false
+}

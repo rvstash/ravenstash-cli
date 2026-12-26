@@ -1,11 +1,12 @@
-"""`rvs code` messages name the command of this build, which an insiders build renames."""
+"""`rvs code` and `rvs ci` messages name the command of this build, which an insiders build renames."""
 
 import ast
 import re
 from pathlib import Path
 
 
-CODE = Path(__file__).resolve().parent.parent / "rvs" / "code"
+RVS = Path(__file__).resolve().parent.parent / "rvs"
+PACKAGES = (RVS / "ci", RVS / "code")
 # The word `rvs` on its own: not `rvs-insiders`, `git-credential-rvs`, `rvs.code`, or a path.
 COMMAND_WORD = re.compile(r"(?<![A-Za-z0-9_./-])rvs(?![A-Za-z0-9_/-]|\.code|\.toml|\.py)")
 
@@ -22,7 +23,7 @@ def _docstrings(tree: ast.AST) -> set[int]:
 
 def test_messages_take_the_command_from_the_identity_module() -> None:
     offenders = []
-    for path in sorted(CODE.rglob("*.py")):
+    for path in sorted(path for package in PACKAGES for path in package.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         docstrings = _docstrings(tree)
         offenders += [

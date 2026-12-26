@@ -20,9 +20,9 @@ from .. import output
 from ..client import ApiError
 from ..groups import ProductGroup
 from ..identity import COMMAND
-from . import errors, fields, gitlocal, paging
+from . import diffs, errors, fields, gitlocal, paging
 from .cli import CodeTyper, account_option, interactive, profile_option, repo_option
-from .discussion import body_text, login, mentions_note, print_line, with_hint
+from .discussion import body_text, listing, login, mentions_note, print_line, with_hint
 from .errors import CodeError, UsageError, code_command
 from .meta import FEATURE_PULLS, FEATURE_REVIEW_COMMENTS, require_feature
 from .pulls import REVIEW_FIELDS, PullTarget, pull_argument, review_state, select_pull
@@ -56,13 +56,13 @@ def review_comment(value: dict[str, Any]) -> dict[str, Any]:
         "author": fields.person(value.get("author")),
         "body": value.get("body"),
         "commit": {"oid": value.get("commit_oid")},
-        "createdAt": value.get("created_at"),
+        "createdAt": fields.moment(value.get("created_at")),
         "diffSide": _SIDES.get(str(side), fields.upper(side)),
         "id": value.get("id"),
         "isDeleted": bool(value.get("deleted")),
         "isOutdated": bool(value.get("outdated")),
         "isResolved": bool(value.get("resolved")),
-        "lastEditedAt": value.get("edited_at"),
+        "lastEditedAt": fields.moment(value.get("edited_at")),
         "line": value.get("line"),
         "originalCommit": {"oid": value.get("original_commit_oid")},
         "originalLine": value.get("original_line"),
@@ -97,8 +97,12 @@ def _flags(comment: dict[str, Any]) -> list[str]:
     ]
 
 
-def _first_line(text: object, width: int = 60) -> str:
-    line = str(text or "").strip().split("\n", 1)[0]
+def _shown_body(text: object, width: int = 60) -> str:
+    """The text of a comment in a listing: in a terminal, the start of its first line."""
+    text = str(text or "").strip()
+    if not diffs.stdout_is_terminal():
+        return text
+    line = text.split("\n", 1)[0]
     return line if len(line) <= width else line[: width - 1] + "…"
 
 
@@ -265,9 +269,6 @@ def comment_list(
     if not items:
         output.note(f"No line comments found {where}.")
         return
-    print_line()
-    print_line(f"Showing {len(items)} line comments {where}")
-    print_line()
     columns = ["ID", *(["PULL REQUEST"] if every else []), "LOCATION", "AUTHOR", "COMMENT", "INFO"]
     rows = [
         [
@@ -275,12 +276,12 @@ def comment_list(
             *([f"#{item.get('pull_request_number')}"] if every else []),
             location(item),
             login(item.get("author")),
-            "(deleted)" if item.get("deleted") else _first_line(item.get("body")),
+            "(deleted)" if item.get("deleted") else _shown_body(item.get("body")),
             ", ".join(_flags(item)),
         ]
         for item in items
     ]
-    output.table(columns, rows)
+    listing(columns, rows, heading=f"Showing {len(items)} line comments {where}")
 
 
 def _comment(context: RepoContext, comment_id: str) -> dict[str, Any]:

@@ -12,7 +12,7 @@ import typer
 from .. import output
 from . import fields, gitobjects, paging
 from .cli import CodeTyper, account_option, flag, flag_option, profile_option, repo_option
-from .discussion import print_line
+from .discussion import listing
 from .errors import code_command
 from .gitobjects import BRANCH_FIELDS
 from .meta import FEATURE_BROWSE
@@ -51,9 +51,6 @@ def branch_list(
     if not items:
         output.note(f"No branches found in {context.full_name}.")
         return
-    print_line()
-    print_line(f"Showing {len(items)} branches in {context.full_name}")
-    print_line()
     rows = []
     for item in items:
         tip = item.get("commit") or {}
@@ -65,7 +62,11 @@ def branch_list(
                 str(tip.get("summary") or ""),
             ]
         )
-    output.table(["NAME", "COMMIT", "INFO", "MESSAGE"], rows)
+    listing(
+        ["NAME", "COMMIT", "INFO", "MESSAGE"],
+        rows,
+        heading=f"Showing {len(items)} branches in {context.full_name}",
+    )
 
 
 @app.command("view")

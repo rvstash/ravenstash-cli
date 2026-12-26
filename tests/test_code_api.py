@@ -85,6 +85,9 @@ def test_absolute_path_and_its_query_string_are_used_as_they_are(code_env: CodeE
         f"repositories/{REPO_REF}/mint%2Dtoken",
         "repositories/..%2F..%2Fsecrets/projects",
         "/v0/platform/%61uth/device/token",
+        # What follows "#" is not sent, so it must not change what the checks see.
+        f"repositories/{REPO_REF}/mint-token#a/b",
+        f"/v0/ci/repositories/{REPO_REF}/secrets/TOKEN#x/y",
     ],
 )
 def test_refused_paths_send_nothing(code_env: CodeEnv, path: str) -> None:
@@ -99,6 +102,33 @@ def test_secrets_routes_point_to_rvs_secrets(code_env: CodeEnv) -> None:
 
     assert "`rvs code api` does not call Secrets routes." in result.stderr
     assert "Use `rvs secrets`." in result.stderr
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v0/ci/secrets/TOKEN?account_ref=org_abcdefgh",
+        "/v0/ci/repositories/{repo}/secrets/TOKEN",
+        f"/v0/ci/repositories/{REPO_REF}/environments/we_abcdefgh/secrets/TOKEN",
+        f"/v0/ci/repositories/{REPO_REF}/%73ecrets/TOKEN",
+    ],
+)
+def test_the_value_of_a_ci_secret_is_not_sent(code_env: CodeEnv, path: str) -> None:
+    result = code_env.invoke("api", path, "-X", "put", "-f", "value=s3cr3t-value")
+
+    assert result.exit_code == 2, result.output
+    assert "Use `rvs ci secret set`" in " ".join(result.stderr.split())
+    assert "s3cr3t-value" not in result.output
+    assert code_env.requests() == []
+
+
+def test_the_names_of_ci_secrets_can_be_read(code_env: CodeEnv) -> None:
+    path = f"/v0/ci/repositories/{REPO_REF}/secrets"
+    code_env.add("GET", path, json=page([{"name": "TOKEN"}]))
+
+    result = code_env.invoke("api", path)
+
+    assert result.exit_code == 0, result.output
 
 
 def test_credential_routes_are_refused(code_env: CodeEnv) -> None:

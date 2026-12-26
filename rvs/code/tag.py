@@ -8,7 +8,7 @@ releases with `rvs code release`.
 from .. import output
 from . import fields, paging
 from .cli import CodeTyper, account_option, profile_option, repo_option
-from .discussion import print_line
+from .discussion import listing, time_cell
 from .errors import code_command
 from .gitobjects import TAG_FIELDS
 from .meta import FEATURE_BROWSE
@@ -37,18 +37,17 @@ def tag_list(
     if not items:
         output.note(f"No tags found in {context.full_name}.")
         return
-    print_line()
-    print_line(f"Showing {len(items)} tags in {context.full_name}")
-    print_line()
-    output.table(
-        ["NAME", "COMMIT", "DATE", "MESSAGE"],
+    listing(
+        ["NAME", "COMMIT", "INFO", "DATE", "MESSAGE"],
         [
             [
-                str(item.get("name") or "") + (" (protected)" if item.get("protected") else ""),
+                str(item.get("name") or ""),
                 str(item.get("commit_sha") or "")[:7],
-                output.utc_time(item.get("date")) or "",
+                "protected" if item.get("protected") else "",
+                time_cell(item.get("date"), output.utc_time),
                 str(item.get("message") or ""),
             ]
             for item in items
         ],
+        heading=f"Showing {len(items)} tags in {context.full_name}",
     )

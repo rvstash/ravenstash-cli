@@ -14,6 +14,7 @@ from .. import config as cfg_mod
 from .. import output
 from ..account.commands import identity_display, identity_federation, payload_display_name
 from ..api import platform_path
+from ..ci import CI_COMMANDS_HIDDEN
 from ..client import ApiClient, ApiError, ApiRouteRetiredError
 from ..code import CODE_COMMANDS_HIDDEN
 from ..code.errors import code_command
@@ -40,7 +41,9 @@ storage_app = typer.Typer(
 app.add_typer(storage_app, name="storage")
 ci_app = typer.Typer(
     name="ci",
-    help="Check how a CI job signs in with CI federation.",
+    # It points to `rvs ci` only once `rvs --help` lists that.
+    help="Check how a CI job signs in with CI federation."
+    + ("" if CI_COMMANDS_HIDDEN else " For the workflows of your Git repositories, use `rvs ci`."),
     no_args_is_help=True,
 )
 app.add_typer(ci_app, name="ci")
@@ -219,17 +222,13 @@ def _refuse_ci_federation(command: str) -> None:
         )
 
 
-_ASSERTION_SOURCES = {
-    control.ASSERTION_FROM_GITHUB: "requested from GitHub Actions",
-    control.ASSERTION_FROM_ENV: "RVS_OIDC_TOKEN",
-}
-
-
 def _assertion_label(source: str | None) -> str:
     """Name where the assertion comes from; the Kubernetes token by its file."""
     if source == control.ASSERTION_FROM_KUBERNETES:
         return f"Kubernetes service-account token ({control.kubernetes_token_file()})"
-    return _ASSERTION_SOURCES.get(source or "", "none available")
+    if source == control.ASSERTION_FROM_GITHUB:
+        return f"requested from {control.github_job_service()}"
+    return "RVS_OIDC_TOKEN" if source == control.ASSERTION_FROM_ENV else "none available"
 
 
 def _federation_status(

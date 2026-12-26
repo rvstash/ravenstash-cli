@@ -313,6 +313,7 @@ LAZY_MODULES = {
     "rvs.account.commands",
     "rvs.artifacts.commands",
     "rvs.auth.commands",
+    "rvs.ci.commands",
     "rvs.code.commands",
     "rvs.code.gpg_keys",
     "rvs.code.ssh_keys",
@@ -384,6 +385,7 @@ def test_help_completion_and_typos_load_no_lazy_command(monkeypatch) -> None:
     [
         (["--help"], set()),
         (["code", "repo", "view", "--help"], {"rvs.code.commands"}),
+        (["ci", "run", "list", "--help"], {"rvs.ci.commands"}),
         (["update", "--help"], {"rvs.update"}),
         (["net", "list", "--help"], {"rvs.net.commands"}),
         (["network", "list", "--help"], {"rvs.net.commands"}),

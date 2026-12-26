@@ -279,6 +279,55 @@ def interactive() -> bool:
     return stdin_is_terminal() and not output.is_json()
 
 
+def stdout_is_terminal() -> bool:
+    return output.console.is_terminal
+
+
+def can_choose() -> bool:
+    """Whether rvs may show a list to choose from: it is drawn on standard output."""
+    return interactive() and stdout_is_terminal()
+
+
+def choose(options: list[str], message: str, *, initial: int = 0) -> int:
+    """Ask in the terminal which of *options*; return its position (see :func:`can_choose`).
+
+    An option may hold anybody's text, such as the title of a run. Each is one line of
+    plain text, cut to the terminal's width, so none can look like another option or
+    push the marker off the screen. Of a list that is taller than the terminal, the
+    part around the marker is shown, with its position.
+    """
+    from rich.text import Text
+
+    from ..interactive import select_index
+
+    lines = [" ".join(output.plain(option).split()) for option in options]
+
+    def render(selected: int) -> Text:
+        # The question and the position need a line each, and the cursor one more.
+        height = max(output.console.height - 3, 1)
+        first = max(min(selected - height // 2, len(lines) - height), 0)
+        shown = [
+            f"{'>' if index == selected else ' '} {line}"
+            for index, line in enumerate(lines[first : first + height], start=first)
+        ]
+        if len(shown) < len(lines):
+            shown.append(f"  ({selected + 1} of {len(lines)})")
+        return Text("\n".join(shown), no_wrap=True, overflow="ellipsis")
+
+    output.note(message)
+    return select_index(
+        item_count=len(lines), initial_index=initial, render=render, unavailable_message=message
+    )
+
+
+def ask(question: str, *, default: str | None = None) -> str:
+    """Ask for one line in the terminal; both texts may be anybody's and are shown plain."""
+    shown = f"{question} [{default}]" if default else question
+    return typer.prompt(
+        " ".join(output.plain(shown).split()), default=default, show_default=False, err=True
+    )
+
+
 def should_ask(*, yes: bool, refusal: str) -> bool:
     """Whether to ask for a confirmation: not with ``--yes``, and only in a terminal.
 

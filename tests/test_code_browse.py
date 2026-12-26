@@ -68,15 +68,15 @@ def test_json_and_global_addresses_come_from_the_server(code_env: CodeEnv) -> No
     assert json.loads(result.stdout) == {"url": "https://git.ravenstash.com/acme/site"}
 
 
-def test_missing_web_address(code_env: CodeEnv) -> None:
-    repository = git_repository()
-    repository.pop("html_url")
-    code_env.resolve("acme/widget", repository=repository)
+@pytest.mark.parametrize("address", [None, "javascript:x", f"{WEB}\x1b]0;x\x07", f"{WEB} -n"])
+def test_missing_or_unusable_web_address(code_env: CodeEnv, address: str | None) -> None:
+    code_env.resolve("acme/widget", repository=git_repository() | {"html_url": address})
 
     result = code_env.invoke("browse", "-R", "acme/widget")
 
     assert result.exit_code == 1
     assert "did not send the web address of this Git repository" in result.stderr
+    assert "\x1b" not in result.output
 
 
 def test_branch_commit_and_line_suffixes(code_env: CodeEnv) -> None:

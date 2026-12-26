@@ -155,15 +155,13 @@ def label_list(
     if not labels:
         output.note(f"No labels found in {context.full_name}.")
         return
-    discussion.print_line()
-    discussion.print_line(f"Showing {len(labels)} of {total} labels in {context.full_name}")
-    discussion.print_line()
-    output.table(
+    discussion.listing(
         ["NAME", "DESCRIPTION", "COLOR"],
         [
             [str(label.get("name")), str(label.get("description") or ""), f"#{label.get('color')}"]
             for label in labels
         ],
+        heading=f"Showing {len(labels)} of {total} labels in {context.full_name}",
     )
 
 

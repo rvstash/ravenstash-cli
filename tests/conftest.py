@@ -2,11 +2,13 @@
 
 import pytest
 import typer.rich_utils
+from ci_support import CiEnv
 from code_support import CodeEnv
 from net_support import NetEnv
 from rvs import client, output
 from rvs.account import commands as account_cmd
 from rvs.auth import control, credentials, migrations, os_keyring
+from rvs.code import diffs
 
 
 # Fixtures shared by the `rvs secrets` tests.
@@ -39,6 +41,12 @@ def _fresh_http_client():
 
 
 @pytest.fixture(autouse=True)
+def _not_in_a_job(monkeypatch):
+    """These tests run in GitHub Actions too, where rvs breaks the commands of the runner."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _plain_help(monkeypatch):
     """Render help as plain text on every runner.
 
@@ -58,6 +66,12 @@ def _wide_console(monkeypatch):
     """
     for console in (output.console, output.err_console):
         monkeypatch.setattr(console, "width", 200)
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    """Commands of `rvs code` and `rvs ci` print as in a terminal: a listing is a table."""
+    monkeypatch.setattr(diffs, "stdout_is_terminal", lambda: True)
 
 
 _REAL_KEYRING_PROBE = os_keyring.probe
@@ -158,6 +172,12 @@ def keyring_presence(monkeypatch):
 def code_env(monkeypatch, tmp_path, httpx2_mock) -> CodeEnv:
     """A signed-in profile with discovered Git hosts, a fake API, and a git sandbox."""
     return CodeEnv(monkeypatch, tmp_path, httpx2_mock)
+
+
+@pytest.fixture
+def ci_env(code_env) -> CiEnv:
+    """`code_env` for `rvs ci` commands."""
+    return CiEnv(code_env)
 
 
 @pytest.fixture

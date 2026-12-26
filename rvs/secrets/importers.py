@@ -106,7 +106,7 @@ def format_for(name: str, requested: str | None) -> str:
     return DOTENV
 
 
-def parse(data: bytes, format_name: str) -> Parsed:
+def parse(data: bytes, format_name: str, *, max_value_bytes: int = MAX_VALUE_BYTES) -> Parsed:
     """Parse an import file; refuse it whole on the first problem."""
     if len(data) > MAX_IMPORT_BYTES:
         raise invalid(
@@ -129,7 +129,7 @@ def parse(data: bytes, format_name: str) -> Parsed:
         parsed = parse_yaml(text)
     else:
         parsed = parse_dotenv(text)
-    check_entries(parsed.entries)
+    check_entries(parsed.entries, max_value_bytes)
     return parsed
 
 
@@ -161,7 +161,7 @@ def _not_text(what: str, key: str, line: int | None) -> SecretsError:
     )
 
 
-def _check_value(key: str, value: str, line: int | None) -> None:
+def _check_value(key: str, value: str, line: int | None, max_bytes: int) -> None:
     at = f" (line {line})" if line is not None else ""
     if "\x00" in value:
         raise invalid(
@@ -175,9 +175,9 @@ def _check_value(key: str, value: str, line: int | None) -> None:
     except UnicodeEncodeError:
         # JSON and YAML escapes can spell one half of a surrogate pair.
         raise _not_text("value", key, line) from None
-    if size > MAX_VALUE_BYTES:
+    if size > max_bytes:
         raise invalid(
-            f"The value of {key}{at} is {size:,} bytes; the limit is {MAX_VALUE_BYTES:,}.",
+            f"The value of {key}{at} is {size:,} bytes; the limit is {max_bytes:,}.",
             reason="value_too_large",
             line=line,
             key=key,
@@ -192,7 +192,7 @@ def _is_text(text: str) -> bool:
     return True
 
 
-def check_entries(entries: Sequence[Entry]) -> None:
+def check_entries(entries: Sequence[Entry], max_value_bytes: int) -> None:
     """Values, comments, the key count, and names that differ only by case."""
     if len(entries) > MAX_IMPORT_KEYS:
         raise invalid(
@@ -202,7 +202,7 @@ def check_entries(entries: Sequence[Entry]) -> None:
         )
     seen: dict[str, Entry] = {}
     for entry in entries:
-        _check_value(entry.key, entry.value, entry.line)
+        _check_value(entry.key, entry.value, entry.line, max_value_bytes)
         if entry.comment is not None and not _is_text(entry.comment):
             raise _not_text("comment", entry.key, entry.line)
         if entry.comment is not None and len(entry.comment) > MAX_COMMENT_CHARACTERS:

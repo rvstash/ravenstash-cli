@@ -7,8 +7,9 @@ exits 2) and applied by :func:`rvs.code.fields.print_json` to what the command
 would have printed. Each result prints on its own line as gh prints it: a
 string as raw text, ``null`` as an empty line, a number or boolean as its JSON
 text, and an array or object as JSON (indented in a terminal, compact
-otherwise). A terminal gets control characters other than tab and newline
-replaced. jq comes from the ``jq`` package, which bundles libjq.
+otherwise), with control characters as escapes. A terminal gets those of a
+string other than tab and newline replaced. jq comes from the ``jq`` package,
+which bundles libjq.
 """
 
 import json
@@ -22,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 from typer.core import TyperOption
 
 from .. import output
+from ..safe_text import plain_json
+from ..secrets.writers import write_stdout
 from .errors import CodeError, UsageError
 
 
@@ -115,23 +118,24 @@ def format_result(value: Any, *, indent: int | None) -> str:
             # Plain decimal notation, never an exponent, as gh prints numbers.
             return format(Decimal(repr(value)), "f")
         return json.dumps(value)
-    if indent is None:
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
-    return json.dumps(value, ensure_ascii=False, indent=indent, default=str)
+    separators = (",", ":") if indent is None else None
+    return plain_json(
+        json.dumps(value, ensure_ascii=False, indent=indent, separators=separators, default=str)
+    )
 
 
 def print_results(program: Any, data: Any) -> None:
     """Print each result of *program* for *data* on its own line, tabs and all.
 
-    A terminal gets control characters other than tab and newline replaced.
+    A terminal gets control characters other than tab and newline replaced. Anything else
+    gets every value unchanged, also a job of a CI runner: a script asked for it.
     """
     terminal = bool(getattr(sys.stdout, "isatty", lambda: False)())
     lines = [
         format_result(value, indent=2 if terminal else None) for value in results(program, data)
     ]
     text = "".join(f"{line}\n" for line in lines)
-    sys.stdout.write(output.plain(text) if terminal else text)
-    sys.stdout.flush()
+    write_stdout((output.plain(text) if terminal else text).encode("utf-8", "replace"))
 
 
 def emit(data: Any) -> bool:

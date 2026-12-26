@@ -26,7 +26,7 @@ def resolved(env: CodeEnv) -> None:
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
-def test_list_prints_a_table(code_env: CodeEnv) -> None:
+def test_list_prints_a_table(code_env: CodeEnv, terminal) -> None:
     resolved(code_env)
     code_env.add(
         "GET",
@@ -406,7 +406,7 @@ def test_deliveries_table(code_env: CodeEnv) -> None:
     rows = result.stdout.splitlines()
     failed = next(row for row in rows if "wd_2" in row)
     assert "pull_request.opened" in failed and "failed" in failed and "timeout" in failed
-    assert "about 1 hour ago" in failed
+    assert "2026-12-17T11:00:00Z" in failed
     succeeded = next(row for row in rows if "wd_1" in row)
     assert "push" in succeeded and "200" in succeeded
 

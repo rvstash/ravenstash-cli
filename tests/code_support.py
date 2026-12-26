@@ -11,6 +11,8 @@ The fake API is ``httpx2_mock`` behind a real :class:`rvs.client.ApiClient`, so
 requests, error envelopes, and paging go through the production code.
 """
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -20,8 +22,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.console import Console
 from rvs import config as cfg_mod
-from rvs import output
+from rvs import interactive, output
 from rvs.client import ApiClient
 from rvs.code import meta
 from typer.testing import CliRunner
@@ -165,6 +168,15 @@ def page(items: list[Any], next_cursor: str | None = None) -> dict[str, Any]:
 
 def error(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"error": {"code": code, "message": message, "details": details}, "request_id": None}
+
+
+class Screen(io.StringIO):
+    """What a terminal got, with the escape sequences."""
+
+    def lists(self) -> list[list[str]]:
+        """The lines of each list to choose from, as it was drawn and drawn again."""
+        frames = re.split(r"\r?(?:\x1b\[1A|\x1b\[2K|\x1b\[\?25[lh]|\r)+", self.getvalue())
+        return [frame.splitlines() for frame in frames if re.search(r"^>", frame, re.M)]
 
 
 class CodeEnv:
@@ -344,11 +356,24 @@ class CodeEnv:
         output.set_json(False)
         return result
 
-    def interactive(self, enabled: bool = True) -> None:
-        """Make the code commands see a terminal on stdin (prompts become possible)."""
+    def interactive(self, enabled: bool = True, *, stdout: bool = True) -> None:
+        """Make the code commands see a terminal, so that they may ask; *stdout* off is a pipe."""
         from rvs.code import cli as code_cli
 
         self.monkeypatch.setattr(code_cli, "stdin_is_terminal", lambda: enabled)
+        self.monkeypatch.setattr(code_cli, "stdout_is_terminal", lambda: enabled and stdout)
+
+    def press(self, *keys: str, width: int = 80, height: int = 24) -> Screen:
+        """Answer the questions of a command with *keys*, in a terminal with the real selector."""
+        screen = Screen()
+        pressed = iter(keys)
+        console = Console(file=screen, force_terminal=True, width=width, height=height, emoji=False)
+        self.interactive()
+        self.monkeypatch.setattr(output, "console", console)
+        self.monkeypatch.setattr(interactive, "terminal_available", lambda: True)
+        self.monkeypatch.setattr(interactive, "_raw_terminal", contextlib.nullcontext)
+        self.monkeypatch.setattr(interactive, "_read_selector_key", lambda: next(pressed))
+        return screen
 
     # ── git ──────────────────────────────────────────────────────────────────
 

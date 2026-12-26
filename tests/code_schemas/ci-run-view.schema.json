@@ -1,0 +1,567 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs ci run view --json fields",
+  "type": "object",
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "handle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "is_bot": {
+              "type": "boolean"
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "handle",
+            "id",
+            "is_bot",
+            "login",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "digest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expired": {
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "runAttempt": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sizeInBytes": {
+            "type": "integer"
+          },
+          "trust": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "createdAt",
+          "digest",
+          "expired",
+          "expiresAt",
+          "id",
+          "name",
+          "runAttempt",
+          "sizeInBytes",
+          "trust"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "attempt": {
+      "type": "integer"
+    },
+    "conclusion": {
+      "type": "string"
+    },
+    "createdAt": {
+      "type": "string"
+    },
+    "databaseId": {
+      "type": "integer"
+    },
+    "displayTitle": {
+      "type": "string"
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "column": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "help": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "column",
+          "help",
+          "line",
+          "message",
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "event": {
+      "type": "string"
+    },
+    "headBranch": {
+      "type": "string"
+    },
+    "headSha": {
+      "type": "string"
+    },
+    "jobs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conclusion": {
+            "type": "string"
+          },
+          "databaseId": {
+            "type": "integer"
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "platformReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "statusMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "completedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "conclusion": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "integer"
+                },
+                "startedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "completedAt",
+                "conclusion",
+                "name",
+                "number",
+                "startedAt",
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "url": {
+            "type": "string"
+          },
+          "waitingReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "completedAt",
+          "conclusion",
+          "databaseId",
+          "environment",
+          "labels",
+          "name",
+          "needs",
+          "platformReason",
+          "ref",
+          "startedAt",
+          "status",
+          "statusMessage",
+          "steps",
+          "url",
+          "waitingReason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "name": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "column": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "help": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "column",
+          "help",
+          "line",
+          "message",
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "number": {
+      "type": "integer"
+    },
+    "origin": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pendingDeployments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "currentUserCanApprove": {
+            "type": "boolean"
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "waitTimer": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "waitTimerStartedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "currentUserCanApprove",
+          "environment",
+          "reviewUrl",
+          "waitTimer",
+          "waitTimerStartedAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "platformReason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ref": {
+      "type": "string"
+    },
+    "reviewUrl": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "startedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": "string"
+    },
+    "statusMessage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "triggeringActor": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "handle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "is_bot": {
+              "type": "boolean"
+            },
+            "login": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "handle",
+            "id",
+            "is_bot",
+            "login",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "trust": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "waitingReason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "workflowDatabaseId": {
+      "type": "string"
+    },
+    "workflowName": {
+      "type": "string"
+    },
+    "workflowPath": {
+      "type": "string"
+    },
+    "workflowRef": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "actor",
+    "artifacts",
+    "attempt",
+    "conclusion",
+    "createdAt",
+    "databaseId",
+    "displayTitle",
+    "errors",
+    "event",
+    "headBranch",
+    "headSha",
+    "jobs",
+    "name",
+    "notes",
+    "number",
+    "origin",
+    "pendingDeployments",
+    "platformReason",
+    "ref",
+    "reviewUrl",
+    "startedAt",
+    "status",
+    "statusMessage",
+    "triggeringActor",
+    "trust",
+    "updatedAt",
+    "url",
+    "waitingReason",
+    "workflowDatabaseId",
+    "workflowName",
+    "workflowPath",
+    "workflowRef"
+  ],
+  "additionalProperties": false
+}

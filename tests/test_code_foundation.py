@@ -92,6 +92,8 @@ def _api_error(status: int, code: str | None, message: str, **details: Any) -> A
         (403, None, "PermissionDenied", 1),
         (422, "ValidationFailed", "ValidationFailed", 1),
         (429, "RateLimited", "RateLimited", 1),
+        (429, "RunLimitReached", "RunLimitReached", 1),
+        (429, None, "RateLimited", 1),
         (409, "GitRepositoryNameTaken", "GitRepositoryNameTaken", 1),
         (403, "DeveloperSessionRequired", "DeveloperSessionRequired", 1),
         (500, None, "HTTP500", 1),
@@ -501,6 +503,7 @@ def test_a_mapped_field_set_maps_each_object_once() -> None:
 
 def test_every_field_set_has_a_matching_schema_snapshot() -> None:
     # Importing the command tree and the top-level key commands registers every field set.
+    import rvs.ci.commands  # noqa: F401
     from rvs.code import commands, gpg_keys, ssh_keys  # noqa: F401
 
     snapshots = {path.name.removesuffix(".schema.json") for path in SCHEMA_DIR.glob("*.json")}

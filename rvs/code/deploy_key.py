@@ -10,6 +10,7 @@ import typer
 
 from .. import output
 from .cli import CodeTyper, account_option, profile_option, repo_option
+from .discussion import listing, time_cell
 from .errors import code_command
 from .fields import JsonSelection, field_set, json_option, key, person
 from .fields import selection as json_selection
@@ -55,7 +56,7 @@ def deploy_key_list(
     if not keys:
         output.note(f"No deploy keys in {ctx.full_name}.")
         return
-    output.table(
+    listing(
         ["ID", "TITLE", "TYPE", "FINGERPRINT", "ACCESS", "CREATED", "LAST USED"],
         [
             [
@@ -64,8 +65,8 @@ def deploy_key_list(
                 str(item.get("key_type")),
                 str(item.get("fingerprint")),
                 "read-only" if item.get("read_only") else "read-write",
-                output.utc_time(item.get("created_at")) or "",
-                output.utc_time(item.get("last_used_at")) or "never",
+                time_cell(item.get("created_at"), output.utc_time),
+                time_cell(item.get("last_used_at"), output.utc_time) or "never",
             ]
             for item in keys
         ],

@@ -6,7 +6,8 @@
 - milestones by title;
 - comments: gh's options, your own last comment, and the people a mention did not notify;
 - issue numbers and issue web addresses (``.../issues/12``);
-- gh's relative times ("about 2 days ago").
+- gh's relative times ("about 2 days ago"), and its listings: a table in a
+  terminal, rows with tabs for a script.
 """
 
 import re
@@ -21,7 +22,9 @@ from .. import config as cfg_mod
 from .. import output
 from ..api import platform_path
 from ..identity import COMMAND
-from . import errors, fields, gitlocal, meta
+from ..safe_text import without_commands
+from ..secrets.writers import write_stdout
+from . import diffs, errors, fields, gitlocal, meta
 from .cli import confirm, interactive, only_one
 from .client import code_client
 from .errors import CodeError, UsageError
@@ -30,6 +33,8 @@ from .selectors import RepoContext, RepoSelector, resolve_selector, select_repos
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ..client import ApiError
     from .fields import JsonSelection
 
@@ -83,6 +88,17 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _moment(value: object) -> datetime | None:
+    """An ISO 8601 timestamp, taken as UTC without an offset; ``None`` for anything else."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
 def _about(count: int, unit: str) -> str:
     return f"about {count} {unit}{'' if count == 1 else 's'} ago"
 
@@ -91,12 +107,9 @@ def fuzzy_ago(value: object) -> str:
     """gh's relative time of an ISO 8601 timestamp: ``about 2 days ago``."""
     if not isinstance(value, str) or not value:
         return ""
-    try:
-        moment = datetime.fromisoformat(value)
-    except ValueError:
+    moment = _moment(value)
+    if moment is None:
         return value
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
     seconds = max((_now() - moment).total_seconds(), 0)
     minutes = int(seconds // 60)
     if minutes < 1:
@@ -112,6 +125,19 @@ def fuzzy_ago(value: object) -> str:
     if days < 365:
         return _about(days // 30, "month")
     return _about(days // 365, "year")
+
+
+def elapsed(started: object, ended: object) -> str:
+    """The time between two timestamps as gh writes it (``1m2s``); up to now without an end."""
+    start = _moment(started)
+    if start is None:
+        return ""
+    seconds = max(int(((_moment(ended) or _now()) - start).total_seconds()), 0)
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}h{minutes}m{seconds}s"
+    return f"{minutes}m{seconds}s" if minutes else f"{seconds}s"
 
 
 # ── Issue references ─────────────────────────────────────────────────────────
@@ -447,6 +473,46 @@ def has_error_type(exc: ApiError, error_type: str) -> bool:
 
 
 def print_line(text: str = "", *, style: str | None = None) -> None:
-    output.console.print(
-        output.plain(text), style=style, markup=False, highlight=False, soft_wrap=True
-    )
+    """Print one line: a break in a title or a name starts no line that looks like one of rvs."""
+    text = output.plain(_LINE_BREAKS.sub(" ", text))
+    output.console.print(text, style=style, markup=False, highlight=False, soft_wrap=True)
+
+
+def print_text(text: str) -> None:
+    """Print a text of several lines, such as a description."""
+    for line in text.splitlines():
+        print_line(line)
+
+
+_LINE_BREAKS = re.compile(r"[\r\n]+")
+_BREAKS = re.compile(r"[\t\r\n]+")
+
+
+def listing(
+    columns: list[str],
+    rows: list[list[str]],
+    *,
+    heading: str | None = None,
+    optional: tuple[str, ...] = (),
+) -> None:
+    """A table below its *heading* in a terminal; otherwise the bare rows, as gh prints them.
+
+    A script gets one line for each row, its cells separated by tabs, and all of each cell.
+    """
+    if diffs.stdout_is_terminal():
+        if heading is not None:
+            print_line()
+            print_text(heading)
+            print_line()
+        output.table(columns, rows, optional=optional)
+        return
+    lines = ("\t".join(_BREAKS.sub(" ", cell) for cell in row) + "\n" for row in rows)
+    text = without_commands(output.plain("".join(lines)))
+    write_stdout(text.encode("utf-8", "replace"))
+
+
+def time_cell(value: object, shown: Callable[[object], str | None] = fuzzy_ago) -> str:
+    """A time in a row of a :func:`listing`: *shown* in a terminal, otherwise as gh writes it."""
+    if diffs.stdout_is_terminal():
+        return shown(value) or ""
+    return str(fields.moment(value) or "")

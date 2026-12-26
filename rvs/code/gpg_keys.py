@@ -16,6 +16,7 @@ from ..identity import COMMAND
 from . import fields
 from .cli import CodeTyper, confirm, yes_option
 from .client import code_client
+from .discussion import listing, time_cell
 from .errors import CodeError, code_command
 from .keyfiles import armored_gpg_public_key, read_key_input
 from .paging import list_items
@@ -126,7 +127,7 @@ def gpg_key_list(json_fields: str | None = fields.json_option()) -> None:
     if not keys:
         output.note(f"No GPG keys in your account. Add one with `{COMMAND} gpg-key add`.")
         return
-    output.table(
+    listing(
         ["KEY ID", "ID", "EMAILS", "ALGORITHM", "ADDED", "EXPIRES"],
         [
             [
@@ -134,10 +135,10 @@ def gpg_key_list(json_fields: str | None = fields.json_option()) -> None:
                 str(key.get("ref") or ""),
                 _emails(key),
                 str(key.get("key_algorithm") or ""),
-                output.utc_time(key.get("created_at")) or "",
+                time_cell(key.get("created_at"), output.utc_time),
                 "revoked"
                 if key.get("revoked")
-                else output.utc_time(key.get("expires_at")) or "never",
+                else time_cell(key.get("expires_at"), output.utc_time) or "never",
             ]
             for key in keys
         ],

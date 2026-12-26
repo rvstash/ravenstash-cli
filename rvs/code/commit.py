@@ -14,7 +14,7 @@ from ..client import ApiError
 from ..identity import COMMAND
 from . import errors, fields, gitobjects, paging
 from .cli import CodeTyper, account_option, profile_option, repo_option
-from .discussion import print_line
+from .discussion import listing, print_line
 from .errors import CodeError, UsageError, code_command
 from .gitobjects import COMMIT_FIELDS, COMMIT_VIEW_FIELDS, COMPARISON_FIELDS
 from .meta import FEATURE_BROWSE
@@ -54,7 +54,7 @@ def commit_list(
     if not items:
         output.note(f"No commits found in {context.full_name}.")
         return
-    output.table(gitobjects.COMMIT_COLUMNS, gitobjects.commit_rows(items))
+    listing(gitobjects.COMMIT_COLUMNS, gitobjects.commit_rows(items))
 
 
 def _commit_id(context: RepoContext, value: str) -> str:
@@ -177,7 +177,7 @@ def compare(
         print_line()
         if total > len(commits):
             print_line(f"Showing the first {len(commits)} of {total} commits")
-        output.table(gitobjects.COMMIT_COLUMNS, gitobjects.commit_rows(commits))
+        listing(gitobjects.COMMIT_COLUMNS, gitobjects.commit_rows(commits))
     files = list(item.get("files") or [])
     truncated = bool(item.get("truncated"))
     if not files and not truncated:

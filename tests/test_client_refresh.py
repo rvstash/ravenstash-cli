@@ -9,6 +9,7 @@ from rvs.api import (
     api_path,
     api_url,
     artifacts_path,
+    ci_path,
     code_path,
     collection_all,
     is_mint_token_path,
@@ -421,6 +422,16 @@ def test_api_version_and_groups_are_centralized_in_path_builders() -> None:
     assert segment("sha256:abc/def") == "sha256%3Aabc%2Fdef"
     assert segment("a@b") == "a%40b"
     assert segment("...") == "..."
+
+
+def test_ci_paths_encode_each_segment_and_may_name_secrets() -> None:
+    assert ci_path("repositories", "cr_23456789", "runs", 7) == (
+        "/v0/ci/repositories/cr_23456789/runs/7"
+    )
+    assert ci_path("secrets", "TOKEN") == "/v0/ci/secrets/TOKEN"
+    assert ci_path("workflows", "a/b") == "/v0/ci/workflows/a%2Fb"
+    with pytest.raises(ValueError):
+        ci_path()
 
 
 @pytest.mark.parametrize("value", ["", ".", ".."])

@@ -11,7 +11,7 @@ from typing import Any
 
 from .. import output
 from . import diffs, fields
-from .discussion import print_line
+from .discussion import print_line, time_cell
 from .pulls import FILE_FIELDS
 
 
@@ -34,20 +34,24 @@ def signature(value: object) -> dict[str, Any] | None:
 
 def identity(value: object) -> dict[str, Any]:
     person = value if isinstance(value, dict) else {}
-    return {"date": person.get("date"), "email": person.get("email"), "name": person.get("name")}
+    return {
+        "date": fields.moment(person.get("date")),
+        "email": person.get("email"),
+        "name": person.get("name"),
+    }
 
 
 def commit(value: dict[str, Any]) -> dict[str, Any]:
     message = str(value.get("message") or "")
     headline, _, rest = message.partition("\n")
-    author = value.get("author") or {}
-    committer = value.get("committer") or {}
+    author = identity(value.get("author"))
+    committer = identity(value.get("committer"))
     return {
         "abbreviatedOid": value.get("short_sha"),
-        "author": identity(author),
-        "authoredDate": author.get("date") if isinstance(author, dict) else None,
-        "committedDate": committer.get("date") if isinstance(committer, dict) else None,
-        "committer": identity(committer),
+        "author": author,
+        "authoredDate": author["date"],
+        "committedDate": committer["date"],
+        "committer": committer,
         "messageBody": rest.strip(),
         "messageHeadline": value.get("summary") or headline,
         "oid": value.get("sha"),
@@ -101,7 +105,7 @@ def branch(value: dict[str, Any]) -> dict[str, Any]:
 def tag(value: dict[str, Any]) -> dict[str, Any]:
     return {
         "commit": {"oid": value.get("commit_sha")},
-        "date": value.get("date"),
+        "date": fields.moment(value.get("date")),
         "isProtected": bool(value.get("protected")),
         "message": value.get("message"),
         "name": value.get("name"),
@@ -135,7 +139,7 @@ def archive_link(value: dict[str, Any]) -> dict[str, Any]:
     """A signed source-archive link; its ``url`` is a credential until ``expiresAt``."""
     return {
         "commit": {"oid": value.get("commit_sha")},
-        "expiresAt": value.get("expires_at"),
+        "expiresAt": fields.moment(value.get("expires_at")),
         "filename": value.get("filename"),
         "format": value.get("format"),
         "ref": value.get("ref"),
@@ -185,7 +189,7 @@ def commit_rows(items: list[dict[str, Any]]) -> list[list[str]]:
             str(item.get("short_sha") or str(item.get("sha") or "")[:7]),
             str(item.get("summary") or ""),
             str((item.get("author") or {}).get("name") or ""),
-            output.utc_time((item.get("committer") or {}).get("date")) or "",
+            time_cell((item.get("committer") or {}).get("date"), output.utc_time),
         ]
         for item in items
     ]

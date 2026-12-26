@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs ci cache list --json fields",
+  "type": "object",
+  "properties": {
+    "createdAt": {
+      "type": "string"
+    },
+    "id": {
+      "type": "integer"
+    },
+    "key": {
+      "type": "string"
+    },
+    "lastAccessedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ref": {
+      "type": "string"
+    },
+    "sizeInBytes": {
+      "type": "integer"
+    },
+    "trust": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "createdAt",
+    "id",
+    "key",
+    "lastAccessedAt",
+    "ref",
+    "sizeInBytes",
+    "trust",
+    "version"
+  ],
+  "additionalProperties": false
+}

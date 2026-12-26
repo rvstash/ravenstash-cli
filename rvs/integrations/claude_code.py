@@ -5,10 +5,10 @@ Bash tool the adapter prints a decision that reroutes package installs
 through `rvs` and applies the credential guard; for ``SessionStart`` it
 reports the local session state. No output means no decision.
 
-`rvs secrets` commands that print or copy secret values are denied with the
-credential guard; those that change stored secrets, trust, or what a program
-may load are asked about unless the ``secrets_change_confirmation`` option is
-``off``. The adapter never grants permission: it never prints
+Commands of `rvs secrets` and `rvs ci secret` that print or copy secret values,
+or have one on the command line, are denied with the credential guard; those
+that change stored secrets, trust, or what a program may load are asked about
+unless the ``secrets_change_confirmation`` option is ``off``. The adapter never grants permission: it never prints
 ``permissionDecision: "allow"``. It makes no network call and reads no
 credential; the session probe reads only metadata and store state, and the
 `rvs auth setup-git` advice only the local git configuration.
@@ -93,7 +93,7 @@ def confirmation(environ: Mapping[str, str], stderr: IO[str]) -> str:
 
 
 def _confirm_reason(found: list[guard.Confirmation]) -> str:
-    commands = list(dict.fromkeys(f"`rvs secrets {item.what}`" for item in found))
+    commands = list(dict.fromkeys(f"`rvs {item.group} {item.what}`" for item in found))
     several = len(commands) > 1
     return _CONFIRM.format(
         commands=", ".join(commands),

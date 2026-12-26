@@ -447,3 +447,13 @@ def test_auth_logout_rejects_profile_and_all_together() -> None:
 
     assert result.exit_code == 1
     assert "Use either `--profile` or `--all`, not both" in result.stderr
+
+
+def test_auth_ci_points_only_to_a_command_that_the_help_lists() -> None:
+    from rvs.ci import CI_COMMANDS_HIDDEN
+    from rvs.cli import app
+
+    result = runner.invoke(app, ["auth", "ci", "--help"])
+
+    assert result.exit_code == 0
+    assert ("rvs ci" in result.output) is not CI_COMMANDS_HIDDEN

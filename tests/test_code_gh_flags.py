@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -66,6 +67,13 @@ ORIGIN = f"{INTERNAL_HOST}/acme/widget.git"
             "--hostname",
             "the profile names the Ravenstash API",
         ),
+        (["browse", "-w"], "-w", "Code has no wikis"),
+        (
+            ["repo", "create", "widget", "-t", "core"],
+            "-t",
+            "a Team is not granted access at creation",
+        ),
+        (["repo", "create", "widget", "-p", "base"], "-p", "Code has no template repositories"),
     ],
 )
 def test_refused_gh_flags_exit_2_with_the_reason(
@@ -122,7 +130,7 @@ def _command(path: tuple[str, ...]) -> Any:
     from typer.main import get_command
 
     command: Any = get_command(app)
-    words = path if path[0] in {"gpg-key", "auth"} else ("code", *path)
+    words = path if path[0] in {"gpg-key", "auth", "ci"} else ("code", *path)
     for word in words:
         command = command.get_command(Context(command), word)
         assert command is not None, (path, word)
@@ -473,7 +481,7 @@ def test_pr_list_by_assignee(code_env: CodeEnv) -> None:
     result = code_env.invoke("pr", "list", "-R", "acme/widget", "--assignee", "bob")
 
     assert result.exit_code == 0, result.output
-    assert "#7" in result.stdout and "#9" not in result.stdout
+    assert [row.split("\t")[0] for row in result.stdout.splitlines()] == ["7"]
     (request,) = code_env.requests("GET", PULLS)
     assert request.url.params["assignee"] == "pr_bob"
 
@@ -619,6 +627,43 @@ def test_diffs_on_a_terminal_keep_colors_and_neutralize_other_escapes(
 
     assert terminal.getvalue() == "\x1b[32m+ok\x1b[m\n+title\ufffd]0;pwned\ufffd \ufffd[2J\n"
     assert verbatim.getvalue() == text
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("\x1b[31mred", "\x1b[31mred\x1b[0m"),
+        ("\x1b[0;1mbold\x1b[0m plain", "\x1b[0;1mbold\x1b[0m plain"),
+        ("passed\x1b[8m", "passed"),
+        ("\x1b[31;08mhidden", "\x1b[31mhidden\x1b[0m"),
+        ("\x1b[38;5;8mgray\x1b[m", "\x1b[38;5;8mgray\x1b[m"),
+        ("\x1b[48;2;8;8;8;8mblack", "\x1b[48;2;8;8;8mblack\x1b[0m"),
+    ],
+    ids=["open", "closed", "conceal", "conceal-and-color", "color-8", "color-8-8-8-and-conceal"],
+)
+def test_a_line_hides_nothing_after_it(text: str, shown: str) -> None:
+    assert diffs.neutralize(f"{text}\nfailure\n") == f"{shown}\nfailure\n"
+
+
+def test_a_long_color_sequence_takes_no_time() -> None:
+    numbers = ";".join(["38;5;8", "8", "1"] * 100_000)
+    began = time.monotonic()
+
+    shown = diffs.neutralize(f"\x1b[{numbers}mx")
+
+    assert time.monotonic() - began < 1
+    assert shown == f"\x1b[{';'.join(['38;5;8', '1'] * 100_000)}mx\x1b[0m"
+
+
+def test_a_text_reaches_a_windows_pipe_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = "+one\r\n+two → 東京\n"
+    # As Python opens standard output there: the code page, and CR LF for each line end.
+    pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", newline="\r\n")
+    monkeypatch.setattr("sys.stdout", pipe)
+
+    diffs.write_text(text)
+
+    assert pipe.buffer.getvalue() == text.encode()
 
 
 def test_pr_diff_allows_escape_sequences_on_request(code_env: CodeEnv) -> None:
@@ -775,9 +820,7 @@ def test_release_download_archive_to_stdout_takes_allow_escape_sequences(
     )
 
     assert result.exit_code == 0, result.output
-    assert saved == [
-        {"label": "the tar.gz archive of v1.0", "allow_escape_sequences": allow},
-    ]
+    assert [options["allow_escape_sequences"] for options in saved] == [allow]
 
 
 def test_release_download_archive_usage(code_env: CodeEnv) -> None:

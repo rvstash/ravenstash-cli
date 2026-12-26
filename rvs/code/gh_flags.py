@@ -4,7 +4,7 @@ A script written for gh may pass a flag that rvs has no counterpart for. Click
 would answer a bare "No such option"; :class:`~rvs.code.cli.CodeCommand` looks
 the flag up here first and refuses it as a usage error (exit 2) that says why
 and what to use. Keys are command paths under `rvs code` (``("repo", "fork")``)
-or at the top level (``("gpg-key", "add")``), as gh names them.
+or at the top level (``("gpg-key", "add")``, ``("ci", "run", "list")``), as gh names them.
 """
 
 from typing import NamedTuple
@@ -38,6 +38,8 @@ _VERIFY_TAG = Refusal(
     f"{COMMAND} does not check the tag before the release",
     "Check it with `git ls-remote --tags <remote> TAG`.",
 )
+_CI_APP = Refusal("CI has one kind of secret and variable, those that jobs get", "Drop --app.")
+_CI_USER = Refusal("CI has no secrets of a person", "Use --repo, --env, or --org.")
 _HOST = Refusal("one git_protocol applies to every profile and Git host", "Drop --host.")
 
 _SEARCH_PULLS = Refusal(
@@ -73,11 +75,28 @@ REFUSED: dict[tuple[str, ...], dict[str, Refusal]] = {
     },
     ("browse",): {
         "--actions": Refusal(
-            "Code has no Actions", f"Pull request checks: `{COMMAND} code pr checks --web`."
+            "Code has no Actions",
+            f"Open a CI run with `{COMMAND} ci run view --web`, or the checks of a pull request "
+            f"with `{COMMAND} code pr checks --web`.",
         ),
         "--projects": _PROJECTS,
         "--wiki": _WIKI,
     },
+    ("ci", "cache", "list"): {"--template": _TEMPLATE},
+    ("ci", "run", "list"): {"--template": _TEMPLATE},
+    ("ci", "run", "view"): {"--template": _TEMPLATE},
+    ("ci", "secret", "delete"): {"--app": _CI_APP, "--user": _CI_USER},
+    ("ci", "secret", "list"): {"--app": _CI_APP, "--template": _TEMPLATE, "--user": _CI_USER},
+    ("ci", "secret", "set"): {
+        "--app": _CI_APP,
+        "--no-store": Refusal(
+            f"{COMMAND} has no encrypted form of a value to print", "Drop --no-store."
+        ),
+        "--user": _CI_USER,
+    },
+    ("ci", "variable", "get"): {"--template": _TEMPLATE},
+    ("ci", "variable", "list"): {"--template": _TEMPLATE},
+    ("ci", "workflow", "list"): {"--template": _TEMPLATE},
     ("config", "get"): {"--host": _HOST},
     ("config", "set"): {"--host": _HOST},
     ("config", "list"): {"--host": _HOST},
@@ -226,6 +245,26 @@ REFUSED: dict[tuple[str, ...], dict[str, Refusal]] = {
     ("repo", "view"): {"--template": _TEMPLATE},
 }
 
+# gh's letters for the refused flags that have one. Not "-h" of --host: it is --help here.
+_LETTERS = {
+    "--actions": "-a",
+    "--app": "-a",
+    "--author-email": "-A",
+    "--language": "-l",
+    "--preview": "-p",
+    "--project": "-p",
+    "--projects": "-p",
+    "--search": "-S",
+    "--team": "-t",
+    "--template": "-t",
+    "--title": "-t",
+    "--user": "-u",
+    "--wiki": "-w",
+}
+_LETTERS_OF: dict[tuple[str, ...], dict[str, str]] = {
+    ("repo", "create"): {**_LETTERS, "--template": "-p"}
+}
+
 # Hidden aliases of commands, by the name they stand for.
 _ALIASES = {"ls": "list", "new": "create", "co": "checkout"}
 
@@ -241,6 +280,11 @@ def command_key(command_path: str) -> tuple[str, ...]:
 
 
 def refusal(command_path: str, option: str) -> Refusal | None:
-    """Why the gh flag *option* is refused on the command at *command_path*, if it is."""
+    """Why the gh flag *option*, long or its letter, is refused on this command, if it is."""
     name = option.split("=", 1)[0]
-    return REFUSED.get(command_key(command_path), {}).get(name)
+    key = command_key(command_path)
+    letters = _LETTERS_OF.get(key, _LETTERS)
+    for flag, refused in REFUSED.get(key, {}).items():
+        if name in (flag, letters.get(flag)):
+            return refused
+    return None

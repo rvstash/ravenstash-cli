@@ -18,7 +18,7 @@ PARENT = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
 
 def git_commit(sha: str = SHA, summary: str = "Fix the build", **overrides: Any) -> dict:
     commit = {
-        "author": {"date": "2026-12-18T10:00:00+00:00", "email": "ann@example.test", "name": "Ann"},
+        "author": {"date": "2026-12-18T17:00:00+07:00", "email": "ann@example.test", "name": "Ann"},
         "committer": {
             "date": "2026-12-18T11:00:00+00:00",
             "email": "bob@example.test",
@@ -72,7 +72,7 @@ def _repository(code_env: CodeEnv) -> None:
 # ── branch ───────────────────────────────────────────────────────────────────
 
 
-def test_branch_list_shows_each_tip_and_flags(code_env: CodeEnv) -> None:
+def test_branch_list_shows_each_tip_and_flags(code_env: CodeEnv, terminal) -> None:
     _repository(code_env)
     code_env.add(
         "GET",
@@ -216,7 +216,7 @@ def test_commit_list_with_ref_and_path(code_env: CodeEnv) -> None:
     assert "4f2c9a1" in result.stdout
     assert "Fix the build" in result.stdout
     assert "Start" in result.stdout
-    assert "2026-12-18 11:00 UTC" in result.stdout
+    assert "2026-12-18T11:00:00Z" in result.stdout
 
 
 def test_commit_list_json(code_env: CodeEnv) -> None:
@@ -228,7 +228,7 @@ def test_commit_list_json(code_env: CodeEnv) -> None:
     (item,) = validate_output(result.stdout, "commit", array=True)
     assert item["messageHeadline"] == "Fix the build"
     assert item["messageBody"] == "Longer text."
-    assert item["authoredDate"] == "2026-12-18T10:00:00+00:00"
+    assert item["authoredDate"] == "2026-12-18T10:00:00Z"
     assert item["committer"]["name"] == "Bob"
 
 
@@ -408,10 +408,10 @@ def test_tag_list(code_env: CodeEnv) -> None:
     result = code_env.invoke("tag", "list", "-R", "acme/widget")
 
     assert result.exit_code == 0, result.output
-    assert "Showing 2 tags in acme/widget" in result.stdout
-    assert "v1.0.0 (protected)" in result.stdout
-    assert "First release" in result.stdout
-    assert "2026-12-18 12:00 UTC" in result.stdout
+    assert [line.split("\t") for line in result.stdout.splitlines()] == [
+        ["v1.0.0", SHA[:7], "protected", "2026-12-18T12:00:00Z", "First release"],
+        ["v0.9.0", SHA[:7], "", "", ""],
+    ]
 
 
 def test_tag_list_json_and_empty(code_env: CodeEnv) -> None:

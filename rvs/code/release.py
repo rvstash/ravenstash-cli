@@ -23,7 +23,7 @@ from .cli import (
     repo_option,
     yes_option,
 )
-from .discussion import fuzzy_ago, print_line
+from .discussion import fuzzy_ago, listing, print_line, print_text, time_cell
 from .errors import CodeError, UsageError, code_command
 from .gitlocal import edit_text
 from .gitobjects import ARCHIVE_ROUTES
@@ -349,14 +349,14 @@ def release_list(
     if not releases:
         output.note(f"No releases found in {context.full_name}.")
         return
-    output.table(
+    listing(
         ["TITLE", "TYPE", "TAG NAME", "PUBLISHED"],
         [
             [
                 _title(release),
                 _kind(release),
                 str(release.get("tag_name") or ""),
-                fuzzy_ago(release.get("published_at") or release.get("created_at")),
+                time_cell(release.get("published_at") or release.get("created_at")),
             ]
             for release in releases
         ],
@@ -377,7 +377,7 @@ def _print_release(release: dict[str, Any]) -> None:
     author = discussion.login(release.get("author"))
     print_line(f"{kind + ' • ' if kind else ''}{author} {verb} this {fuzzy_ago(when)}")
     print_line()
-    print_line(str(release.get("body") or "No release notes."))
+    print_text(str(release.get("body") or "No release notes."))
     assets = release.get("assets") or []
     if assets:
         print_line()
@@ -388,7 +388,7 @@ def _print_release(release: dict[str, Any]) -> None:
             rows.append(
                 [str(asset.get("name")), output.decimal_bytes(int(asset.get("size") or 0)), state]
             )
-        output.table(["NAME", "SIZE", "STATE"], rows)
+        listing(["NAME", "SIZE", "STATE"], rows)
     if release.get("html_url"):
         print_line()
         print_line(f"View on Ravenstash: {release['html_url']}")
@@ -544,14 +544,17 @@ def _download_archive(
     label = f"the {archive} archive of {tag_name}"
     if output_file == "-":
         release_files.save(
-            str(link["url"]), None, label=label, allow_escape_sequences=allow_escape_sequences
+            str(link["url"]),
+            None,
+            api_url=context.client.api_url,
+            label=label,
+            allow_escape_sequences=allow_escape_sequences,
         )
         return
     if output_file:
         destination = Path(output_file)
     else:
-        folder = Path(directory or ".")
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = release_files.make_folder(directory or ".")
         destination = folder / release_files.safe_name(str(link.get("filename")))
     if destination.exists():
         if skip_existing:
@@ -562,7 +565,9 @@ def _download_archive(
                 code="FileExists",
                 hint="Pass --clobber to overwrite it, or --skip-existing.",
             )
-    release_files.save(str(link["url"]), destination, label=destination.name)
+    release_files.save(
+        str(link["url"]), destination, api_url=context.client.api_url, label=destination.name
+    )
     if output.is_json():
         fields.print_json({"files": [str(destination)]})
         return
@@ -651,8 +656,7 @@ def release_download(
             f"{len(assets)} files match; --output takes one.",
             hint="Pass a narrower --pattern, or --dir.",
         )
-    folder = Path(directory or ".")
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = release_files.make_folder(directory or ".") if output_file is None else Path()
     saved = []
     for asset in assets:
         name = release_files.safe_name(str(asset.get("name")))

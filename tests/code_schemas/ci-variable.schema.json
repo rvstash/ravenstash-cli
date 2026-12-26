@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs ci variable list --json fields",
+  "type": "object",
+  "properties": {
+    "createdAt": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "value": {
+      "type": "string"
+    },
+    "visibility": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "createdAt",
+    "name",
+    "updatedAt",
+    "value",
+    "visibility"
+  ],
+  "additionalProperties": false
+}

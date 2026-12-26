@@ -8,11 +8,12 @@ import typer
 from .. import output
 from ..client import ApiError
 from ..identity import COMMAND
-from . import discussion, errors, fields, meta, paging
+from . import diffs, discussion, errors, fields, meta, paging
 from .browse import show_web, web_address
 from .cli import (
     CodeTyper,
     account_option,
+    ask,
     choice,
     interactive,
     invalid_choice,
@@ -21,7 +22,15 @@ from .cli import (
     repo_option,
     yes_option,
 )
-from .discussion import People, ThreadRef, fuzzy_ago, print_line
+from .discussion import (
+    People,
+    ThreadRef,
+    fuzzy_ago,
+    listing,
+    print_line,
+    print_text,
+    time_cell,
+)
 from .errors import CodeError, UsageError, code_command
 from .gitlocal import edit_text
 from .selectors import RepoContext, select_repository
@@ -38,7 +47,6 @@ CLOSE_REASONS = {
 }
 LOCK_REASONS = ("off_topic", "resolved", "spam", "too_heated")
 STATUS_LIMIT = 25
-COMMENT_LIMIT = 100
 ISSUE_ARGUMENT_METAVAR = "{NUMBER|URL}"
 
 # gh's reaction names (``reactionGroups[].content``) for Code's reactions.
@@ -92,7 +100,7 @@ ISSUE_FIELDS = fields.field_set(
 
 def _read_comments(context: RepoContext, number: int) -> list[dict[str, Any]]:
     path = context.path("issues", number, "comments")
-    return paging.list_items(context.client, path, limit=COMMENT_LIMIT)
+    return paging.list_items(context.client, path, limit=None)
 
 
 def _thread_reactions(context: RepoContext, number: int) -> list[dict[str, Any]]:
@@ -321,7 +329,7 @@ def issue_create(
             )
         if title is None:
             default = str(chosen.get("title") or "") if chosen else ""
-            title = typer.prompt("Title", default=default or None, err=True)
+            title = ask("Title", default=default or None)
         if text is None:
             text = edit_text(str(chosen.get("body") or "") if chosen else "")
     if not (title or "").strip():
@@ -354,17 +362,26 @@ def _milestone_filter(context: RepoContext, value: str) -> str:
     return value
 
 
-def _print_issue_rows(items: list[dict[str, Any]]) -> None:
+def _print_issue_rows(items: list[dict[str, Any]], heading: str) -> None:
     rows = [
         [
             f"#{item['number']}",
             str(item.get("title", "")),
             _labels_text(item),
-            fuzzy_ago(item.get("updated_at")),
+            time_cell(item.get("updated_at")),
+        ]
+        if diffs.stdout_is_terminal()
+        # gh's cells for a script.
+        else [
+            str(item["number"]),
+            str(fields.upper(item.get("state"))),
+            str(item.get("title", "")),
+            _labels_text(item),
+            time_cell(item.get("updated_at")),
         ]
         for item in items
     ]
-    output.table(["ID", "TITLE", "LABELS", "UPDATED"], rows)
+    listing(["ID", "TITLE", "LABELS", "UPDATED"], rows, heading=heading)
 
 
 @app.command("list")
@@ -428,12 +445,10 @@ def issue_list(
         output.note(f"No {what} in {context.full_name}.")
         return
     qualifier = "" if state == "all" else f"{state} "
-    print_line()
-    print_line(
-        f"Showing {len(items)} {qualifier}issue{'s' if len(items) != 1 else ''} in {context.full_name}"
+    _print_issue_rows(
+        items,
+        f"Showing {len(items)} {qualifier}issue{'s' if len(items) != 1 else ''} in {context.full_name}",
     )
-    print_line()
-    _print_issue_rows(items)
 
 
 app.command("ls", hidden=True)(issue_list)
@@ -461,7 +476,7 @@ def _print_issue(item: dict[str, Any], comments: list[dict[str, Any]] | None) ->
         if value:
             print_line(f"{name}: {value}")
     print_line()
-    print_line(str(item.get("body") or "No description provided."))
+    print_text(str(item.get("body") or "No description provided."))
     if comments:
         for comment in comments:
             if comment.get("deleted"):
@@ -472,7 +487,7 @@ def _print_issue(item: dict[str, Any], comments: list[dict[str, Any]] | None) ->
                 f"{discussion.login(comment.get('author'))} • {fuzzy_ago(comment.get('created_at'))}{edited}",
                 style="bold",
             )
-            print_line(str(comment.get("body") or "(hidden)"))
+            print_text(str(comment.get("body") or "(hidden)"))
     if item.get("html_url"):
         print_line()
         print_line(f"View this issue on Ravenstash: {item['html_url']}")

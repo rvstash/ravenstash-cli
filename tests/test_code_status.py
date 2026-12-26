@@ -142,7 +142,7 @@ def _combined(statuses: list[dict[str, Any]], state: str | None = "failure") -> 
     return {"sha": SHA, "state": state, "statuses": statuses, "total_count": len(statuses)}
 
 
-def test_list_prints_the_combined_state_and_contexts(code_env: CodeEnv) -> None:
+def test_list_prints_the_combined_state_and_contexts(code_env: CodeEnv, terminal) -> None:
     code_env.resolve("acme/widget")
     code_env.add(
         "GET",
@@ -156,13 +156,12 @@ def test_list_prints_the_combined_state_and_contexts(code_env: CodeEnv) -> None:
     result = code_env.invoke("status", "list", "main", "-R", "acme/widget")
 
     assert result.exit_code == 0, result.output
-    lines = result.stdout.splitlines()
-    assert lines[0] == "acme/widget ccccccc: failure (2 contexts)"
+    assert "acme/widget ccccccc: failure (2 contexts)" in result.stdout.splitlines()
     assert "CONTEXT" in result.stdout and "TARGET URL" in result.stdout
     assert "yes" in result.stdout and "2026-12-06 11:00 UTC" in result.stdout
 
 
-def test_list_of_one_context_without_a_state(code_env: CodeEnv) -> None:
+def test_list_of_one_context_without_a_state(code_env: CodeEnv, terminal) -> None:
     code_env.resolve("acme/widget")
     code_env.add(
         "GET",

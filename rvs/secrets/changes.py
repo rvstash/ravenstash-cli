@@ -145,7 +145,7 @@ def check_value_sources(*, stdin: bool, file: Path | None, keep_value: bool, com
         raise usage_error("--stdin needs piped input; omit it to be prompted.", code=USAGE_INVALID)
 
 
-def _value_from(data: bytes, source: str) -> str:
+def _value_from(data: bytes, source: str, max_bytes: int = MAX_VALUE_BYTES) -> str:
     try:
         value = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -158,9 +158,9 @@ def _value_from(data: bytes, source: str) -> str:
             f"The value from {source} contains a NUL character, which secrets cannot hold.",
             code=INPUT_INVALID,
         )
-    if len(data) > MAX_VALUE_BYTES:
+    if len(data) > max_bytes:
         raise SecretsError(
-            f"The value from {source} is {len(data):,} bytes; the limit is {MAX_VALUE_BYTES:,}.",
+            f"The value from {source} is {len(data):,} bytes; the limit is {max_bytes:,}.",
             code=INPUT_INVALID,
         )
     return value
@@ -178,15 +178,23 @@ def _read_limited(stream: Any, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-def read_value(key: str, *, stdin: bool, file: Path | None) -> str:
+def read_value(
+    key: str,
+    *,
+    stdin: bool,
+    file: Path | None,
+    instead: str = "use --file or --stdin",
+    max_bytes: int = MAX_VALUE_BYTES,
+) -> str:
     """Read the value to store: ``--stdin``, ``--file``, or a hidden one-line prompt.
 
     ``--stdin`` drops trailing CR and LF, as a pipe from ``echo`` or a
     password generator adds them; ``--file`` keeps the bytes exactly, a byte
-    order mark included. Messages never contain the value.
+    order mark included. Messages never contain the value; *instead* names the
+    other ways to pass one, for what a prompt cannot take.
     """
     # A little room for the line ends --stdin removes.
-    limit = MAX_VALUE_BYTES + 4_096
+    limit = max_bytes + 4_096
     if stdin:
         stream = getattr(sys.stdin, "buffer", None)
         if stream is None:  # pragma: no cover - every supported stdin has a buffer
@@ -195,24 +203,23 @@ def read_value(key: str, *, stdin: bool, file: Path | None) -> str:
             data = _read_limited(stream, limit)
         if len(data) > limit:
             raise SecretsError(
-                f"Standard input holds more than {MAX_VALUE_BYTES:,} bytes; the limit is "
-                f"{MAX_VALUE_BYTES:,}.",
+                f"Standard input holds more than {max_bytes:,} bytes; the limit is {max_bytes:,}.",
                 code=INPUT_INVALID,
             )
-        return _value_from(data.rstrip(b"\r\n"), "standard input")
+        return _value_from(data.rstrip(b"\r\n"), "standard input", max_bytes)
     if file is not None:
         try:
             with open(file, "rb") as handle:
-                data = _read_limited(handle, MAX_VALUE_BYTES)
+                data = _read_limited(handle, max_bytes)
         except OSError as exc:
             reason = exc.strerror or type(exc).__name__
             raise SecretsError(f"Could not read {file} ({reason}).", code=INPUT_INVALID) from None
-        if len(data) > MAX_VALUE_BYTES:
+        if len(data) > max_bytes:
             raise SecretsError(
-                f"{file} is larger than {MAX_VALUE_BYTES:,} bytes, the limit for one value.",
+                f"{file} is larger than {max_bytes:,} bytes, the limit for one value.",
                 code=INPUT_INVALID,
             )
-        return _value_from(data, str(file))
+        return _value_from(data, str(file), max_bytes)
     if not can_prompt():
         raise SecretsError(
             f"No value to set, and {COMMAND} cannot ask for one without a terminal. Pipe it "
@@ -225,14 +232,14 @@ def read_value(key: str, *, stdin: bool, file: Path | None) -> str:
         typed = getpass.getpass(f"Value for {key} (input hidden): ")
     except UnicodeDecodeError:
         raise SecretsError(
-            "The typed value is not valid text; use --file or --stdin.", code=INPUT_INVALID
+            f"The typed value is not valid text; {instead}.", code=INPUT_INVALID
         ) from None
     except EOFError:
         raise SecretsError("No value was typed.", code=INPUT_INVALID) from None
     data = typed.encode("utf-8", "surrogateescape")
     if len(data) > MAX_PROMPT_BYTES:
         raise SecretsError(
-            "Long values can be cut off by the terminal; use --file or --stdin.",
+            f"Long values can be cut off by the terminal; {instead}.",
             code=INPUT_INVALID,
         )
     return _value_from(data, "the prompt")

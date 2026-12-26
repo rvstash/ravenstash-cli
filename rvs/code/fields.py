@@ -21,11 +21,13 @@ import json
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import typer
 
 from .. import output
+from ..safe_text import plain_json
 from . import jqfilter
 from .cli import BARE_JSON
 from .errors import UsageError
@@ -101,7 +103,7 @@ def print_json(data: Any) -> None:
         return
     indent = 2 if getattr(sys.stdout, "isatty", lambda: False)() else None
     output.console.print(
-        json.dumps(data, indent=indent, default=str, ensure_ascii=False),
+        plain_json(json.dumps(data, indent=indent, default=str, ensure_ascii=False)),
         markup=False,
         highlight=False,
         soft_wrap=True,
@@ -157,8 +159,21 @@ def selection(value: str | None, fieldset: FieldSet) -> JsonSelection:
 # ── Shared mappings ──────────────────────────────────────────────────────────
 
 
+def moment(value: object) -> object:
+    """A time in UTC and whole seconds, as gh writes it: jq's date functions read no other."""
+    try:
+        found = datetime.fromisoformat(value) if isinstance(value, str) else None
+        if found is None or found.tzinfo is None:
+            return value
+        return found.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError, OverflowError:
+        return value
+
+
 def key(name: str) -> Extractor:
-    """The server's value of *name*, or ``None``."""
+    """The server's value of *name*, or ``None``; a time (``..._at``) as :func:`moment` writes it."""
+    if name.endswith("_at"):
+        return lambda item: moment(item.get(name))
     return lambda item: item.get(name)
 
 
@@ -244,7 +259,7 @@ def comment(value: dict[str, Any]) -> dict[str, Any]:
     return {
         "author": person(value.get("author")),
         "body": value.get("body") or "",
-        "createdAt": value.get("created_at"),
+        "createdAt": moment(value.get("created_at")),
         "id": value.get("id"),
         "includesCreatedEdit": value.get("edited_at") is not None,
         "isMinimized": bool(value.get("hidden")),

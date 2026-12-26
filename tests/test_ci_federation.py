@@ -52,6 +52,7 @@ FEDERATION_VARIABLES = (
     "ACTIONS_ID_TOKEN_REQUEST_URL",
     "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
     "GITHUB_ACTIONS",
+    "GITHUB_SERVER_URL",
     "GITLAB_CI",
     "TF_BUILD",
     "BUILDKITE",
@@ -453,6 +454,74 @@ def test_a_refused_github_request_names_the_missing_permission(github) -> None:
     assert raised.value.exit_code == 78
     assert len(github.github()) == 1
     assert github.exchanges() == []
+
+
+@pytest.mark.parametrize(
+    ("server_url", "service"),
+    [
+        (None, "GitHub Actions"),
+        ("https://github.com", "GitHub Actions"),
+        # A server of a company, and an address that only looks like one of ours.
+        ("https://git.example.test", "GitHub Actions"),
+        ("https://git.rvsta.sh.example.test", "GitHub Actions"),
+        ("https://git.rvsta.sh", "Ravenstash CI"),
+        ("https://git.ravenstash.com/", "Ravenstash CI"),
+    ],
+)
+def test_messages_name_the_service_that_runs_the_job(
+    monkeypatch, github, server_url, service
+) -> None:
+    other = {"GitHub Actions": "Ravenstash CI", "Ravenstash CI": "GitHub Actions"}[service]
+    if server_url is not None:
+        monkeypatch.setenv("GITHUB_SERVER_URL", server_url)
+
+    def failure(*replies: httpx.Response | Exception) -> str:
+        github.github_replies = list(replies)
+        with pytest.raises(control.FederationError) as raised:
+            control.workload_session()
+        return str(raised.value)
+
+    messages = [
+        failure(httpx.Response(403)),
+        failure(httpx.Response(200, json={"value": ""})),
+        failure(*[httpx.Response(503)] * 3),
+    ]
+    status = runner.invoke(app, ["auth", "status"])
+    assert status.exit_code == 0
+    messages.append(status.output)
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", f"http://{GITHUB_HOST}/_apis/token")
+    messages.append(failure())
+    for message in messages:
+        assert service in message
+        assert other not in message
+
+
+def test_a_saved_profile_names_its_own_git_host_as_ravenstash_ci(monkeypatch, github) -> None:
+    cfg_mod.CONFIG_DIR.mkdir(parents=True)
+    cfg_mod.CONFIG_FILE.write_text(
+        '[profiles.other.code.git_hosts]\ninternal = "https://git.other.example.test"\n'
+    )
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://git.other.example.test")
+    assert control.github_job_service() == "Ravenstash CI"
+
+
+def test_a_refused_github_request_says_what_the_service_said(github) -> None:
+    said = "This job asked\ntoo often: \x1b[31m9 times."
+    github.github_replies = [
+        httpx.Response(429, json={"message": said}),
+        httpx.Response(403, json={"message": "x" * 400}),
+        httpx.Response(403, json=["no message"]),
+    ]
+    messages = []
+    for _ in range(3):
+        with pytest.raises(control.FederationError) as raised:
+            control.workload_session()
+        messages.append(str(raised.value))
+    assert "(HTTP 429: This job asked too often: \ufffd[31m9 times)." in messages[0]
+    # The job has the permission, or it would not have got this answer.
+    assert "id-token: write" not in messages[0]
+    assert "xxx…)" in messages[1] and len(messages[1]) < 420
+    assert "(HTTP 403). Check that the job has `permissions: id-token: write`" in messages[2]
 
 
 def test_github_server_errors_are_retried_twice(github) -> None:

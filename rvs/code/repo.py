@@ -33,6 +33,7 @@ from .cli import (
     yes_option,
 )
 from .client import code_client, repository_path
+from .discussion import listing, time_cell
 from .errors import CodeError, UsageError, code_command
 from .fields import (
     REPOSITORY_FIELDS,
@@ -517,11 +518,11 @@ def list_(
             full_name(item),
             str(item.get("description") or ""),
             _info(item),
-            output.utc_time(item.get("pushed_at") or item.get("updated_at")) or "",
+            time_cell(item.get("pushed_at") or item.get("updated_at"), output.utc_time),
         ]
         for item in items
     ]
-    output.table(["NAME", "DESCRIPTION", "INFO", "UPDATED"], rows)
+    listing(["NAME", "DESCRIPTION", "INFO", "UPDATED"], rows)
 
 
 # ── view ─────────────────────────────────────────────────────────────────────
@@ -658,13 +659,17 @@ def download(
         selection.emit(link)
         return
     if output_file == "-":
-        release_files.save(str(link["url"]), None, label=f"the {archive} archive of {wanted}")
+        release_files.save(
+            str(link["url"]),
+            None,
+            api_url=ctx.client.api_url,
+            label=f"the {archive} archive of {wanted}",
+        )
         return
     if output_file:
         destination = Path(output_file)
     else:
-        folder = Path(directory or ".")
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = release_files.make_folder(directory or ".")
         destination = folder / release_files.safe_name(str(link.get("filename")))
     if destination.exists() and not clobber:
         raise CodeError(
@@ -672,7 +677,9 @@ def download(
             code="FileExists",
             hint="Pass --clobber to overwrite it.",
         )
-    release_files.save(str(link["url"]), destination, label=destination.name)
+    release_files.save(
+        str(link["url"]), destination, api_url=ctx.client.api_url, label=destination.name
+    )
     if output.is_json():
         print_json(
             {
@@ -1272,7 +1279,7 @@ def license_list(profile: str | None = profile_option()) -> None:
     if output.is_json():
         print_json(licenses)
         return
-    output.table(
+    listing(
         ["LICENSE KEY", "SPDX ID", "LICENSE NAME"],
         [
             [str(item.get("key")), str(item.get("spdx_id")), str(item.get("name"))]

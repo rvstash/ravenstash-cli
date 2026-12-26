@@ -202,7 +202,7 @@ def webhook_list(
     if not hooks:
         output.note(f"No webhooks in {context.full_name}.")
         return
-    output.table(
+    discussion.listing(
         ["ID", "URL", "EVENTS", "ACTIVE", "LAST DELIVERY"],
         [
             [
@@ -214,7 +214,7 @@ def webhook_list(
                     part
                     for part in (
                         str(hook.get("last_outcome") or ""),
-                        discussion.fuzzy_ago(hook.get("last_delivery_at")),
+                        discussion.time_cell(hook.get("last_delivery_at")),
                     )
                     if part
                 ),
@@ -396,7 +396,7 @@ def webhook_deliveries(
         output.note(f"Webhook {number} has no deliveries.")
         return
     by_namespace = isinstance(context, NamespaceContext)
-    output.table(
+    discussion.listing(
         [
             "ID",
             "EVENT",
@@ -416,7 +416,7 @@ def webhook_deliveries(
                 str(delivery.get("state") or ""),
                 str(delivery.get("attempts") or 0),
                 str(delivery.get("response_status") or delivery.get("error_class") or ""),
-                discussion.fuzzy_ago(delivery.get("finished_at") or delivery.get("created_at")),
+                discussion.time_cell(delivery.get("finished_at") or delivery.get("created_at")),
             ]
             for delivery in deliveries
         ],

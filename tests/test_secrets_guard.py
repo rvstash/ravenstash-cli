@@ -1,4 +1,4 @@
-"""The `rvs secrets` rules of the Claude Code hook: deny, ask, or let through; never allow."""
+"""The rules of the Claude Code hook for `rvs secrets` and `rvs ci secret`: deny, ask, or let through."""
 
 import io
 import json
@@ -616,6 +616,185 @@ def test_a_secrets_run_already_wrapping_rvs_is_left_alone() -> None:
     result, _stderr = hook("rvs secrets run -- rvs npm install", "redirect")
 
     assert decision(result) not in {"deny", "ask"}
+
+
+# ── the secrets of CI jobs ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rvs ci secret set TOKEN hunter2",
+        "rvs ci secret set TOKEN=hunter2",
+        "rvs ci secret set TOKEN --body hunter2",
+        "rvs ci secret set TOKEN --body=hunter2",
+        "rvs ci secret set TOKEN -b hunter2",
+        "rvs ci secret set TOKEN -bhunter2",
+        "rvs ci secret set --env production -R acme/widget TOKEN hunter2",
+        "rvs ci secret set TOKEN -- -hunter2",
+        'rvs --json ci secret set TOKEN "$VALUE"',
+        "sudo rvs ci -- secret set TOKEN hunter2",
+        "rvs secrets run -- rvs ci secret set TOKEN hunter2",
+        "bash -c 'rvs ci secret set TOKEN hunter2'",
+    ],
+)
+def test_the_value_of_a_ci_secret_on_the_command_line_is_denied(command: str) -> None:
+    result, _stderr = hook(command)
+
+    assert decision(result) == "deny"
+    assert "`rvs ci secret set` is given a secret value on the command line" in reason(result)
+
+
+@pytest.mark.parametrize("command", ["rvs ci $GROUP set A b", "rvs ci secret $VERB A"])
+def test_a_ci_command_that_only_the_shell_knows_is_denied(command: str) -> None:
+    result, _stderr = hook(command)
+
+    assert decision(result) == "deny"
+    assert DYNAMIC_COMMAND in reason(result)
+
+
+@pytest.mark.parametrize(
+    ("command", "label"),
+    [
+        ("printf '%s' \"$NPM_TOKEN\" | rvs ci secret set NPM_TOKEN", "set"),
+        ("rvs ci secret set KEY --file key.pem --env production", "set"),
+        ("rvs ci secret set -f .env -o acme -r acme/widget -v selected", "set"),
+        ("rvs ci secret delete KEY --yes -R acme/widget", "delete"),
+        ("rvs ci secret remove KEY", "remove"),
+        ("rvs secrets run -- rvs ci secret delete KEY", "delete"),
+    ],
+)
+def test_changes_of_ci_secrets_are_asked_about(command: str, label: str) -> None:
+    result, _stderr = hook(command)
+
+    assert decision(result) == "ask"
+    assert reason(result).startswith(f"Ravenstash: `rvs ci secret {label}` changes stored secrets")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rvs ci secret list --env production",
+        "rvs ci secret ls --json name",
+        "rvs ci secret set --help",
+        "rvs ci secret",
+        "rvs ci variable set REGION --body eu",
+        "rvs ci run watch 4711 --exit-status",
+        "rvs ci",
+    ],
+)
+def test_other_ci_commands_pass(command: str) -> None:
+    assert hook(command) == (None, "")
+
+
+def test_the_options_of_ci_secret_match_its_commands() -> None:
+    import typer.main
+    from rvs.ci.secret import app
+
+    commands = typer.main.get_command(app).commands
+    options = {
+        name
+        for command in guard._CI_SECRET_CHANGES
+        for param in commands[command].params
+        if param.param_type_name == "option" and not param.is_flag
+        for name in param.opts
+    }
+
+    assert options == guard._CI_SECRET_VALUE_OPTIONS
+
+
+CI_SECRET = "/v0/ci/repositories/cr_7kq2m9xd/secrets/TOKEN"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"rvs code api -X PUT {CI_SECRET} -f value=hunter2",
+        f"rvs code api {CI_SECRET} -F value=hunter2",
+        f"rvs code api --method=put {CI_SECRET} --input value.json",
+        f"rvs --json code api -XPATCH '{CI_SECRET}?account_ref=a' -fvalue=hunter2",
+        "rvs code api -X PUT /v0/ci/repositories/r/%73ecrets/TOKEN -f value=hunter2",
+        "rvs code api -X PUT /v0/ci/repositories/r/environments/e/secrets/T -f value=hunter2",
+        f"bash -c 'rvs code api -X PUT {CI_SECRET} -f value=hunter2'",
+        "rvs code api -iXPUT /v0/ci/repositories/{repo}/secrets/T --input value.json",
+        f"rvs code api -X GET -iX PUT {CI_SECRET} -f value=hunter2",
+    ],
+)
+def test_the_value_of_a_ci_secret_in_an_api_request_is_denied(command: str) -> None:
+    result, _stderr = hook(command)
+
+    assert decision(result) == "deny"
+    assert "`rvs ci secret set` reads it from a hidden prompt" in reason(result)
+
+
+CI_SECRET_REPOSITORIES = "/v0/ci/secrets/TOKEN/repositories"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"rvs code api -X DELETE {CI_SECRET}",
+        # Short options in one word, and a word that is the value of the option before it.
+        f"rvs code api -iX DELETE {CI_SECRET}",
+        f"rvs code api {CI_SECRET} -iXDELETE",
+        f"rvs code api -XDELETE {CI_SECRET} -H -XGET",
+        f"rvs code api -X DELETE {CI_SECRET} --header --method=GET",
+        f"rvs code api -X DELETE {CI_SECRET} -q -X",
+        f"rvs code api -X DELETE -R -XGET {CI_SECRET}",
+        f"rvs code api -X=DELETE {CI_SECRET}",
+        # What the shell puts there is not known.
+        f'rvs code api -X "$METHOD" {CI_SECRET}',
+        f"rvs code api {CI_SECRET} $OPTIONS",
+        f'rvs code api {CI_SECRET} "$OPTION"',
+        f"rvs code api {CI_SECRET} -X{{GET,DELETE}}",
+        f"echo -XDELETE | xargs rvs code api {CI_SECRET}",
+        # Which repositories get a secret is no value.
+        f"rvs code api -X PUT {CI_SECRET_REPOSITORIES} --input ids.json",
+        f"rvs code api -X DELETE {CI_SECRET_REPOSITORIES}/cr_7kq2m9xd",
+    ],
+)
+def test_another_change_of_a_ci_secret_by_an_api_request_is_asked_about(command: str) -> None:
+    result, _stderr = hook(command)
+
+    assert decision(result) == "ask"
+    assert reason(result).startswith("Ravenstash: `rvs code api` changes stored secrets")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"rvs code api {CI_SECRET}",
+        "rvs code api /v0/ci/repositories/{repo}/secrets/T -i",
+        f"rvs code api -X GET {CI_SECRET} -f account_ref=x -H 'A: $B'",
+        f"rvs code api -X DELETE {CI_SECRET} -iX GET",
+        f"rvs code api {CI_SECRET_REPOSITORIES} | jq '.items[].name'",
+        "rvs code api /v0/ci/repositories/cr_7kq2m9xd/secrets --jq '.items[].name'",
+        "rvs code api -X DELETE /v0/ci/repositories/cr_7kq2m9xd/caches/1",
+        f"rvs code api -X POST repositories/r/issues/1/comments -f body='see {CI_SECRET}'",
+        f"rvs code api -X DELETE {CI_SECRET} --help",
+        # A file and a branch with such a name.
+        "rvs code api -X PUT repositories/{repo}/contents/ci/secrets/a.yaml -f content=eA==",
+        "rvs code api -X DELETE repositories/{repo}/branches/ci/secrets/rotate",
+    ],
+)
+def test_other_api_requests_pass(command: str) -> None:
+    assert hook(command) == (None, "")
+
+
+def test_the_options_of_code_api_match_the_command() -> None:
+    import typer.main
+    from rvs.cli import app
+
+    code = typer.main.get_command(app).get_command(Any, "code")
+    command = code.get_command(Any, "api")
+    options = {
+        name
+        for param in command.params
+        if param.param_type_name == "option" and not param.is_flag
+        for name in param.opts
+    }
+
+    assert options == guard._API_VALUE_OPTIONS
 
 
 # ── the guard's own data ──────────────────────────────────────────────────────

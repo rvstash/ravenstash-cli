@@ -10,7 +10,7 @@ import os
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from ..code.hostconfig import known_git_host_origins
 from ..identity import (
@@ -190,11 +190,12 @@ class Violation:
 
 @dataclass(frozen=True)
 class Confirmation:
-    """A `rvs secrets` command that changes stored secrets, trust, or what a program loads."""
+    """A command that changes stored secrets, trust, or what a program loads."""
 
     command: str
-    # The subcommand, such as ``set`` or ``change revert``.
+    # The subcommand, such as ``set`` or ``change revert``, and the group it belongs to.
     what: str
+    group: str = SECRETS_GROUP
 
 
 def check(commands: list[Command] | tuple[Command, ...], text: str = "") -> list[Violation]:
@@ -312,12 +313,12 @@ def _unredacted_trace(commands: Sequence[Command]) -> Command | None:
 
 
 def confirmations(commands: list[Command] | tuple[Command, ...]) -> list[Confirmation]:
-    """Return the `rvs secrets` commands in *commands* that need the user's confirmation."""
+    """Return the commands in *commands* that change secrets and need the user's confirmation."""
     found: list[Confirmation] = []
     for command in commands:
         decision = _rvs_decision(command)
         if decision is not None and decision.ask is not None:
-            found.append(Confirmation(command.source(), decision.ask))
+            found.append(Confirmation(command.source(), decision.ask, decision.group))
     return found
 
 
@@ -355,7 +356,7 @@ def _check_command(command: Command, *, in_rvs_home: bool, depth: int = 0) -> st
         if _traced(command, position):
             return _TRACES_RVS
         open_ended = _open_ended(command, position)
-        if (decision := _secrets_decision(args, depth, open_ended=open_ended)) is not None:
+        if (decision := _group_decision(args, depth, open_ended=open_ended)) is not None:
             return decision.deny
         return _check_rvs(texts)
     if name in _CREDENTIAL_HELPERS:
@@ -683,7 +684,7 @@ def _changes_into_rvs_home(command: Command) -> bool:
     return any(_in_rvs_home(word.raw) for word in command.words[position + 1 :])
 
 
-# ── rvs secrets ───────────────────────────────────────────────────────────────
+# ── rvs secrets and rvs ci secret ─────────────────────────────────────────────
 #
 # Secret values are credentials, so the commands that print or copy them, or
 # that start a program which would, are denied with the rest of the guard. The
@@ -695,6 +696,8 @@ def _changes_into_rvs_home(command: Command) -> bool:
 class _Decision:
     deny: str | None = None
     ask: str | None = None
+    # The group of the command that *ask* names.
+    group: str = SECRETS_GROUP
 
 
 _SECRETS_GROUPS = frozenset({"project", "environment", "folder", "change", "include"})
@@ -712,6 +715,26 @@ _SECRETS_READS = frozenset(
     {("status",), ("list",), ("get",), ("history",), ("example-env",)}
     | {("change", "list"), ("change", "show"), ("project", "list"), ("project", "show")}
     | {("environment", "list"), ("folder", "list"), ("include", "list")}
+)
+# The secrets of CI jobs: `rvs ci secret`, the options of its changes that take
+# a value, and gh's option for a value on the command line, which rvs refuses.
+_CI_GROUP = "ci"
+_CI_SECRET_GROUP = "secret"
+_CI_SECRET_VALUE_OPTIONS = frozenset(
+    {"--file", "--env-file", "-f", "--env", "-e", "--org", "-o", "--visibility", "-v"}
+    | {"--repos", "-r", "--repo", "-R", "--account", "--profile"}
+)
+_CI_SECRET_BODY = frozenset({"--body", "-b"})
+_CI_SECRET_CHANGES = frozenset({"set", "delete", "remove"})
+# `rvs code api` on one secret of CI, its options that take a value, and those of its body.
+_CODE_GROUP = "code"
+_CODE_API = "api"
+_API_BODY = frozenset({"--raw-field", "-f", "--field", "-F", "--input"})
+_API_METHOD = frozenset({"--method", "-X"})
+_API_VALUE_OPTIONS = (
+    _API_BODY
+    | _API_METHOD
+    | {"--header", "-H", "--jq", "-q", "--repo", "-R", "--account", "--profile"}
 )
 _MAX_NESTED_RVS = 4
 
@@ -743,14 +766,23 @@ _UNKNOWN_WORD_DENIALS: dict[tuple[str, ...], str] = {("get",): "--plain", ("init
 
 
 def _rvs_decision(command: Command, depth: int = 0) -> _Decision | None:
-    """The `rvs secrets` decision for *command*, or ``None`` when it is not one."""
+    """The decision for a *command* about secrets, or ``None`` when it is not one."""
     position = tool_index(command)
     if position is None or position >= len(command.words):
         return None
     if basename(command.words[position].text) not in CLI_NAMES:
         return None
-    return _secrets_decision(
+    return _group_decision(
         command.words[position + 1 :], depth, open_ended=_open_ended(command, position)
+    )
+
+
+def _group_decision(args: list[Word], depth: int, *, open_ended: bool) -> _Decision | None:
+    """Decide on a command about secrets; ``None`` for any other command."""
+    return (
+        _secrets_decision(args, depth, open_ended=open_ended)
+        or _ci_secret_decision(args, open_ended=open_ended)
+        or _code_api_decision(args, open_ended=open_ended)
     )
 
 
@@ -809,16 +841,23 @@ def _option_name(text: str) -> str:
     return text[:2]
 
 
-def _skip_option(words: list[Word], index: int, names: set[str]) -> int:
+def _skip_option(
+    words: list[Word],
+    index: int,
+    names: set[str],
+    valued: frozenset[str] = _SECRETS_VALUE_OPTIONS,
+) -> int:
     """Record the option at *index* and return the index after it and its value."""
     text = words[index].text
     name = _option_name(text)
     names.add(name)
     glued = "=" in text if text.startswith("--") else len(text) > 2
-    return index + (2 if name in _SECRETS_VALUE_OPTIONS and not glued else 1)
+    return index + (2 if name in valued and not glued else 1)
 
 
-def _parse_options(words: list[Word]) -> tuple[set[str], list[Word]]:
+def _parse_options(
+    words: list[Word], valued: frozenset[str] = _SECRETS_VALUE_OPTIONS
+) -> tuple[set[str], list[Word]]:
     """Split a subcommand's words before ``--`` into option names and arguments."""
     names: set[str] = set()
     arguments: list[Word] = []
@@ -826,7 +865,7 @@ def _parse_options(words: list[Word]) -> tuple[set[str], list[Word]]:
     while index < len(words):
         text = words[index].text
         if text.startswith("-") and text != "-":
-            index = _skip_option(words, index, names)
+            index = _skip_option(words, index, names, valued)
             continue
         arguments.append(words[index])
         index += 1
@@ -926,6 +965,144 @@ def _secrets_decision(
     if command in _SECRETS_READS:
         return _Decision()
     return _Decision(ask=" ".join(command))
+
+
+def _ci_secret_decision(args: list[Word], *, open_ended: bool) -> _Decision | None:
+    """Decide on `rvs ci secret …`: a value on the command line, or a change.
+
+    `rvs` refuses such a value too, but only once it is in the transcript and
+    in the list of processes.
+    """
+    command_at = rvs_command_index(args)
+    if command_at >= len(args) or args[command_at].text != _CI_GROUP:
+        return None
+    words = list(args[command_at + 1 :])
+    names: set[str] = set()
+    group, index = _next_command(words, 0, names)
+    if group is not None and not group.literal:
+        return _Decision(deny=_DYNAMIC_COMMAND)
+    if group is None:
+        return _Decision(deny=_DYNAMIC_COMMAND) if open_ended else None
+    if group.text != _CI_SECRET_GROUP:
+        return None
+    command, index = _next_command(words, index, names)
+    if (command is None and open_ended) or (command is not None and not command.literal):
+        return _Decision(deny=_DYNAMIC_COMMAND)
+    if command is None or command.text not in _CI_SECRET_CHANGES:
+        return _Decision()
+    rest = words[index:]
+    split = next((position for position, word in enumerate(rest) if word.text == "--"), len(rest))
+    options, arguments = _parse_options(rest[:split], _CI_SECRET_VALUE_OPTIONS)
+    arguments += rest[split + 1 :]
+    if (names | options) & HELP_OPTIONS:
+        return _Decision()
+    if command.text == "set" and (
+        options & _CI_SECRET_BODY
+        or len(arguments) > 1
+        or any("=" in word.text for word in arguments)
+    ):
+        return _Decision(deny="`rvs ci secret set` is given a secret value on the command line")
+    return _Decision(ask=command.text, group=f"{_CI_GROUP} {_CI_SECRET_GROUP}")
+
+
+def _code_api_decision(args: list[Word], *, open_ended: bool) -> _Decision | None:
+    """Decide on `rvs code api …` for one secret of CI, or for the repositories that get it.
+
+    A request to the secret itself carries its value. `rvs` refuses that too, but
+    only once it is in the transcript. Any other change is one that `rvs ci secret`
+    asks about.
+    """
+    command_at = rvs_command_index(args)
+    if command_at >= len(args) or args[command_at].text != _CODE_GROUP:
+        return None
+    command, index = _next_command(args, command_at + 1, set())
+    if command is None or command.text != _CODE_API:
+        return None
+    # Only here: the hook runs before many commands, and few are requests.
+    from ..api import is_ci_secret_path
+
+    request = _api_request(args[index:])
+    routes = [_api_route(word.text) for word in request.arguments]
+    if not any(
+        is_ci_secret_path(parent)
+        for route in routes
+        for parent in (route, *(route[: found.start()] for found in re.finditer("/", route)))
+    ):
+        return None
+    if request.names & HELP_OPTIONS:
+        return _Decision()
+    method = request.method or ("POST" if request.names & _API_BODY else "GET")
+    if method in {"PUT", "POST", "PATCH"} and any(is_ci_secret_path(route) for route in routes):
+        return _Decision(
+            deny="`rvs code api` puts a secret value on the command line; "
+            "`rvs ci secret set` reads it from a hidden prompt, standard input, or a file"
+        )
+    if method in {"GET", "HEAD"} and not (request.unclear or open_ended):
+        return _Decision()
+    return _Decision(ask=_CODE_API, group=_CODE_GROUP)
+
+
+def _api_route(path: str) -> str:
+    """The route of the API that `rvs code api` calls for *path*, decoded as the server does."""
+    route = path.partition("?")[0].strip("/")
+    return unquote(f"/{route}" if route.startswith("v0/") else f"/v0/code/{route}")
+
+
+@dataclass
+class _ApiRequest:
+    """The words of `rvs code api`, read as its parser reads them."""
+
+    names: set[str]
+    arguments: list[Word]
+    # The value of the last `-X` or `--method`, in capitals.
+    method: str = ""
+    # Whether the shell may turn a word into an option that the guard cannot see.
+    unclear: bool = False
+
+
+def _api_request(words: list[Word]) -> _ApiRequest:
+    request = _ApiRequest(set(), [])
+    waiting = iter(words)
+    for word in waiting:
+        text = word.text
+        if text == "--":
+            request.arguments += waiting
+            break
+        request.unclear = request.unclear or _may_be_option(word)
+        if not text.startswith("-") or text == "-":
+            request.arguments.append(word)
+            continue
+        # `--name=value`, or short options in one word, of which the last can take the rest.
+        name, attached, value = text.partition("=")
+        if not text.startswith("--"):
+            position = 1
+            while f"-{text[position]}" not in _API_VALUE_OPTIONS and position + 1 < len(text):
+                request.names.add(f"-{text[position]}")
+                position += 1
+            name, value = f"-{text[position]}", text[position + 1 :]
+            attached = value
+        request.names.add(name)
+        if name not in _API_VALUE_OPTIONS:
+            continue
+        if not attached and (following := next(waiting, None)) is not None:
+            request.unclear = request.unclear or _splits(following)
+            value = following.text
+        if name in _API_METHOD:
+            request.method = value.upper()
+    return request
+
+
+# `$NAME`, a command in backquotes, or `{a,b}`; `{repo}` stays as it is.
+_SEVERAL_WORDS = re.compile(r"[$`]|\{[^{}]*(?:,|\.\.)")
+
+
+def _splits(word: Word) -> bool:
+    """Whether the shell may make several words of *word*, and an option of one."""
+    return not word.literal and not _one_word(word) and _SEVERAL_WORDS.search(word.raw) is not None
+
+
+def _may_be_option(word: Word) -> bool:
+    return _splits(word) or (not word.literal and word.raw.startswith(('"$', '"`', "*", "?", "[")))
 
 
 def _run_decision(program: list[Word], depth: int) -> _Decision | None:

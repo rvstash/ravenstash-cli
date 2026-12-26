@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rvs ci workflow list --json fields",
+  "type": "object",
+  "properties": {
+    "createdAt": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "waitsForMaintainer": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "createdAt",
+    "id",
+    "name",
+    "path",
+    "state",
+    "updatedAt",
+    "url",
+    "waitsForMaintainer"
+  ],
+  "additionalProperties": false
+}
