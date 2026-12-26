@@ -59,6 +59,11 @@ def _device(**fields: Any) -> dict[str, Any]:
         pytest.param(client_status("NeedsLogin", None), State.NEEDS_KEY, id="needs-login"),
         pytest.param(client_status(HaveNodeKey=False), State.NEEDS_KEY, id="no-node-key"),
         pytest.param({"BackendState": "Running"}, State.NEEDS_KEY, id="node-key-unknown"),
+        # The server refused a registration key, whether the device was connected or not.
+        pytest.param(client_status(LoginRefused=True), State.NEEDS_KEY, id="refused-running"),
+        pytest.param(
+            client_status("NoState", None, LoginRefused=True), State.NEEDS_KEY, id="refused"
+        ),
         # The key of a tagged device never expires: the status leaves KeyExpiry out.
         pytest.param(_device(ID="n1"), State.CONNECTED, id="never-expires"),
         pytest.param(client_status(Self=None), State.CONNECTED, id="no-device"),
@@ -92,7 +97,7 @@ def test_the_domain_the_network_has_now_wins_over_the_one_of_the_sign_in(client)
 
 
 def test_a_sign_in_without_a_name_needs_a_key(client) -> None:
-    # As after a registration key that failed: `rvs-net up` would use that key again.
+    # As after a registration key that failed, with a client up to 0.1.8.
     client(client_status("NoState", None), client_sign_in("3c4d", ""))
 
     assert sign_in.current("rvs-net") == SignIn("3c4d", None, CONTROL, State.NEEDS_KEY)

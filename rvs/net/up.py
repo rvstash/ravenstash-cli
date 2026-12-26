@@ -205,7 +205,25 @@ def _bring_up(
     if arguments and not client_program.passes_a_login_server(arguments):
         # The server it is signed in to, as it holds it: rvs-net up keeps it unchanged.
         arguments = [f"--login-server={here.control_url}", *arguments]
-    client_program.run(program, ["up", *arguments])
+    try:
+        client_program.run(program, ["up", *arguments])
+    except SystemExit as exc:
+        if not isinstance(exc, SignalExit):
+            _explain_refused_key(program)
+        raise
+
+
+def _explain_refused_key(program: str) -> None:
+    """Say how to go on when the client still tried a key that an earlier command revoked.
+
+    That command was interrupted before the server could answer: only then does
+    the service not know yet that the key is refused.
+    """
+    now = None
+    with suppress(CodeError):
+        now = sign_in.current(program)
+    if now is not None and now.state is State.NEEDS_KEY:
+        output.note(f"Run `{COMMAND} net up` again: it signs this device in with a new key.")
 
 
 def _waits_for_approval(network: str) -> str:
@@ -273,10 +291,11 @@ def _move(
     """Take this device from the network of *here* to *target*, and back when that fails.
 
     ``rvs-net up`` would keep the sign-in the device uses, so the device first
-    switches to the one it has in *target*; without one, or for a new key,
+    switches to the one it has in *target*, also for a new key: that sign-in
+    keeps its settings, such as the routes it advertises. Without one,
     ``rvs-net login`` adds it.
     """
-    kept = [] if new_key else sign_in.saved(program)
+    kept = sign_in.saved(program)
     there = next(
         (item for item in kept if _signed_in_to(net, program, target, item, arguments)), None
     )
@@ -287,7 +306,7 @@ def _move(
     try:
         if there is not None:
             there = sign_in.switch_to(program, there)
-        if there is None or there.state is State.NEEDS_KEY:
+        if there is None or new_key or there.state is State.NEEDS_KEY:
             _join(net, program, command, target, arguments, ephemeral=ephemeral)
             return
         if there.state is State.UNAPPROVED:

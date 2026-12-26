@@ -52,7 +52,7 @@ class State(enum.Enum):
     READY = "ready"
     # Registered, but a Network Admin has to approve the device first.
     UNAPPROVED = "unapproved"
-    # Its key expired, or it was signed out.
+    # Its key expired, it was signed out, or the server refused its last registration key.
     NEEDS_KEY = "needs-key"
 
 
@@ -62,8 +62,8 @@ class SignIn:
 
     # The client's ID for it, which `rvs-net switch` takes.
     ref: str
-    # The DNS domain of the network (see dns_domain). The client may forget it when a
-    # registration key fails.
+    # The DNS domain of the network (see dns_domain). Up to 0.1.8, the client may forget it
+    # when a registration key fails.
     domain: str | None
     # The control server, exactly as the client holds it.
     control_url: str
@@ -170,6 +170,8 @@ def _state(status: dict[str, Any], now: datetime) -> State:
     if (
         backend == "NeedsLogin"
         or status.get("HaveNodeKey") is not True
+        # `rvs-net up` would use the refused key again, connected or not.
+        or status.get("LoginRefused") is True
         or _key_expired(status.get("Self"), now)
     ):
         return State.NEEDS_KEY
