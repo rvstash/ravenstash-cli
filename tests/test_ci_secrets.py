@@ -84,7 +84,7 @@ def test_set_is_sent_again_after_a_failure_that_may_pass(ci_env):
 def test_set_reads_the_exact_bytes_of_a_file(ci_env):
     ci_env.repository()
     ci_env.add("PUT", "secrets/KEY", json=STORED)
-    (ci_env.code.work / "key.pem").write_text("line 1\nline 2\n", encoding="utf-8")
+    (ci_env.code.work / "key.pem").write_bytes(b"line 1\nline 2\n")
 
     result = ci_env.on_widget("secret", "set", "KEY", "--file", "key.pem")
 
@@ -766,6 +766,8 @@ def test_variable_list_in_a_terminal_folds_long_names_and_cuts_long_values(
     rows = ci_env.on_widget("variable", "list").stdout.splitlines()
 
     cells = [[cell.strip() for cell in row.split("│")] for row in rows if "│" in row]
+    # The header has another border, but not in every terminal of Windows.
+    cells = [row for row in cells if row[1] != "NAME"]
     assert "".join(row[1] for row in cells) == name
     assert "".join(row[2] for row in cells) == "c" * 200 + "…"
 

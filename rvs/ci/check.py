@@ -56,10 +56,10 @@ def _selected(root: Path, arguments: list[str]) -> list[str]:
         if not path.is_file() and path.name == argument and folder is not None:
             # A bare file name names a workflow, as elsewhere in `rvs ci`.
             path = folder / argument
-        if not path.is_file():
-            raise UsageError(f"{argument} is not a file.")
         if path.is_symlink():
             raise UsageError(f"{argument} is a link, which CI does not follow.")
+        if not path.is_file():
+            raise UsageError(f"{argument} is not a file.")
         if path.suffix not in SUFFIXES:
             raise UsageError(f"{argument} is not a {' or '.join(SUFFIXES)} file.")
         try:

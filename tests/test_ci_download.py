@@ -72,7 +72,7 @@ def test_every_artifact_gets_a_folder_and_expired_ones_are_left_out(ci_env):
     assert result.exit_code == 0, result.output
     out = ci_env.code.work / "out"
     assert tree(out) == {"dist/a.txt": "a", "dist/sub/b.txt": "b", "report/r.txt": "r"}
-    assert "Downloaded dist to out/dist (2 files)" in result.stdout
+    assert f"Downloaded dist to {Path('out/dist')} (2 files)" in result.stdout
     assert "old expired and is left out." in result.stderr
     # Storage gets no Ravenstash credential, and no output shows the signed address.
     stored = [request for request in ci_env.code.requests() if "storage" in request.url.host]
@@ -91,7 +91,8 @@ def test_one_name_goes_straight_into_the_directory(ci_env):
     assert result.exit_code == 0, result.output
     written = ci_env.code.work / "a.txt"
     assert written.read_text() == "new"
-    assert stat.S_IMODE(written.stat().st_mode) & stat.S_IXUSR
+    if os.name != "nt":  # Windows has no such bit.
+        assert stat.S_IMODE(written.stat().st_mode) & stat.S_IXUSR
 
 
 def test_patterns_choose_by_name(ci_env):

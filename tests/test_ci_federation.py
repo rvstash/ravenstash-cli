@@ -212,7 +212,8 @@ def home(monkeypatch, tmp_path: Path) -> Path:
     for name in FEDERATION_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     config_dir = tmp_path / "home" / ".rvs"
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for home in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(home, str(tmp_path / "home"))
     monkeypatch.setattr(cfg_mod, "CONFIG_DIR", config_dir)
     monkeypatch.setattr(cfg_mod, "CONFIG_FILE", config_dir / "config.toml")
     monkeypatch.setattr(cfg_mod, "PROFILE_ENV_FILE", config_dir / "profiles.env")
