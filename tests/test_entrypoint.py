@@ -240,6 +240,42 @@ def test_git_credential_alias_runs_the_git_credential_helper(
     assert capsys.readouterr() == ("", "")
 
 
+def test_a_closed_standard_input_is_empty(monkeypatch) -> None:
+    # Python has no `sys.stdin` after `rvs ... 0<&-`, or under some process managers.
+    read = []
+    monkeypatch.setattr(sys, "argv", ["rvs", "status"])
+    monkeypatch.setattr(sys, "stdin", None)
+    monkeypatch.setattr(
+        cli, "app", lambda: read.append((sys.stdin.isatty(), sys.stdin.buffer.read()))
+    )
+
+    entrypoint.main()
+
+    assert read == [(False, b"")]
+
+
+def test_a_command_with_a_closed_standard_output_ends_as_usual(monkeypatch, capsys) -> None:
+    # Python has no `sys.stdout` after `rvs ... >&-`.
+    from rvs import output
+    from rvs.code import jqfilter
+
+    def command() -> None:
+        output.console.print("a table")
+        jqfilter.print_results(jqfilter.compile_expression(".a"), {"a": 1})
+        sys.stdout.write("a line of a log\n")
+        raise SystemExit(4)
+
+    monkeypatch.setattr(sys, "argv", ["rvs", "status"])
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(cli, "app", command)
+
+    with pytest.raises(SystemExit) as ended:
+        entrypoint.main()
+
+    assert ended.value.code == 4
+    assert capsys.readouterr().err == ""
+
+
 class _BytesStdin:
     def __init__(self, data: bytes) -> None:
         import io

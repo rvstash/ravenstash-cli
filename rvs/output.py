@@ -6,8 +6,9 @@ replaced before anything reaches the console.
 """
 
 import json
+import sys
 from datetime import UTC, datetime
-from typing import NoReturn
+from typing import IO, Any, NoReturn, cast
 
 from rich.cells import cell_len
 from rich.console import Console
@@ -15,11 +16,34 @@ from rich.table import Table
 from rich.text import Text
 
 from .account.handles import typed_handle
-from .safe_text import plain
+from .safe_text import plain, plain_json, without_commands
 
 
-console = Console(emoji=False)
-err_console = Console(stderr=True, emoji=False)
+class _Stream:
+    """Standard output or standard error at the time of printing, for a console.
+
+    Every message, table, and title ends here, wrapped as it is shown, so this is where the
+    commands of a CI runner are broken: a wrapped name can start a line.
+    """
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(getattr(sys, self._name), name)
+
+    def write(self, text: str) -> int:
+        # Without a standard output (`>&-`), Python has None there.
+        stream = getattr(sys, self._name)
+        return stream.write(without_commands(text)) if stream is not None else len(text)
+
+    def flush(self) -> None:
+        if (stream := getattr(sys, self._name)) is not None:
+            stream.flush()
+
+
+console = Console(emoji=False, file=cast("IO[str]", _Stream("stdout")))
+err_console = Console(stderr=True, emoji=False, file=cast("IO[str]", _Stream("stderr")))
 _json_enabled = False
 
 
@@ -43,7 +67,7 @@ def is_json() -> bool:
 def _emit_json(payload: dict, *, err: bool = False) -> None:
     target = err_console if err else console
     target.print(
-        json.dumps(payload, default=str),
+        plain_json(json.dumps(payload, default=str)),
         markup=False,
         highlight=False,
         soft_wrap=True,

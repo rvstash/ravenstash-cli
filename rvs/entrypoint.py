@@ -1,5 +1,6 @@
 """Lightweight process entry point for the CLI and its credential helpers."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -66,6 +67,13 @@ def main() -> None:
 
 def _run_app() -> None:
     from .cli import app
+
+    if sys.stdin is None:
+        # Python leaves out a standard input that was closed; to a command, it is empty.
+        sys.stdin = open(os.devnull, encoding="utf-8")
+    if sys.stdout is None:
+        # The same for standard output (`>&-`): the command runs, and nobody reads it.
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
 
     try:
         app()

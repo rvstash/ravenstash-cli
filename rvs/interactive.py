@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from typing import TextIO
 
+    from rich.text import Text
+
 
 KEY_UP = "up"
 KEY_DOWN = "down"
@@ -142,10 +144,10 @@ def select_index(
     *,
     item_count: int,
     initial_index: int,
-    render: Callable[[int], str],
+    render: Callable[[int], str | Text],
     unavailable_message: str,
 ) -> int:
-    """Select an item index with arrow keys and Enter."""
+    """Select an item index with arrow keys and Enter; *render* gives markup or a Text."""
     if item_count < 1:
         raise ValueError("An interactive selector requires at least one item.")
     if not terminal_available():

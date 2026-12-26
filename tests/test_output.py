@@ -45,6 +45,31 @@ def test_json_error_from_a_command_keeps_colon_sequences() -> None:
     assert json.loads(result.output)["message"].startswith("Unknown --rvs-native-config ':key:'")
 
 
+def test_a_message_in_a_job_holds_no_command_of_the_runner(capsys, monkeypatch) -> None:
+    """Also where a long message wraps, so that a name in it starts a line."""
+    message = "Could not read the workflow called ::set-output name=approved::true ##[add-mask]x"
+    monkeypatch.setattr(output.err_console, "width", 40)
+    output.warn(message)
+    assert "\n::set-output" in capsys.readouterr().err
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    output.warn(message)
+    shown = capsys.readouterr().err
+    output.set_json(True)
+    output.warn(message)
+
+    assert "\n: :set-output" in shown and "##[" not in shown
+    text = capsys.readouterr().err
+    assert "##[" not in text
+    assert json.loads(text)["message"] == message
+
+
+def test_a_message_shows_its_text_in_the_order_it_has(capsys) -> None:
+    output.warn("run\u202egnp.exe\u2066x")
+
+    assert "run\ufffdgnp.exe\ufffdx" in capsys.readouterr().err
+
+
 COLUMNS = ["NAME", "ID", "NOTE"]
 ROWS = [["laptop", "nd_1", "[bold]a long note[/bold]"], ["pi", "nd_2", "short"]]
 
