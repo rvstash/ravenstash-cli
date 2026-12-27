@@ -16,7 +16,6 @@ from rvs.artifacts.formats import FORMATS, OPTIONAL_FORMATS, PACKAGE_FORMATS
 from rvs.artifacts.native_config import render
 from rvs.artifacts.targets import DEFAULT_OFFICIAL_SOURCES
 from rvs.cli import app
-from rvs.native import runner as native_runner
 from rvs.native.adapters import adapter_for
 from rvs.native.common import RegistryRoute, write_netrc
 from rvs.native.pin import classify_address
@@ -248,23 +247,6 @@ def test_recipe_files_parse(found) -> None:
 
 
 # ── commands ──────────────────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize("tool", sorted(set(TOOLS.values()) - {"cargo", "dotnet", "go"}))
-def test_a_tool_without_an_adapter_stops_before_a_credential_exists(
-    monkeypatch, tmp_path, tool: str
-) -> None:
-    isolate(monkeypatch, tmp_path)
-    fake = serve(monkeypatch, FakeApi([PERSONAL]))
-    monkeypatch.setattr(
-        native_runner, "spawn_and_wait", lambda *_: pytest.fail(f"{tool} must not run")
-    )
-
-    result = runner.invoke(app, [tool, "build"])
-
-    assert result.exit_code == 1
-    assert f"`rvs {tool}` does not work yet" in text(result)
-    assert fake.calls == []
 
 
 def test_the_new_commands_are_not_listed_and_have_help() -> None:

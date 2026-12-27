@@ -13,6 +13,8 @@ from ...subprocesses import child_environment, find_program
 from .model import PackageError
 
 
+CHANGED = "the directory has uncommitted changes"
+UNTRACKED = "untracked files are left out"
 _VCS_DIRECTORIES = frozenset({".bzr", ".git", ".hg", ".svn"})
 
 
@@ -25,6 +27,8 @@ class SourceFiles:
     git_root: Path | None = None
     # What a person should know before the question, such as uncommitted changes.
     notes: tuple[str, ...] = ()
+    # The symbolic links that Git tracks. They are no files, and a format decides about them.
+    links: frozenset[str] = frozenset()
 
 
 def source_files(directory: Path) -> SourceFiles:
@@ -34,7 +38,15 @@ def source_files(directory: Path) -> SourceFiles:
     )
     if git_root is None:
         return SourceFiles(_walk(directory))
-    return SourceFiles(_tracked(directory), git_root, _changes(directory))
+    files, links = _tracked(directory)
+    return SourceFiles(files, git_root, _changes(directory), links)
+
+
+def commit_time(directory: Path) -> int | None:
+    """When the commit of *directory* was made, in seconds; None before the first commit."""
+    if not _git(directory, "rev-parse", "--quiet", "--verify", "--short", "HEAD", check=False):
+        return None
+    return int(_git(directory, "log", "-1", "--format=%ct", "HEAD"))
 
 
 def is_tracked(git_root: Path, name: str) -> bool:
@@ -56,8 +68,9 @@ def _walk(directory: Path) -> dict[str, Path]:
     return found
 
 
-def _tracked(directory: Path) -> dict[str, Path]:
+def _tracked(directory: Path) -> tuple[dict[str, Path], frozenset[str]]:
     found: dict[str, Path] = {}
+    links: set[str] = set()
     left_out = 0
     # Each entry is `TAG MODE OBJECT STAGE<tab>PATH`, and the path is relative to the directory.
     for entry in _git(directory, "ls-files", "-z", "-s", "-t").split("\0"):
@@ -67,6 +80,8 @@ def _tracked(directory: Path) -> dict[str, Path]:
         tag, mode = facts.split()[:2]
         # Neither a symbolic link nor a submodule: they are no files of the package.
         if not mode.startswith("100"):
+            if mode == "120000":
+                links.add(name)
             continue
         if tag == "S":
             left_out += 1
@@ -79,7 +94,7 @@ def _tracked(directory: Path) -> dict[str, Path]:
         )
     if not found:
         raise PackageError(f"Git tracks no file of {directory}. Run `git add` first.")
-    return found
+    return found, frozenset(links)
 
 
 def _changes(directory: Path) -> tuple[str, ...]:
@@ -98,9 +113,9 @@ def _changes(directory: Path) -> tuple[str, ...]:
     untracked = entries.count("??")
     notes: list[str] = []
     if len(entries) > untracked:
-        notes.append("the directory has uncommitted changes")
+        notes.append(CHANGED)
     if untracked:
-        notes.append("untracked files are left out")
+        notes.append(UNTRACKED)
     return tuple(notes)
 
 
@@ -111,7 +126,7 @@ def _is_regular(path: Path) -> bool:
         return False
 
 
-def _git(directory: Path, *arguments: str) -> str:
+def _git(directory: Path, *arguments: str, check: bool = True) -> str:
     program = find_program("git")
     if program is None:
         raise PackageError(
@@ -128,10 +143,17 @@ def _git(directory: Path, *arguments: str) -> str:
         check=False,
         env=child_environment(),
     )
-    if completed.returncode:
+    if completed.returncode and check:
         reason = completed.stderr.strip() or f"exit status {completed.returncode}"
         raise PackageError(f"Git cannot list the files of {directory}:\n{reason}")
     return completed.stdout
 
 
-__all__ = ["SourceFiles", "is_tracked", "source_files"]
+__all__ = [
+    "CHANGED",
+    "UNTRACKED",
+    "SourceFiles",
+    "commit_time",
+    "is_tracked",
+    "source_files",
+]
