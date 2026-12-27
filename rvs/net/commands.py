@@ -5,10 +5,11 @@
 themselves (:mod:`.network`); there is no ``network`` subgroup.
 ``install`` installs the Private Networks client on Linux (:mod:`.install`).
 ``up`` joins the device to a network, or brings it up again (:mod:`.up`).
-``down``, ``switch``, ``status``, ``ping``, ``netcheck``, ``ip``, and ``logout`` run the
-``rvs-net`` command of the same name with every argument unchanged, ``--help``
-included. The network commands and ``device``, ``key``, ``policy``, ``dns``, and
-``route`` call the Ravenstash API (``dns status`` runs ``rvs-net dns status``).
+``down``, ``switch``, ``status``, ``ping``, ``netcheck``, ``ip``, ``serve``, ``cert``, and
+``logout`` run the ``rvs-net`` command of the same name with every argument
+unchanged, ``--help`` included. The network commands and ``device``, ``key``,
+``policy``, ``dns``, and ``route`` call the Ravenstash API (``dns status`` runs
+``rvs-net dns status``).
 """
 
 from typing import TYPE_CHECKING
@@ -59,6 +60,8 @@ _FORWARDED_COMMANDS = (
     ("ping", "Ping a peer by name or address, over the private network."),
     ("netcheck", "Check this device's network conditions for Private Networks."),
     ("ip", "Show this device's private network addresses, or a peer's."),
+    ("serve", "Show a port, folder, or text of this device to the private network."),
+    ("cert", "Get an HTTPS certificate for this device's name, as files."),
     ("logout", "Sign this device out of its private network and remove its key."),
 )
 

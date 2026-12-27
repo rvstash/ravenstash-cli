@@ -511,9 +511,11 @@ A device is connected to one network at a time, and keeps its sign-in to each ne
 | `rvs net ping PEER` | Pings a peer by name or address, over the private network. |
 | `rvs net netcheck` | Checks this device's network conditions for Private Networks. |
 | `rvs net ip [PEER]` | Shows this device's addresses in its private network, or a peer's. |
+| `rvs net serve PORT` | Shows a program that listens on this device's `PORT` to the network, over HTTPS; also a folder, a text, or a TCP port. `--bg` keeps it after a restart, `status` shows what is served, and `reset` stops all of it. |
+| `rvs net cert NAME` | Gets an HTTPS certificate for this device's own name, as files for a program of yours. |
 | `rvs net logout` | Signs this device out of its network and removes its key. |
 
-`down`, `switch`, `status`, `ping`, `netcheck`, `ip`, and `logout` run the `rvs-net` command of the same name with every argument unchanged, `--help` and `--json` included, and need no sign-in. As with the [package-tool commands](../command-reference.md#package-tool-commands), `rvs-net` stays in the terminal's job, signals reach it once, and `rvs` ends with its exit status or dies from the signal that stopped it.
+`down`, `switch`, `status`, `ping`, `netcheck`, `ip`, `serve`, `cert`, and `logout` run the `rvs-net` command of the same name with every argument unchanged, `--help` and `--json` included, and need no sign-in. As with the [package-tool commands](../command-reference.md#package-tool-commands), `rvs-net` stays in the terminal's job, signals reach it once, and `rvs` ends with its exit status or dies from the signal that stopped it.
 
 ### Networks, devices, and registration keys
 

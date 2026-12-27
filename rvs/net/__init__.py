@@ -11,8 +11,8 @@ Command modules stay thin. Shared behavior lives in this package:
 The commands that manage networks, devices, registration keys, access policies,
 DNS settings, and routes call the Ravenstash API. ``rvs net up`` mints a one-use
 registration key there and runs ``rvs-net up`` with it; ``status``, ``down``,
-``logout``, ``ping``, ``netcheck``, ``ip``, and ``dns status`` run ``rvs-net``
-unchanged.
+``logout``, ``ping``, ``netcheck``, ``ip``, ``serve``, ``cert``, and ``dns status``
+run ``rvs-net`` unchanged.
 """
 
 # Private beta switch: `rvs net` is left out of `rvs --help` while Private Networks

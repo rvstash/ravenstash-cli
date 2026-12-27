@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NETWORKS = "/v0/net/networks"
 MINT = f"{NETWORKS}/{NETWORK_REF}/registration-keys/mint"
 MINTED_KEY = f"{NETWORKS}/{NETWORK_REF}/registration-keys/nk_k2m3n4p5"
-FORWARDED = ["down", "switch", "status", "ping", "netcheck", "ip", "logout"]
+FORWARDED = ["down", "switch", "status", "ping", "netcheck", "ip", "serve", "cert", "logout"]
 
 
 def _minted(**fields) -> dict:
