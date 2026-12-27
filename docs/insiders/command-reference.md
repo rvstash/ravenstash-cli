@@ -841,7 +841,7 @@ The version is the tag without the directory of a nested module (`v0.1.0` for `n
 - `rvs composer global …` works on your own global packages, with the target.
 - `config`, `init`, `search`, `validate`, `dump-autoload`, `licenses`, `check-platform-reqs`, `clear-cache`, `self-update`, and `archive` of the project itself need no target. `search` asks packagist.org, because only it has a search.
 - Plugins and scripts can read the environment. So the credential has the shortest life. It is the longer one only for commands that run no code: `audit`, `browse`, `depends`, `diagnose`, `fund`, `outdated`, `prohibits`, and `show`.
-- A version that the target withholds is not in its list. Composer prints the reason, and takes the newest version that it may.
+- A version that the target withholds is not in its list, so Composer takes the newest one that it may, without a word. When no version is left, or `composer.lock` names a withheld one, Composer prints the reason.
 - Ravenstash has releases only. A `dev-main` or `2.x-dev` needs its own repository in `composer.json`.
 
 `rvs` warns below Composer 2.2.

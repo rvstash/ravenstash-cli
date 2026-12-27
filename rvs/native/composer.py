@@ -247,7 +247,7 @@ def _settings(
     others = settings.get("repositories")
     if isinstance(others, dict):
         kept = {name: item for name, item in others.items() if name not in _PACKAGIST}
-        settings["repositories"] = {"rvs-target": target, **kept, "packagist.org": False}
+        settings["repositories"] = {"target-of-this-run": target, **kept, "packagist.org": False}
     else:
         kept_list = others if isinstance(others, list) else []
         settings["repositories"] = [target, *kept_list, {"packagist.org": False}]

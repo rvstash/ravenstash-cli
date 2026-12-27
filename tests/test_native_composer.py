@@ -99,7 +99,11 @@ def test_the_target_takes_the_place_of_packagist(tmp_path) -> None:
         ),
         (
             {"mine": OWN, "packagist.org": {"type": "composer", "url": "https://mirror.test"}},
-            {"rvs-target": {"type": "composer", "url": TARGET}, "mine": OWN, **NO_PACKAGIST},
+            {
+                "target-of-this-run": {"type": "composer", "url": TARGET},
+                "mine": OWN,
+                **NO_PACKAGIST,
+            },
         ),
     ],
 )
