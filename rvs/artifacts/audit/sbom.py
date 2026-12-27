@@ -1,4 +1,4 @@
-"""Read npm and PyPI components from a CycloneDX JSON SBOM by their package URLs."""
+"""Read npm, PyPI, and Composer components from a CycloneDX JSON SBOM by their package URLs."""
 
 import json
 from collections import Counter
@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
+from .composer import is_branch
 from .model import AUDIT_FORMATS, AuditFormat, Package, ReaderError, ReadResult, Skipped
 
 
@@ -14,7 +15,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-_NPM_DEVELOPMENT_PROPERTY = "cdx:npm:package:development"
+_DEVELOPMENT_PROPERTIES = frozenset(
+    {"cdx:npm:package:development", "cdx:composer:package:isDevRequirement"}
+)
 
 
 @dataclass(frozen=True)
@@ -71,7 +74,7 @@ def _is_development(component: dict[str, Any]) -> bool:
     for item in component.get("properties") or []:
         if (
             isinstance(item, dict)
-            and item.get("name") == _NPM_DEVELOPMENT_PROPERTY
+            and item.get("name") in _DEVELOPMENT_PROPERTIES
             and str(item.get("value")).lower() == "true"
         ):
             return True
@@ -111,6 +114,9 @@ def read_cyclonedx(path: Path) -> SbomContents:
             continue
         if not purl.version:
             result.not_pinned.append(Skipped(name, "no version"))
+            continue
+        if purl.type == "composer" and is_branch(purl.version):
+            result.not_from_registry.append(Skipped(name, f"branch {purl.version}"))
             continue
         result.packages.append(
             Package(

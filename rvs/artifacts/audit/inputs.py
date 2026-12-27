@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ...native.lockfiles import NPM_LOCKFILES
-from . import npm, pypi
+from . import composer, npm, pypi
 from .model import AuditFormat, ReaderError, ReadResult
 
 
@@ -30,13 +30,20 @@ _MAX_HINT_DEPTH = 3
 _MAX_HINTS = 10
 
 NPM_LOCKFILE_NAMES = (*NPM_LOCKFILES, npm.PNPM_LOCKFILE, npm.YARN_LOCKFILE)
-LOCKFILE_NAMES = (*NPM_LOCKFILE_NAMES, *pypi.PYPI_LOCKFILES, pypi.REQUIREMENTS_FILE)
+LOCKFILE_NAMES = (
+    *NPM_LOCKFILE_NAMES,
+    *pypi.PYPI_LOCKFILES,
+    pypi.REQUIREMENTS_FILE,
+    composer.COMPOSER_LOCKFILE,
+)
 
 
 @dataclass
 class FormatInputs:
     results: list[ReadResult] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Named with --format, or by the path of a file, and not only discovered.
+    requested: bool = False
 
     @property
     def found(self) -> bool:
@@ -78,12 +85,16 @@ def lockfile_reader(path: Path) -> tuple[AuditFormat, Callable[[], ReadResult]]:
         return "pypi", lambda: pypi.read_poetry_lock(path)
     if pypi.is_pylock_name(name):
         return "pypi", lambda: pypi.read_pylock(path)
+    if name == composer.COMPOSER_LOCKFILE:
+        return "composer", lambda: composer.read_lock(path)
+    if name == "installed.json" and path.parent.name == "composer":
+        return "composer", lambda: composer.read_installed(path)
     if path.suffix.lower() in _REQUIREMENTS_SUFFIXES:
         return "pypi", lambda: pypi.read_requirements(path)
     raise ReaderError(
-        f"Cannot tell what {path} is. Pass an npm or Python lockfile (package-lock.json, "
-        "pnpm-lock.yaml, yarn.lock, uv.lock, poetry.lock, pylock.toml) or a pip "
-        "requirements file ending in .txt or .in."
+        f"Cannot tell what {path} is. Pass an npm, Python, or Composer lockfile "
+        "(package-lock.json, pnpm-lock.yaml, yarn.lock, uv.lock, poetry.lock, pylock.toml, "
+        "composer.lock) or a pip requirements file ending in .txt or .in."
     )
 
 
@@ -96,7 +107,9 @@ def collect(
     discovered in *paths*. A path that is a file is treated like ``--lockfile``.
     A file whose format cannot be told raises ReaderError.
     """
-    found: dict[AuditFormat, FormatInputs] = {kind: FormatInputs() for kind in options.formats}
+    found: dict[AuditFormat, FormatInputs] = {
+        kind: FormatInputs(requested=options.explicit_formats) for kind in options.formats
+    }
     explicit = [*lockfiles, *(path for path in paths if path.is_file())]
     folders = [path for path in paths if not path.is_file()]
     from_lockfiles: set[AuditFormat] = set()
@@ -105,6 +118,7 @@ def collect(
         if lockfile_kind not in found:
             continue
         from_lockfiles.add(lockfile_kind)
+        found[lockfile_kind].requested = True
         _read_into(found[lockfile_kind], read)
     remaining: tuple[AuditFormat, ...] = tuple(
         item for item in options.formats if item not in from_lockfiles
@@ -120,6 +134,8 @@ def collect(
             for kind in remaining:
                 if kind == "npm":
                     _read_npm(directory, found["npm"], options, top=top)
+                elif kind == "composer":
+                    _read_composer(directory, found["composer"], options, top=top)
                 else:
                     _read_pypi(directory, found["pypi"], options, read_environments, top=top)
     return found
@@ -215,6 +231,29 @@ def _read_npm(directory: Path, inputs: FormatInputs, options: Options, *, top: b
             f"{directory} has no npm lockfile and no node_modules. Lock the project "
             "(npm install --package-lock-only, pnpm install --lockfile-only, or "
             "yarn install --mode=update-lockfile) or install it, then run the audit again."
+        )
+
+
+# ── Composer ──
+
+
+def _read_composer(directory: Path, inputs: FormatInputs, options: Options, *, top: bool) -> None:
+    lock = directory / composer.COMPOSER_LOCKFILE
+    if not options.env and lock.is_file():
+        if top or not composer.is_installed_package(directory):
+            _read_into(inputs, lambda: composer.read_lock(lock))
+        return
+    if not top:
+        return
+    installed = composer.installed_file(directory)
+    if installed is not None:
+        _read_into(inputs, lambda: composer.read_installed(installed, directory))
+    elif options.explicit_formats:
+        inputs.errors.append(
+            f"--env: {directory} has no installed Composer packages. Install the project first."
+            if options.env
+            else f"{directory} has no composer.lock and no installed packages. Lock the project "
+            "(composer update --no-install) or install it, then run the audit again."
         )
 
 

@@ -9,6 +9,7 @@ import typer
 from ... import output
 from ...account.commands import ensure_active_account, resolve_account
 from ...client import ApiClient
+from ..formats import OPTIONAL_FORMATS, joined
 from . import inputs as inputs_mod
 from .model import AUDIT_FORMATS, AuditFormat, ReaderError
 from .report import (
@@ -20,7 +21,7 @@ from .report import (
     render,
 )
 from .sbom import read_cyclonedx
-from .service import merge_packages, resolve_targets, run_audits
+from .service import merge_packages, repositories_with, resolve_targets, run_audits
 
 
 if TYPE_CHECKING:
@@ -44,7 +45,10 @@ def audit(
         help="Repository to audit every format against, or mirror for its own format, instead of the `rvs art select` choices.",
     ),
     kinds: list[str] | None = typer.Option(
-        None, "--format", "-f", help="Audit only these formats: npm | pypi. Repeat or use commas."
+        None,
+        "--format",
+        "-f",
+        help=f"Audit only these formats: {' | '.join(AUDIT_FORMATS)}. Repeat or use commas.",
     ),
     lockfiles: list[Path] | None = typer.Option(
         None,
@@ -52,7 +56,9 @@ def audit(
         help="Read this lockfile or requirements file (*.txt, *.in); repeatable. Its format is not discovered.",
     ),
     sbom: Path | None = typer.Option(
-        None, "--sbom", help="Audit the npm and PyPI components of a CycloneDX JSON SBOM instead."
+        None,
+        "--sbom",
+        help="Audit the npm, PyPI, and Composer components of a CycloneDX JSON SBOM instead.",
     ),
     env: bool = typer.Option(
         False, "--env", help="Audit installed packages even when a lockfile exists."
@@ -82,7 +88,7 @@ def audit(
     ),
     profile: str | None = typer.Option(None, "--profile", "-p"),
 ) -> None:
-    """Audit a project's npm and PyPI dependencies against the selected repositories.
+    """Audit a project's npm, PyPI, and Composer dependencies against the selected repositories.
 
     Reads lockfiles, installed packages, or a CycloneDX SBOM and sends only package names and versions.
 
@@ -119,14 +125,14 @@ def audit(
                     len(result.packages) + len(result.not_from_registry) + len(result.not_pinned)
                 )
         found = {
-            kind: inputs_mod.FormatInputs(results=[result])
+            kind: inputs_mod.FormatInputs(results=[result], requested=bool(kinds))
             for kind, result in listed.items()
             if kind in formats
         }
         if not found:
             others = ", ".join(f"{kind} {count}" for kind, count in sorted(not_audited.items()))
             output.fatal(
-                f"Nothing to audit: {sbom} has no {' or '.join(formats)} components"
+                f"Nothing to audit: {sbom} has no {joined(formats, 'or')} components"
                 + (f" (it has: {others})." if others else "."),
                 exit_code=EXIT_INCOMPLETE,
             )
@@ -150,7 +156,18 @@ def audit(
     reports = [_format_report(kind, found[kind], omitted_kinds) for kind in found]
     pending = [report for report in reports if report.packages]
     if pending:
-        _audit(pending, target=target, account=account, profile=profile)
+        maybe_unused: set[AuditFormat] = {
+            kind
+            for kind, value in found.items()
+            if kind in OPTIONAL_FORMATS and not value.requested and len(found) > 1
+        }
+        for unused in _audit(
+            pending, maybe_unused, target=target, account=account, profile=profile
+        ):
+            reports.remove(unused)
+            not_audited[unused.format] += (
+                len(unused.packages) + len(unused.not_from_registry) + len(unused.not_pinned)
+            )
     status = exit_status(reports, fail_on)
     render(reports, not_audited=not_audited, status=status)
     raise typer.Exit(status)
@@ -163,7 +180,8 @@ def _audit_formats(kinds: list[str] | None) -> tuple[AuditFormat, ...]:
             item = item.strip()
             if item not in AUDIT_FORMATS:
                 output.fatal(
-                    f"rvs art audit reads npm and pypi projects, not '{item}'.", exit_code=2
+                    f"rvs art audit reads {joined(AUDIT_FORMATS)} projects, not '{item}'.",
+                    exit_code=2,
                 )
             if item not in requested:
                 requested.append(cast("AuditFormat", item))
@@ -202,8 +220,18 @@ def _format_report(
 
 
 def _audit(
-    reports: list[FormatReport], *, target: str | None, account: str | None, profile: str | None
-) -> None:
+    reports: list[FormatReport],
+    maybe_unused: set[AuditFormat],
+    *,
+    target: str | None,
+    account: str | None,
+    profile: str | None,
+) -> list[FormatReport]:
+    """Fill in *reports*, and return those that say nothing about this account.
+
+    Not every account has every format. One of *maybe_unused* that was only discovered in the
+    project fails nobody's audit while the account has no repository of that format.
+    """
     try:
         account_ref = str(resolve_account(account, profile)["ref"]) if account else None
         profile_name, selected = ensure_active_account(profile, account_ref)
@@ -222,8 +250,16 @@ def _audit(
             raise SystemExit(EXIT_INCOMPLETE) from exc
         raise
     lanes: list[tuple[AuditFormat, LaneTarget, list]] = []
+    unused: list[FormatReport] = []
     for report in reports:
         report.target = targets.get(report.format)
+        if (
+            report.format in errors
+            and report.format in maybe_unused
+            and not repositories_with(client, selected.account_ref, report.format)
+        ):
+            unused.append(report)
+            continue
         if report.format in errors:
             report.errors.append(errors[report.format])
             continue
@@ -234,20 +270,21 @@ def _audit(
         )
         lanes.append((report.format, report.target, report.packages))
     if not lanes:
-        return
+        return unused
     outcomes = run_audits(client, lanes)
     for report in reports:
         outcome = outcomes.get(report.format)
         if outcome is not None:
             report.result = outcome.result
             report.errors.extend(outcome.errors)
+    return unused
 
 
 def _nothing_to_audit(roots: list[Path], formats: tuple[AuditFormat, ...]) -> None:
     folders = [root for root in roots if root.is_dir()]
     below = [path for root in folders for path in inputs_mod.lockfiles_below(root)]
     where = ", ".join(str(root) for root in roots)
-    kinds = " or ".join(formats)
+    kinds = joined(formats, "or")
     message = f"Nothing to audit: no {kinds} lockfile or installed packages in {where}."
     if below:
         message += (

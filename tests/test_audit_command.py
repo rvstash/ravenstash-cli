@@ -639,7 +639,7 @@ def test_an_sbom_without_npm_or_pypi_components_exits_2(project, monkeypatch, tm
     client = _use(monkeypatch, _FakeClient())
     result = _invoke("art", "audit", "--sbom", str(bom))
     assert result.exit_code == 2
-    assert "has no npm or pypi components (it has: maven 1)" in _flat(result.output)
+    assert "has no npm, pypi, or composer components (it has: maven 1)" in _flat(result.output)
     assert client.posts == []
 
 

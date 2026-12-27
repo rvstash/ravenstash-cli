@@ -69,7 +69,9 @@ class LaneTarget:
 
 def normalized_name(kind: AuditFormat, name: str) -> str:
     """Normalize a name per ecosystem; npm names are case-sensitive and kept."""
-    return canonicalize_name(name) if kind == "pypi" else name.strip()
+    if kind == "pypi":
+        return canonicalize_name(name)
+    return name.strip().lower() if kind == "composer" else name.strip()
 
 
 def merge_packages(kind: AuditFormat, packages: Iterable[Package]) -> list[Package]:
@@ -104,19 +106,23 @@ def _any_scope(item: Package) -> bool:
 # ── targets ──
 
 
+def repositories_with(client: ApiClient, account_ref: str, kind: AuditFormat) -> list[str]:
+    """Name the account's repositories that have the format; none when that cannot be read."""
+    try:
+        repositories = collection_all(
+            client, artifacts_path("repositories"), {"account_ref": account_ref, "format": kind}
+        )
+        return sorted(repository_target_name(item) for item in repositories)
+    except ApiError, httpx.HTTPError, KeyError, TypeError, ValueError:
+        return []
+
+
 def _no_selection_message(client: ApiClient, account_ref: str, kind: AuditFormat) -> str:
     message = (
         f"No {kind} repository or mirror is selected, and audits use no default. "
         f"Run `rvs art select NAMESPACE/REPOSITORY --format {kind}`, or pass --target."
     )
-    try:
-        repositories = collection_all(
-            client, artifacts_path("repositories"), {"account_ref": account_ref, "format": kind}
-        )
-        names = sorted(repository_target_name(item) for item in repositories)
-    except ApiError, httpx.HTTPError, KeyError, TypeError, ValueError:
-        return message
-    if names:
+    if names := repositories_with(client, account_ref, kind):
         shown = ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
         message += f" Repositories with the {kind} format: {shown}."
     return message

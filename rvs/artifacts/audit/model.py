@@ -9,8 +9,8 @@ if TYPE_CHECKING:
     from collections.abc import Hashable, Iterable, Mapping
 
 
-AuditFormat = Literal["npm", "pypi"]
-AUDIT_FORMATS: tuple[AuditFormat, ...] = ("npm", "pypi")
+AuditFormat = Literal["npm", "pypi", "composer"]
+AUDIT_FORMATS: tuple[AuditFormat, ...] = ("npm", "pypi", "composer")
 
 
 class ReaderError(ValueError):
