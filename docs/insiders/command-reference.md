@@ -762,13 +762,39 @@ A server names the addresses of these formats only when they are open there. For
 
 | Command | What it does |
 | --- | --- |
-| `rvs cargo`, `rvs dotnet`, `rvs go`, `rvs composer` | Will run the tool with the selected repository or mirror. **Not in this build:** each stops with a message, before it asks for a credential. |
+| `rvs go ARGS…` | Runs your `go` with the selected repository or mirror as its only module proxy. See [Go](#go). |
+| `rvs cargo`, `rvs dotnet`, `rvs composer` | Will run the tool with the selected repository or mirror. **Not in this build:** each stops with a message, before it asks for a credential. |
 | `rvs art endpoint --format FORMAT` | Prints the address as the tool reads it: `sparse+https://…/` for Cargo, `…/index.json` for NuGet, and the plain address for Go and Composer. |
 | `rvs art native config cargo\|dotnet\|go\|composer` | Prints how to set up the tool without the wrapper. |
 | `rvs art package yank`, `unyank` | Also yank a Cargo version, and unlist or list a NuGet version. `--format` is needed only when the repository has several of `pypi`, `cargo`, and `nuget`; `--reason` is for `pypi` only. For Go and Composer, the command says what to publish instead: a `retract` line in `go.mod`, or `abandoned` in `composer.json`. |
-| `rvs art package publish PATH --version VERSION` | Will publish a Go module or a Composer package, whose own tools cannot. **Not in this build:** it stops with a message, and sends nothing. |
+| `rvs art package publish PATH --version VERSION` | Publishes a Go module, whose own tool cannot. Composer packages will follow. **Not in this build:** for them it stops with a message, and sends nothing. |
 
 `rvs art package publish` takes a directory or a ZIP file, and finds the format from `go.mod` or `composer.json`; `--format` decides when both are there. It checks the package first, then shows its name, version, target, size, and number of files, and asks; `--yes` skips the question. The upload carries the SHA-256 of the file, so repeating a command that was interrupted does no harm: a version that is already there with the same content counts as published. With `--json`, the result names the `target`, `format`, `package`, `version`, `sha256`, `size`, and `file_count`, and `result` is `published` or `already_published`.
+
+### Go
+
+`rvs go` runs your `go` with your arguments unchanged. For that one process it sets:
+
+| Variable | Value |
+| --- | --- |
+| `GOPROXY` | The address of the target, alone. Go never goes on to another proxy or to a Git server, so a version that the target withholds stays withheld. |
+| `GONOPROXY` | `none`. With a `GOPRIVATE` that names your modules, Go would otherwise not ask the target for them. |
+| `NETRC` | A temporary file with the short-lived credential, beside the entries of your own file. |
+| `GOAUTH` | Only when yours does not read that file (Go 1.24 or later): `netrc` goes in front of it. |
+
+`GOPRIVATE`, `GONOSUMDB`, `GOSUMDB`, and `GOTOOLCHAIN` stay as you have them, and `--rvs-native-config isolate` also ignores what `go env -w` saved. A Go toolchain that a `go.mod` asks for comes from the target too: that needs the official Go source behind it.
+
+Go looks up modules that are new to `go.sum` in a public checksum database, which does not know private ones. Name yours once, with `go env -w GONOSUMDB='corp.example/*'`. When `rvs go get`, `install`, `mod`, or `work` fails and nothing is named, `rvs` prints this command.
+
+`version`, `env`, `fmt`, `clean`, `help`, `bug`, `telemetry`, and the parts of `go mod` and `go work` that only edit a file need no target. `run`, `test`, `generate`, and `tool` run code of modules, so their credential has the shortest life. `rvs` warns below Go 1.21.
+
+`rvs art package publish DIRECTORY --version v1.2.3` packs the module as the `go` command does it:
+
+- In a Git work tree, only files that Git tracks, as they are in the directory. The question says when there are uncommitted changes or untracked files.
+- No symbolic links, nested modules, or vendored packages. A module below the top of its repository without a `LICENSE` gets the one from the top.
+- For a clean checkout of a tag, the checksums are the ones that Go calculates from the Git server itself. After the upload, `rvs` prints the two lines that `go.sum` will have.
+
+The version is the tag without the directory of a nested module (`v0.1.0` for `nested/v0.1.0`), and it has to fit the path: `v2.0.0` needs a path that ends in `/v2`. `PATH` may also be the ZIP file of a module, with every file below `MODULE@VERSION/`. It is sent unchanged. One from `git archive` has entries for directories, which Go does not accept: `zip -d lib.zip '*/'` removes them.
 
 ## CI sign-in additions
 
