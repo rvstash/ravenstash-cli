@@ -32,8 +32,10 @@ if TYPE_CHECKING:
     from .common import PackageOperation, RegistryRoute
 
 
-# The registry of a run whose project has no name for the target.
-_REGISTRY = "ravenstash-target"
+# The name that every setup of Ravenstash gives the registry, and so what a `Cargo.toml` says.
+_REGISTRY = "ravenstash"
+# For a project that already uses that name for another address.
+_OTHER_REGISTRY = "ravenstash-target"
 _CONFIG_NAMES = ("config", "config.toml")
 _VALUE_OPTIONS = frozenset({"--color", "--config", "--explain", "-C", "-Z"})
 _YANK_VALUE_OPTIONS = frozenset({"--index", "--registry", "--token", "--vers", "--version"})
@@ -128,7 +130,8 @@ class Cargo(NativeAdapter):
             _ = route.publish_url
         registries = _registries(env)
         name = next(
-            (name for name, index in registries.items() if index == route.read_url), _REGISTRY
+            (name for name, index in registries.items() if index == route.read_url),
+            _OTHER_REGISTRY if _REGISTRY in registries else _REGISTRY,
         )
         file = temp_dir / "cargo.toml"
         # Only a file or an option can replace a source; no variable does.

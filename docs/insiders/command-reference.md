@@ -776,8 +776,9 @@ A server names the addresses of these formats only when they are open there. For
 
 `rvs cargo` runs your `cargo` with your arguments. For that one run, the target takes the place of crates.io: `rvs` adds `--config` with a temporary file that names it, and puts the short-lived credential in the environment of that process only. `Cargo.toml` and `Cargo.lock` keep naming crates.io, so the project also builds without Ravenstash.
 
-- The target is called `ravenstash-target` in what Cargo prints. When a `.cargo/config.toml` of the project already has a registry with the address of the target, `rvs` uses the name it has there, so `publish = ["ravenstash"]` in `Cargo.toml` works.
-- The other registries of the configuration that are on your Ravenstash server get a credential of their own to read with. A private crate should name its registry in `Cargo.toml` (`cargo add NAME --registry ravenstash`): a build that does not know Ravenstash then never looks for it on crates.io.
+- For Cargo, the target is the registry `ravenstash`. Name it for each private crate, with `rvs cargo add NAME --registry ravenstash`: a build that does not know Ravenstash then never looks for that crate on crates.io. The project needs no `.cargo/config.toml` for this.
+- When a `.cargo/config.toml` of the project has a registry with the address of the target, `rvs` uses the name it has there. When it has a `ravenstash` with another address, that one stays, and the target is `ravenstash-target`.
+- The other registries of the configuration that are on your Ravenstash server get a credential of their own to read with.
 - `publish`, `yank`, `info`, `search`, `owner`, and `login` always use the target, in place of a `--registry` or `--index` of yours.
 - Before a publish, `rvs` shows each crate with its version, and asks. It asks before a yank too, and not before `yank --undo`. `--rvs-yes` skips both questions.
 - `rvs cargo clippy` and `rvs cargo nextest` work. Cargo does not tell other programs, such as `cargo deny`, about the target; `rvs` says so. For them, write the configuration that `rvs art native config cargo` prints.
