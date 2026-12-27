@@ -764,7 +764,8 @@ A server names the addresses of these formats only when they are open there. For
 | --- | --- |
 | `rvs go ARGS…` | Runs your `go` with the selected repository or mirror as its only module proxy. See [Go](#go). |
 | `rvs cargo ARGS…` | Runs your `cargo` with the selected repository or mirror in the place of crates.io. See [Cargo](#cargo). |
-| `rvs dotnet`, `rvs composer` | Will run the tool with the selected repository or mirror. **Not in this build:** each stops with a message, before it asks for a credential. |
+| `rvs dotnet ARGS…` | Runs your `dotnet` with the selected repository or mirror as its only package source. See [.NET](#net). |
+| `rvs composer` | Will run the tool with the selected repository or mirror. **Not in this build:** it stops with a message, before it asks for a credential. |
 | `rvs art endpoint --format FORMAT` | Prints the address as the tool reads it: `sparse+https://…/` for Cargo, `…/index.json` for NuGet, and the plain address for Go and Composer. |
 | `rvs art native config cargo\|dotnet\|go\|composer` | Prints how to set up the tool without the wrapper. |
 | `rvs art package yank`, `unyank` | Also yank a Cargo version, and unlist or list a NuGet version. `--format` is needed only when the repository has several of `pypi`, `cargo`, and `nuget`; `--reason` is for `pypi` only. For Go and Composer, the command says what to publish instead: a `retract` line in `go.mod`, or `abandoned` in `composer.json`. |
@@ -787,6 +788,21 @@ A server names the addresses of these formats only when they are open there. For
 - `--rvs-native-config isolate` starts with an empty `CARGO_HOME`: no configuration or credential of yours, and an empty download cache. `cargo install` still puts programs in your own. Cargo also reads `.cargo/config.toml` in every directory above the project, so a project below your home directory still gets the one in `~/.cargo`; `rvs` says so.
 
 `rvs` warns below Cargo 1.74.
+
+### .NET
+
+`rvs dotnet` runs your `dotnet` with your arguments. For that one run, the target takes the place of every source of your NuGet configuration, nuget.org included: `rvs` writes a temporary `nuget.config`, names it in `RestoreConfigFile`, and puts the short-lived credential in the environment of that process only. Project files, lock files, and your `nuget.config` files stay as they are.
+
+- The other settings of your files stay: the proxy, the package folders, trusted signers, and `auditSources` with their credentials. When none of your files names an audit source and nuget.org was one of your sources, nuget.org stays the source of known vulnerabilities, which only gives a list. `--rvs-native-config isolate` reads none of your files.
+- `rvs` names the other sources that it leaves out. A package that only they have is not found: attach that source to the repository, or run `dotnet` itself. A `--source` of yours has no effect. `--add-source`, and `RestoreSources` or `RestoreAdditionalProjectSources` in a project, still count, and `rvs` warns about them.
+- `rvs dotnet nuget push out/*.nupkg` shows the ID and version of each package, and asks. `rvs dotnet nuget delete ID VERSION` asks too, and unlists the version: new projects no longer find it, and a project that names exactly this version still gets it. `--rvs-yes` skips both questions. A package over 16 MiB needs NuGet 7.6, which is in .NET SDK 10.0.300.
+- `dotnet tool`, `dotnet workload`, `dotnet package search`, and `dotnet new install` get the target too. `dotnet new install` works with a repository, not with a private mirror, because it needs a search. `dotnet package update` cannot use the target, so `rvs` stops; `rvs dotnet add package NAME` takes the newest version.
+- `clean`, `sln`, `nuget locals`, `add reference`, `remove package`, `tool run`, and a command with `--no-restore` or `--no-build` need no target. A new project is restored, so `new` needs one.
+- Only `restore`, `new`, `add package` and the other `package` commands, `tool install`, `tool restore`, `tool update`, `workload`, and `nuget` get the longer credential. All others may run your code, which can read the environment. A restore reads the project files, and these can run code too.
+- NuGet does not tell you that a version is withheld. When the version you name is not there, it takes the next higher one with the warning `NU1603`, or `NU1601` while it writes a lock file. Commit `packages.lock.json`, restore with `--locked-mode`, and make both warnings errors: `<WarningsAsErrors>$(WarningsAsErrors);NU1601;NU1603</WarningsAsErrors>`.
+- A package that is in the global packages folder already is used without asking the target.
+
+`rvs` warns below .NET SDK 8.0.100.
 
 ### Go
 

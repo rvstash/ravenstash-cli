@@ -626,6 +626,15 @@ def test_ctrl_c_during_an_update_install_still_restores_the_previous_release(
     assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGINT, text
 
 
+def test_a_program_can_start_in_another_directory(tmp_path: Path) -> None:
+    code = "import pathlib; pathlib.Path('here').touch()"
+    status = subprocesses.spawn_and_wait(
+        [sys.executable, "-c", code], dict(os.environ), directory=tmp_path
+    )
+    assert status.succeeded
+    assert (tmp_path / "here").exists()
+
+
 @POSIX
 def test_pid_1_waits_for_its_own_child_and_exits_128_plus_n(tmp_path: Path) -> None:
     code = textwrap.dedent(

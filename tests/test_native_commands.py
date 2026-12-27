@@ -254,7 +254,7 @@ def _capture_run(
     calls: list[dict[str, Any]],
     hook: Callable[[list[str], dict[str, str]], None] | None = None,
 ) -> None:
-    def fake_spawn(cmd: list[str], env: dict[str, str]) -> ChildStatus:
+    def fake_spawn(cmd: list[str], env: dict[str, str], **_: object) -> ChildStatus:
         assert "RVS_TOKEN" not in env
         if hook:
             hook(cmd, env)
@@ -500,7 +500,9 @@ def test_native_npm_unpublish_mints_delete_authority_and_explains_refusals(
 
     monkeypatch.setattr(_FakeApi, "post", recording_post)
 
-    monkeypatch.setattr(native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=1))
+    monkeypatch.setattr(
+        native_runner, "spawn_and_wait", lambda cmd, env, **_: ChildStatus(exit_code=1)
+    )
 
     result = runner.invoke(
         app,
@@ -1849,7 +1851,9 @@ def test_pnpm_unpublish_explains_trash_and_refusals(monkeypatch: Any, tmp_path: 
     _isolate_config(monkeypatch, tmp_path)
     _mock_native_tools(monkeypatch)
 
-    monkeypatch.setattr(native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=1))
+    monkeypatch.setattr(
+        native_runner, "spawn_and_wait", lambda cmd, env, **_: ChildStatus(exit_code=1)
+    )
 
     result = runner.invoke(
         app, ["pnpm", "--rvs-target", "staging/repo-npm", "unpublish", "demo", "--force"]
@@ -2516,7 +2520,7 @@ def _failing_run(
     monkeypatch.setattr(_FakeApi, "get_once", get_once, raising=False)
 
     monkeypatch.setattr(
-        native_runner, "spawn_and_wait", lambda cmd, env: ChildStatus(exit_code=returncode)
+        native_runner, "spawn_and_wait", lambda cmd, env, **_: ChildStatus(exit_code=returncode)
     )
     return reads
 

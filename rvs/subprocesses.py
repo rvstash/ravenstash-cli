@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, NoReturn
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+    from pathlib import Path
 
 
 _WINDOWS = os.name == "nt"
@@ -287,10 +288,13 @@ def _on_search_path(program: str, env: Mapping[str, str] | Mapping[bytes, bytes]
 
 
 def _start(
-    argv: Sequence[str], env: Mapping[str, str] | Mapping[bytes, bytes], stdout: int | None = None
+    argv: Sequence[str],
+    env: Mapping[str, str] | Mapping[bytes, bytes],
+    stdout: int | None = None,
+    directory: Path | None = None,
 ) -> subprocess.Popen[bytes]:
     try:
-        return subprocess.Popen(list(argv), env=dict(env), stdout=stdout)
+        return subprocess.Popen(list(argv), env=dict(env), stdout=stdout, cwd=directory)
     except OSError as exc:
         program = argv[0] if argv else ""
         error = _spawn_error(exc, program)
@@ -316,16 +320,18 @@ def spawn_and_wait(
     env: Mapping[str, str] | Mapping[bytes, bytes],
     *,
     stdout: int | None = None,
+    directory: Path | None = None,
 ) -> ChildStatus:
     """Start *argv*, wait for it with the signal rules above, and return its status.
 
     *env* is text, or on POSIX bytes (see `child_environment_bytes`). The program
-    writes to rvs's own standard output, or to the file descriptor *stdout*. A
-    program that cannot be started raises `SpawnError`. It never exits: callers
-    clean up, print their hints, then call `exit_like`.
+    writes to rvs's own standard output, or to the file descriptor *stdout*, and
+    starts in *directory*, if there is one. A program that cannot be started raises
+    `SpawnError`. It never exits: callers clean up, print their hints, then call
+    `exit_like`.
     """
     if _WINDOWS:
-        return _spawn_and_wait_windows(argv, env, stdout)
+        return _spawn_and_wait_windows(argv, env, stdout, directory)
     process: subprocess.Popen[bytes] | None = None
     pending: list[int] = []
     as_init = os.getpid() == 1
@@ -349,7 +355,7 @@ def spawn_and_wait(
             _send(process, signum, as_init=as_init)
 
     with _SignalHandlers((*_TERMINAL_SIGNALS, *_FORWARDED_SIGNALS), relay):
-        process = _start(argv, env, stdout)
+        process = _start(argv, env, stdout, directory)
         for signum in pending:
             _send(process, signum, as_init=as_init)
         returncode = _wait_as_init(process) if as_init else process.wait()
@@ -357,12 +363,15 @@ def spawn_and_wait(
 
 
 def _spawn_and_wait_windows(
-    argv: Sequence[str], env: Mapping[str, str] | Mapping[bytes, bytes], stdout: int | None
+    argv: Sequence[str],
+    env: Mapping[str, str] | Mapping[bytes, bytes],
+    stdout: int | None,
+    directory: Path | None,
 ) -> ChildStatus:
     # The console delivers Ctrl-C and Ctrl-Break to every process attached to
     # it, so rvs only has to survive them while the child decides.
     with _SignalHandlers(_signals("SIGINT", "SIGBREAK"), lambda _signum, _frame: None):
-        process = _start(argv, env, stdout)
+        process = _start(argv, env, stdout, directory)
         returncode = process.wait()
     return ChildStatus(exit_code=returncode)
 

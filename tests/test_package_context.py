@@ -381,7 +381,7 @@ def test_native_wrapper_uses_selected_cache_and_one_shot_does_not_mutate_it(
     monkeypatch.setattr(
         native_runner,
         "spawn_and_wait",
-        lambda cmd, env: calls.append((cmd, env.copy())) or ChildStatus(exit_code=0),
+        lambda cmd, env, **_: calls.append((cmd, env.copy())) or ChildStatus(exit_code=0),
     )
 
     result = runner.invoke(

@@ -159,6 +159,8 @@ class ExecutionPlan:
     native_command: tuple[str, ...]
     route: RegistryRoute | None = None
     publishing: bool = False
+    # None is the directory of rvs itself.
+    directory: Path | None = None
 
 
 def normalize_policy(value: str) -> ConfigPolicy:
@@ -185,7 +187,7 @@ def run_status(
         if targeted:
             warn_if_old(adapter.advisory, list(plan.native_command))
             adapter.before_run(argv)
-        status = spawn_and_wait(plan.cmd, plan.env)
+        status = spawn_and_wait(plan.cmd, plan.env, directory=plan.directory)
         if status.exit_code and targeted:
             # A tool killed by a signal was interrupted, not refused: no hints.
             adapter.after_failure(argv)
@@ -299,6 +301,7 @@ def _build_plan(
         native_command=tuple(command_prefix),
         route=route,
         publishing="publish" in operations,
+        directory=adapter.run_directory(argv, temp_dir),
     )
 
 

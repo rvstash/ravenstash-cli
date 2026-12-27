@@ -206,7 +206,7 @@ def capture_pip(monkeypatch) -> list[list[str]]:
     monkeypatch.setattr(
         native_runner,
         "spawn_and_wait",
-        lambda cmd, env: calls.append(cmd) or ChildStatus(exit_code=0),
+        lambda cmd, env, **_: calls.append(cmd) or ChildStatus(exit_code=0),
     )
     return calls
 

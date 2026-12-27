@@ -250,7 +250,7 @@ def test_recipe_files_parse(found) -> None:
 # ── commands ──────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("tool", sorted(set(TOOLS.values()) - {"cargo", "go"}))
+@pytest.mark.parametrize("tool", sorted(set(TOOLS.values()) - {"cargo", "dotnet", "go"}))
 def test_a_tool_without_an_adapter_stops_before_a_credential_exists(
     monkeypatch, tmp_path, tool: str
 ) -> None:

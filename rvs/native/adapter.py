@@ -73,6 +73,11 @@ class NativeAdapter:
         """Print advisories that need the resolved executable, before the run."""
         del argv, command
 
+    def run_directory(self, argv: list[str], temp_dir: Path) -> Path | None:
+        """Return the directory the tool runs in, when it is not the current one."""
+        del argv, temp_dir
+        return None
+
     def before_run(self, argv: list[str]) -> None:
         del argv
 
