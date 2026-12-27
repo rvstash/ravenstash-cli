@@ -754,6 +754,22 @@ Names that load code or redirect tools, such as `LD_PRELOAD`, `NODE_OPTIONS`, `P
 | `rvs secrets project create NAME` | Creates a project with `dev`, `staging`, and `prod`. It needs an `rvs auth login` session. |
 | `rvs secrets environment list` | Lists a project's environments, which of them are protected, how those treat the command line, and your access to each. `create SLUG` adds one (`--tier`, `--name`, `--position`); a production environment starts protected. |
 
+## Cargo, NuGet, Go, and Composer repositories
+
+`rvs art` works with four more package formats: `cargo`, `nuget`, `go`, and `composer`. They are in private beta: only an account with access can create a repository or a private mirror of these formats, and `rvs --help` does not list their commands. Everything that takes `--format` takes the new names, and `rvs status` lists a format of these only when the account has a target for it.
+
+A server names the addresses of these formats only when they are open there. For the others, `rvs` takes the address of PyPI and puts the name of the format in its place, after it has checked that npm's address follows the same rule. A profile saved by an older `rvs` keeps working, without a new sign-in.
+
+| Command | What it does |
+| --- | --- |
+| `rvs cargo`, `rvs dotnet`, `rvs go`, `rvs composer` | Will run the tool with the selected repository or mirror. **Not in this build:** each stops with a message, before it asks for a credential. |
+| `rvs art endpoint --format FORMAT` | Prints the address as the tool reads it: `sparse+https://…/` for Cargo, `…/index.json` for NuGet, and the plain address for Go and Composer. |
+| `rvs art native config cargo\|dotnet\|go\|composer` | Prints how to set up the tool without the wrapper. |
+| `rvs art package yank`, `unyank` | Also yank a Cargo version, and unlist or list a NuGet version. `--format` is needed only when the repository has several of `pypi`, `cargo`, and `nuget`; `--reason` is for `pypi` only. For Go and Composer, the command says what to publish instead: a `retract` line in `go.mod`, or `abandoned` in `composer.json`. |
+| `rvs art package publish PATH --version VERSION` | Will publish a Go module or a Composer package, whose own tools cannot. **Not in this build:** it stops with a message, and sends nothing. |
+
+`rvs art package publish` takes a directory or a ZIP file, and finds the format from `go.mod` or `composer.json`; `--format` decides when both are there. It checks the package first, then shows its name, version, target, size, and number of files, and asks; `--yes` skips the question. The upload carries the SHA-256 of the file, so repeating a command that was interrupted does no harm: a version that is already there with the same content counts as published. With `--json`, the result names the `target`, `format`, `package`, `version`, `sha256`, `size`, and `file_count`, and `result` is `published` or `already_published`.
+
 ## CI sign-in additions
 
 These rules extend [CI sign-in](../command-reference.md#ci-sign-in) of the main command reference.
@@ -860,3 +876,4 @@ Under **`PreToolUse` on the Bash tool**, the credential guard also denies:
 
   It also denies `rvs ci secret set` with a value on the command line, `gh`'s `--body` included, and `rvs code api` with a value for one of these secrets. Every other `rvs secrets` change, `rvs ci secret set` and `delete`, any other change of such a secret, or of the repositories that get it, with `rvs code api`, and `run --allow-env` ask the user to confirm, unless the plugin's `secrets_change_confirmation` option (environment variable `CLAUDE_PLUGIN_OPTION_SECRETS_CHANGE_CONFIRMATION`) is `off`. Commands that only read metadata, such as `list` (of `rvs ci secret` too), `get` without `--plain`, `history`, `status`, and `example-env`, pass, and so does `run` with a plain program.
 - **Git sign-in advice, in every mode:** when a `git` command names an HTTPS address on a Git host and git would not run `git-credential-rvs` for it there, the hook adds context asking the agent to have the user run `rvs auth setup-git`. It reads only the local git configuration, from the agent's working directory. Plain `git` commands are otherwise left alone.
+- **Cargo, .NET, Go, and Composer:** the hook treats `cargo`, `dotnet`, `go`, and `composer` commands that fetch packages as it treats `npm install`, but only for a format in use: one that an account of the profile has a target for, or whose addresses the server names. For anyone else these commands are left alone. Offline and vendored commands (`--offline`, `--no-restore`, `-mod=vendor`, `GOPROXY=off`) are always left alone. `php composer.phar` and `./composer.phar` get advice only, because `rvs composer` runs the Composer on `PATH`. The credential guard covers the four wrappers as it does `rvs npm`.
