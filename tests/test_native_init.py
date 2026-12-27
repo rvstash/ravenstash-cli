@@ -652,7 +652,7 @@ def _wrapper_setup(monkeypatch, tmp_path, *, selected: bool = True) -> tuple[Pat
     monkeypatch.setattr(native_runner, "registry_context", fake_context)
     calls: list[dict] = []
 
-    def fake_spawn(cmd, env):
+    def fake_spawn(cmd, env, **_):
         calls.append({"cmd": cmd, "env": dict(env)})
         return ChildStatus(exit_code=0)
 
