@@ -213,6 +213,8 @@ def warn_additional_sources(
         )
         for note in adapter.source_notes():
             output.warn(note)
+        if adapter.lockfile_advice and locked_outside:
+            output.note(adapter.lockfile_advice)
 
 
 # Public registries whose lockfile addresses `rvs art native init` moves.

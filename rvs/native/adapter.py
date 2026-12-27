@@ -29,6 +29,8 @@ class NativeAdapter:
     env_prefixes: ClassVar[tuple[str, ...]] = ()
     # Project files searched upward from the project directory for other sources.
     project_files: ClassVar[tuple[str, ...]] = ()
+    # What to do about a lockfile that names addresses outside the target.
+    lockfile_advice: ClassVar[str] = ""
 
     @property
     def advisory(self) -> str:

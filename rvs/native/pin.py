@@ -6,7 +6,8 @@ source, in the configuration file its package tool already reads:
 - uv: the `default = true` index (or the legacy `index-url`) of the nearest
   `uv.toml`, or of the nearest `pyproject.toml` that has a `[tool.uv]` table,
   searched from the workspace root as uv does;
-- npm and pnpm: the `registry=` line of the project `.npmrc`.
+- npm and pnpm: the `registry=` line of the project `.npmrc`;
+- Composer: the first Ravenstash address among the `repositories` of `composer.json`.
 
 The address alone identifies the target. Ravenstash serves three address
 shapes below the profile's own registry hosts, the same ones `rvs art endpoint`
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
     from ..config import PackageRegistryEndpoints
 
 
-PinFamily = Literal["uv", "npm"]
+PinFamily = Literal["uv", "npm", "composer"]
 PinTargetType = Literal["repository", "official_cache", "custom_cache"]
 
 # The last path segment of a format's read address below the target's root.
