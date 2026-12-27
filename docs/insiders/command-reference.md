@@ -765,11 +765,12 @@ A server names the addresses of these formats only when they are open there. For
 | `rvs go ARGS…` | Runs your `go` with the selected repository or mirror as its only module proxy. See [Go](#go). |
 | `rvs cargo ARGS…` | Runs your `cargo` with the selected repository or mirror in the place of crates.io. See [Cargo](#cargo). |
 | `rvs dotnet ARGS…` | Runs your `dotnet` with the selected repository or mirror as its only package source. See [.NET](#net). |
-| `rvs composer` | Will run the tool with the selected repository or mirror. **Not in this build:** it stops with a message, before it asks for a credential. |
+| `rvs composer ARGS…` | Runs your `composer` with the selected repository or mirror in the place of packagist.org. See [Composer](#composer). |
 | `rvs art endpoint --format FORMAT` | Prints the address as the tool reads it: `sparse+https://…/` for Cargo, `…/index.json` for NuGet, and the plain address for Go and Composer. |
 | `rvs art native config cargo\|dotnet\|go\|composer` | Prints how to set up the tool without the wrapper. |
 | `rvs art package yank`, `unyank` | Also yank a Cargo version, and unlist or list a NuGet version. `--format` is needed only when the repository has several of `pypi`, `cargo`, and `nuget`; `--reason` is for `pypi` only. For Go and Composer, the command says what to publish instead: a `retract` line in `go.mod`, or `abandoned` in `composer.json`. |
-| `rvs art package publish PATH --version VERSION` | Publishes a Go module, whose own tool cannot. Composer packages will follow. **Not in this build:** for them it stops with a message, and sends nothing. |
+| `rvs art package publish PATH --version VERSION` | Publishes a Go module or a Composer package, whose own tools cannot. |
+| `rvs art audit` | Also reads `composer.lock`, or the packages that Composer installed. See [Composer](#composer). |
 
 `rvs art package publish` takes a directory or a ZIP file, and finds the format from `go.mod` or `composer.json`; `--format` decides when both are there. It checks the package first, then shows its name, version, target, size, and number of files, and asks; `--yes` skips the question. The upload carries the SHA-256 of the file, so repeating a command that was interrupted does no harm: a version that is already there with the same content counts as published. With `--json`, the result names the `target`, `format`, `package`, `version`, `sha256`, `size`, and `file_count`, and `result` is `published` or `already_published`.
 
@@ -828,6 +829,26 @@ Go looks up modules that are new to `go.sum` in a public checksum database, whic
 - For a clean checkout of a tag, the checksums are the ones that Go calculates from the Git server itself. After the upload, `rvs` prints the two lines that `go.sum` will have.
 
 The version is the tag without the directory of a nested module (`v0.1.0` for `nested/v0.1.0`), and it has to fit the path: `v2.0.0` needs a path that ends in `/v2`. `PATH` may also be the ZIP file of a module, with every file below `MODULE@VERSION/`. It is sent unchanged. One from `git archive` has entries for directories, which Go does not accept: `zip -d lib.zip '*/'` removes them.
+
+### Composer
+
+`rvs composer` runs your `composer` with your arguments unchanged. For that one run, the target takes the place of packagist.org: `rvs` gives Composer a temporary home directory whose `config.json` names the target before your own repositories, and puts the short-lived credential in `COMPOSER_AUTH` of that process only. `composer.json` stays as it is.
+
+- Your own `config.json`, `auth.json`, and the plugins that you installed with `composer global` still count, and the download cache is yours. Your other credentials in `COMPOSER_AUTH` stay. `--rvs-native-config isolate` uses none of these files.
+- The repositories in `composer.json` come before the target, as Composer orders them, and `rvs` warns about those outside of it. `--rvs-native-config` cannot remove them.
+- When `composer.json` names a Ravenstash repository or private mirror, that one is the target, without a selection. Composer sends one credential to each host, so a second repository of your Ravenstash server in the same `composer.json` cannot be read; `rvs` says so. Make it an upstream of the first one.
+- `composer.lock` has the download address of every package, and Composer uses it. When it names other servers, `rvs` warns. `rvs composer update --lock` replaces the addresses with those of the target, and keeps every version.
+- `rvs composer global …` works on your own global packages, with the target.
+- `config`, `init`, `search`, `validate`, `dump-autoload`, `licenses`, `check-platform-reqs`, `clear-cache`, `self-update`, and `archive` of the project itself need no target. `search` asks packagist.org, because only it has a search.
+- Plugins and scripts can read the environment. So the credential has the shortest life. It is the longer one only for commands that run no code: `audit`, `browse`, `depends`, `diagnose`, `fund`, `outdated`, `prohibits`, and `show`.
+- A version that the target withholds is not in its list. Composer prints the reason, and takes the newest version that it may.
+- Ravenstash has releases only. A `dev-main` or `2.x-dev` needs its own repository in `composer.json`.
+
+`rvs` warns below Composer 2.2.
+
+`rvs art package publish DIRECTORY --version 1.2.0` lets `composer archive` pack the package, so `archive.exclude` in `composer.json` and `export-ignore` in `.gitattributes` count. In a Git work tree, what Git does not track then stays out, such as `.env` and `vendor`, and the question says so. The files get the time of the commit, so a second run for the same commit gives the same archive. Without `--version`, the version comes from `composer.json`. `PATH` may also be a ZIP file with `composer.json` at its top or in its only directory. It is sent unchanged, and needs no `composer` on this computer.
+
+`rvs art audit` reads the exact versions in `composer.lock`, or in `vendor/composer/installed.json` without a lockfile or with `--env`, and the Composer components of an SBOM. Branches and local paths are listed and not sent. An account without a Composer repository is audited as before: packages of a `composer.lock` that was only found in the folder are counted as not audited. `--format composer` or `--lockfile composer.lock` asks for them.
 
 ## CI sign-in additions
 
