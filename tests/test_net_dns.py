@@ -11,6 +11,7 @@ from rvs.net.dns import parse_record, parse_route
 POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX programs")
 NETWORKS = "/v0/net/networks"
 DNS = f"{NETWORKS}/{NETWORK_REF}/dns"
+META = "/v0/net/meta"
 
 
 def dns_settings(**overrides):
@@ -128,6 +129,48 @@ def test_get_without_resolvers_keeps_each_devices_own(net_env) -> None:
     assert result.exit_code == 0, result.output
     assert "none (each device's own)" in result.stdout
     assert "change it once" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("fields", "shown"),
+    [
+        ({"https_certificates": True, "https_certificates_available": True}, "on"),
+        ({"https_certificates": False, "https_certificates_available": True}, "off"),
+        (
+            {"https_certificates": False, "https_certificates_available": False},
+            "off (not available yet)",
+        ),
+        (
+            {"https_certificates": True, "https_certificates_available": False},
+            "on (this server gives out none now)",
+        ),
+        (
+            {
+                "https_certificates": True,
+                "https_certificates_available": True,
+                "enabled": False,
+            },
+            "on (needs Private Networks DNS)",
+        ),
+    ],
+)
+def test_get_says_whether_https_certificates_are_on(net_env, fields, shown) -> None:
+    net_env.add("GET", DNS, json=dns_settings(**fields))
+
+    result = net_env.invoke("dns", "get", "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    (line,) = [line for line in result.stdout.splitlines() if "HTTPS certificates" in line]
+    assert line.split("HTTPS certificates")[1].strip() == shown
+
+
+def test_get_from_a_server_without_https_certificates_says_nothing_about_them(net_env) -> None:
+    net_env.add("GET", DNS, json=dns_settings())
+
+    result = net_env.invoke("dns", "get", "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert "HTTPS" not in result.output
 
 
 # ── labels ───────────────────────────────────────────────────────────────────
@@ -253,6 +296,180 @@ def test_set_usage_errors_send_nothing(net_env, arguments, message) -> None:
     assert result.exit_code == 2, result.output
     assert message in result.stderr
     assert not net_env.requests()
+
+
+# ── set --https ──────────────────────────────────────────────────────────────
+
+
+def _https(net_env, *, on: bool, available: bool = True, **fields) -> None:
+    """A server that offers HTTPS certificates, and the network's stored choice."""
+    net_env.add("GET", META, json={"features": ["networks", "https_certificates"]})
+    net_env.add(
+        "GET",
+        DNS,
+        json=dns_settings(https_certificates=on, https_certificates_available=available, **fields),
+    )
+
+
+def _https_changed(net_env, *, on: bool) -> None:
+    net_env.add(
+        "PATCH",
+        DNS,
+        json=dns_settings(https_certificates=on, https_certificates_available=True, version=5),
+    )
+
+
+PUBLIC_NAMES = (
+    "Names become public.",
+    "public logs, for good",
+    "laptop.amber-falcon.net.example",
+    "Rename a device first",
+    "does not remove a name from the logs",
+)
+
+
+def _said(result) -> str:
+    return " ".join(result.stderr.split())
+
+
+def test_set_https_says_that_names_become_public_and_asks(net_env) -> None:
+    net_env.interactive()
+    _https(net_env, on=False)
+    _https_changed(net_env, on=True)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--https", input="y\n")
+
+    assert result.exit_code == 0, result.output
+    for text in PUBLIC_NAMES:
+        assert text in _said(result), text
+    assert "Turn on HTTPS certificates?" in result.stderr
+    # Only the choice itself: every other setting stays as it is.
+    assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "https_certificates": True}
+
+
+def test_set_https_with_yes_still_says_that_names_become_public(net_env) -> None:
+    _https(net_env, on=False)
+    _https_changed(net_env, on=True)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--https", "--yes")
+
+    assert result.exit_code == 0, result.output
+    for text in PUBLIC_NAMES:
+        assert text in _said(result), text
+    assert "Turn on HTTPS certificates?" not in result.stderr
+    assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "https_certificates": True}
+
+
+def test_set_https_names_the_label_that_the_same_command_sets(net_env) -> None:
+    _https(net_env, on=False)
+    _https_changed(net_env, on=True)
+
+    result = net_env.invoke(
+        "dns", "set", "--network", NETWORK_REF, "--https", "--label", "quiet-harbor", "--yes"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "laptop.quiet-harbor.net.example" in _said(result)
+
+
+def test_set_no_https_says_what_stops_and_asks(net_env) -> None:
+    net_env.interactive()
+    _https(net_env, on=True)
+    _https_changed(net_env, on=False)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--no-https", input="y\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Everything served over HTTPS in this network stops at once." in _said(result)
+    assert "Turn off HTTPS certificates?" in result.stderr
+    assert "Names become public" not in result.stderr
+    assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "https_certificates": False}
+
+
+@pytest.mark.parametrize(("option", "stored"), [("--https", False), ("--no-https", True)])
+def test_a_no_changes_nothing_not_even_the_other_options(net_env, option, stored) -> None:
+    net_env.interactive()
+    _https(net_env, on=stored)
+
+    result = net_env.invoke(
+        "dns", "set", "--network", NETWORK_REF, option, "--disable", input="n\n"
+    )
+
+    assert result.exit_code == 1
+    assert not net_env.requests("PATCH")
+
+
+@pytest.mark.parametrize(("option", "stored"), [("--https", False), ("--no-https", True)])
+def test_https_without_a_terminal_needs_yes(net_env, option, stored) -> None:
+    _https(net_env, on=stored)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, option, root_json=True)
+
+    assert result.exit_code == 1
+    assert _envelope(result)["code"] == "ConfirmationRequired"
+    assert "--yes" in _envelope(result)["message"]
+    assert not net_env.requests("PATCH")
+
+
+@pytest.mark.parametrize(("option", "stored"), [("--https", True), ("--no-https", False)])
+def test_https_that_is_already_so_asks_nothing(net_env, option, stored) -> None:
+    _https(net_env, on=stored)
+    _https_changed(net_env, on=stored)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, option)
+
+    assert result.exit_code == 0, result.output
+    assert "Names become public" not in result.stderr
+    assert "stops at once" not in result.stderr
+
+
+@pytest.mark.parametrize("meta", [{"features": ["networks"]}, {}])
+@pytest.mark.parametrize("option", ["--https", "--no-https"])
+def test_a_server_without_https_certificates_is_sent_nothing(net_env, option, meta) -> None:
+    net_env.add("GET", META, json=meta)
+
+    result = net_env.invoke(
+        "dns", "set", "--network", NETWORK_REF, option, "--disable", "--yes", root_json=True
+    )
+
+    assert result.exit_code == 1
+    envelope = _envelope(result)
+    assert envelope["code"] == "FeatureNotEnabled"
+    assert "does not offer HTTPS certificates" in envelope["message"]
+    assert not net_env.requests("PATCH")
+
+
+def test_other_changes_do_not_ask_the_server_for_its_features(net_env) -> None:
+    net_env.add("GET", DNS, json=dns_settings())
+    net_env.add("PATCH", DNS, json=dns_settings(enabled=False, version=5))
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable")
+
+    assert result.exit_code == 0, result.output
+    assert not net_env.requests("GET", META)
+    assert "https_certificates" not in net_env.write_json("PATCH", DNS)
+
+
+def test_https_that_the_server_does_not_give_out_yet_is_not_asked_about(net_env) -> None:
+    net_env.interactive()
+    _https(net_env, on=False, available=False)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--https", input="y\n")
+
+    assert result.exit_code == 1
+    assert "HTTPS certificates are not available on this server yet." in _said(result)
+    assert "Names become public" not in result.stderr
+    assert not net_env.requests("PATCH")
+
+
+def test_https_turns_off_on_a_server_that_gives_out_none_any_more(net_env) -> None:
+    _https(net_env, on=True, available=False)
+    _https_changed(net_env, on=False)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--no-https", "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "https_certificates": False}
 
 
 # ── Refusals ─────────────────────────────────────────────────────────────────

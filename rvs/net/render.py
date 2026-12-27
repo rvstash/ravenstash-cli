@@ -186,6 +186,7 @@ def device_view(device: dict[str, Any]) -> None:
             "Last seen": "now" if device.get("online") else _when(device.get("last_seen_at")),
             "Added": _when(device.get("created_at")),
             **_device_routes(device),
+            **_device_certificates(device),
         }
     )
 
@@ -207,6 +208,20 @@ def _device_routes(device: dict[str, Any]) -> dict[str, str]:
     if "peer_relay" in device:
         pairs["Peer relay"] = _on_off(device.get("peer_relay"))
     return pairs
+
+
+def _device_certificates(device: dict[str, Any]) -> dict[str, str]:
+    """The names a device asked HTTPS certificates for; nothing when it never asked.
+
+    "Asked", not "issued": the certificate goes from its issuer to the device,
+    past Ravenstash.
+    """
+    names = []
+    for item in device.get("certificate_names") or []:
+        first, last = _when(item.get("first_requested_at")), _when(item.get("last_requested_at"))
+        dates = f"asked {first}" if first == last else f"first asked {first}, last asked {last}"
+        names.append(f"{_text(item.get('name'))} ({dates})")
+    return {"Certificates": "; ".join(names)} if names else {}
 
 
 def exit_node_in_use(device: dict[str, Any]) -> str:
@@ -288,6 +303,20 @@ def _dns_label(settings: dict[str, Any]) -> str:
     return f"{text} (changed {changed})" if changed else text
 
 
+def _https_certificates(settings: dict[str, Any]) -> dict[str, str]:
+    """Whether devices can get HTTPS certificates; nothing from a server without them."""
+    if "https_certificates" not in settings:
+        return {}
+    chosen = bool(settings.get("https_certificates"))
+    if settings.get("https_certificates_available") is False:
+        text = "on (this server gives out none now)" if chosen else "off (not available yet)"
+    elif chosen and not settings.get("enabled"):
+        text = "on (needs Private Networks DNS)"
+    else:
+        text = _on_off(chosen)
+    return {"HTTPS certificates": text}
+
+
 def dns_view(settings: dict[str, Any]) -> None:
     """A network's Private Networks DNS settings, then its split DNS routes and extra records."""
     enabled = bool(settings.get("enabled"))
@@ -306,6 +335,7 @@ def dns_view(settings: dict[str, Any]) -> None:
             ),
             "Label": _dns_label(settings),
             "Device names": f"DEVICE.{_text(settings.get('domain'))}",
+            **_https_certificates(settings),
             "Override local DNS": _on_off(settings.get("override_local_dns")),
             "Resolvers": resolver_text,
             "Search domains": ", ".join(str(item) for item in settings.get("search_domains") or []),

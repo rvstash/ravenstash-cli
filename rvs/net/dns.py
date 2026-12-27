@@ -6,9 +6,11 @@ shows a network's Private Networks DNS settings and ``set`` changes them through
 the Ravenstash API: any role in the network reads them, Network Admins change
 them. ``set`` reads the settings first and
 sends the version it read, so the server refuses the change
-(``DnsVersionConflict``) when someone changed them in between. ``labels`` lists
-free labels for the one label change. ``status`` runs ``rvs-net dns status``
-with every argument unchanged and needs no sign-in.
+(``DnsVersionConflict``) when someone changed them in between. With ``--https`` or
+``--no-https`` it also checks that the server offers HTTPS certificates, says what
+the change means, and asks. ``labels`` lists free labels for the one label
+change. ``status`` runs ``rvs-net dns status`` with every argument unchanged and
+needs no sign-in.
 """
 
 from typing import Any
@@ -16,22 +18,33 @@ from typing import Any
 import typer
 
 from .. import output
-from ..code.cli import CodeTyper
+from ..code.cli import CodeTyper, confirm, yes_option
 from ..identity import COMMAND
 from . import client_program, render
 from .context import (
+    Context,
     account_option,
     context,
     json_option,
     label,
+    net_path,
     network_option,
     network_path,
     profile_option,
     resolve_network,
     write,
 )
-from .errors import UsageError, net_command
+from .errors import (
+    FEATURE_NOT_ENABLED,
+    HTTPS_CERTIFICATES_UNAVAILABLE,
+    CodeError,
+    UsageError,
+    net_command,
+)
 
+
+# The feature of Private Networks (``GET /v0/net/meta``) behind --https and --no-https.
+HTTPS_CERTIFICATES = "https_certificates"
 
 app = CodeTyper(
     name="dns",
@@ -76,6 +89,51 @@ def _list_change(
         payload[key] = []
     elif values:
         payload[key] = values
+
+
+def require_https_certificates(net: Context) -> None:
+    """Stop with ``FeatureNotEnabled`` when the server does not know HTTPS certificates."""
+    meta = net.client.get(net_path("meta")).json()
+    features = meta.get("features") if isinstance(meta, dict) else None
+    if not isinstance(features, list) or HTTPS_CERTIFICATES not in features:
+        raise CodeError(
+            "This Ravenstash server does not offer HTTPS certificates for private networks. "
+            "Nothing was changed.",
+            code=FEATURE_NOT_ENABLED,
+            details={"feature": HTTPS_CERTIFICATES},
+        )
+
+
+def confirm_https_change(
+    settings: dict[str, Any], turn_on: bool, *, new_label: str | None, yes: bool
+) -> None:
+    """Say what turning HTTPS certificates on or off means, then ask; no change, no question.
+
+    A server that gives out no certificates yet refuses to turn them on, so
+    nobody is asked about names that would not become public.
+    """
+    if turn_on == bool(settings.get("https_certificates")):
+        return
+    if not turn_on:
+        output.note(
+            "Everything served over HTTPS in this network stops at once. Certificates are not "
+            "taken back. They end by themselves, after four months at the latest."
+        )
+        confirm("Turn off HTTPS certificates?", yes=yes, what="Turning off HTTPS certificates")
+        return
+    if settings.get("https_certificates_available") is False:
+        raise CodeError(
+            "HTTPS certificates are not available on this server yet.",
+            code=HTTPS_CERTIFICATES_UNAVAILABLE,
+        )
+    label_now, _, parent = str(settings.get("domain")).partition(".")
+    output.note(
+        "Names become public. Every HTTPS certificate is listed in public logs, for good. The "
+        "list shows the device's name and this network's name, such as "
+        f"laptop.{new_label or label_now}.{parent}. It shows no address. Rename a device first if "
+        "its name says too much. Turning this off later does not remove a name from the logs."
+    )
+    confirm("Turn on HTTPS certificates?", yes=yes, what="Turning on HTTPS certificates")
 
 
 @app.command("get")
@@ -185,6 +243,16 @@ def dns_set(
         metavar="LABEL",
         help=f"New network label, from `{COMMAND} net dns labels`. A network's label changes once.",
     ),
+    https: bool | None = typer.Option(
+        None,
+        "--https/--no-https",
+        help=(
+            "Whether devices can get an HTTPS certificate for their own name. The names of "
+            "devices with a certificate become public, for good."
+        ),
+        show_default=False,
+    ),
+    yes: bool = yes_option("Skip the question of --https and --no-https."),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
@@ -201,6 +269,8 @@ def dns_set(
         payload["enabled"] = enabled
     if override_local_dns is not None:
         payload["override_local_dns"] = override_local_dns
+    if https is not None:
+        payload["https_certificates"] = https
     _list_change("resolver", resolvers, clear_resolvers, payload, "resolvers")
     _list_change(
         "route", [parse_route(item) for item in routes or []], clear_routes, payload, "routes"
@@ -216,16 +286,21 @@ def dns_set(
     if not payload:
         raise UsageError(
             "Nothing to change: pass --enable or --disable, --override-local-dns, --resolver, "
-            "--route, --search-domain, --record, a --clear-... option, or --label."
+            "--route, --search-domain, --record, a --clear-... option, --label, --https, or "
+            "--no-https."
         )
     as_json = render.use_json(json_output)
     net = context(profile, account)
     target = resolve_network(net, network, fetch=False)
+    if https is not None:
+        require_https_certificates(net)
     current = net.client.get(dns_path(target["ref"])).json()
     version = current.get("version") if isinstance(current, dict) else None
     if not isinstance(version, int) or isinstance(version, bool):
         raise ValueError("the Private Networks DNS settings have no version")
     payload["expected_version"] = version
+    if https is not None:
+        confirm_https_change(current, https, new_label=new_label, yes=yes)
     changed = write(net, "PATCH", dns_path(target["ref"]), payload)
     if as_json:
         render.print_json(changed)

@@ -231,6 +231,46 @@ def test_device_get_shows_the_owner_and_key_expiry(net_env) -> None:
     assert "2027-07-01" in result.stdout
 
 
+def test_device_get_shows_the_names_it_asked_certificates_for(net_env) -> None:
+    net_env.add(
+        "GET",
+        f"{NETWORK}/devices/{DEVICE_REF}",
+        json=device(
+            certificate_names=[
+                {
+                    "name": "laptop.corp.example",
+                    "first_requested_at": "2026-12-27T10:00:00Z",
+                    "last_requested_at": "2027-02-24T11:00:00Z",
+                },
+                {
+                    "name": "old-name.corp.example",
+                    "first_requested_at": "2026-12-20T09:00:00Z",
+                    "last_requested_at": "2026-12-20T09:00:00Z",
+                },
+            ]
+        ),
+    )
+
+    result = net_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    shown = " ".join(result.stdout.split())
+    assert (
+        "laptop.corp.example (first asked 2026-12-27 10:00 UTC, last asked 2027-02-24 11:00 UTC)"
+    ) in shown
+    assert "old-name.corp.example (asked 2026-12-20 09:00 UTC)" in shown
+
+
+@pytest.mark.parametrize("fields", [{}, {"certificate_names": []}])
+def test_device_get_without_certificates_has_no_line_for_them(net_env, fields) -> None:
+    net_env.add("GET", f"{NETWORK}/devices/{DEVICE_REF}", json=device(**fields))
+
+    result = net_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert "Certificates" not in result.stdout
+
+
 def test_network_get_defaults_to_the_only_network(net_env) -> None:
     net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
 
