@@ -763,13 +763,29 @@ A server names the addresses of these formats only when they are open there. For
 | Command | What it does |
 | --- | --- |
 | `rvs go ARGS…` | Runs your `go` with the selected repository or mirror as its only module proxy. See [Go](#go). |
-| `rvs cargo`, `rvs dotnet`, `rvs composer` | Will run the tool with the selected repository or mirror. **Not in this build:** each stops with a message, before it asks for a credential. |
+| `rvs cargo ARGS…` | Runs your `cargo` with the selected repository or mirror in the place of crates.io. See [Cargo](#cargo). |
+| `rvs dotnet`, `rvs composer` | Will run the tool with the selected repository or mirror. **Not in this build:** each stops with a message, before it asks for a credential. |
 | `rvs art endpoint --format FORMAT` | Prints the address as the tool reads it: `sparse+https://…/` for Cargo, `…/index.json` for NuGet, and the plain address for Go and Composer. |
 | `rvs art native config cargo\|dotnet\|go\|composer` | Prints how to set up the tool without the wrapper. |
 | `rvs art package yank`, `unyank` | Also yank a Cargo version, and unlist or list a NuGet version. `--format` is needed only when the repository has several of `pypi`, `cargo`, and `nuget`; `--reason` is for `pypi` only. For Go and Composer, the command says what to publish instead: a `retract` line in `go.mod`, or `abandoned` in `composer.json`. |
 | `rvs art package publish PATH --version VERSION` | Publishes a Go module, whose own tool cannot. Composer packages will follow. **Not in this build:** for them it stops with a message, and sends nothing. |
 
 `rvs art package publish` takes a directory or a ZIP file, and finds the format from `go.mod` or `composer.json`; `--format` decides when both are there. It checks the package first, then shows its name, version, target, size, and number of files, and asks; `--yes` skips the question. The upload carries the SHA-256 of the file, so repeating a command that was interrupted does no harm: a version that is already there with the same content counts as published. With `--json`, the result names the `target`, `format`, `package`, `version`, `sha256`, `size`, and `file_count`, and `result` is `published` or `already_published`.
+
+### Cargo
+
+`rvs cargo` runs your `cargo` with your arguments. For that one run, the target takes the place of crates.io: `rvs` adds `--config` with a temporary file that names it, and puts the short-lived credential in the environment of that process only. `Cargo.toml` and `Cargo.lock` keep naming crates.io, so the project also builds without Ravenstash.
+
+- The target is called `rvs-target` in what Cargo prints. When a `.cargo/config.toml` of the project already has a registry with the address of the target, `rvs` uses the name it has there, so `publish = ["ravenstash"]` in `Cargo.toml` works.
+- The other registries of the configuration that are on your Ravenstash server get a credential of their own to read with. A private crate should name its registry in `Cargo.toml` (`cargo add NAME --registry ravenstash`): a build that does not know Ravenstash then never looks for it on crates.io.
+- `publish`, `yank`, `info`, `search`, `owner`, and `login` always use the target, in place of a `--registry` or `--index` of yours.
+- Before a publish, `rvs` shows each crate with its version, and asks. It asks before a yank too, and not before `yank --undo`. `--rvs-yes` skips both questions.
+- `rvs cargo clippy` and `rvs cargo nextest` work. Cargo does not tell other programs, such as `cargo deny`, about the target; `rvs` says so. For them, write the configuration that `rvs art native config cargo` prints.
+- `new`, `init`, `clean`, `fmt`, `help`, and the other commands that ask no registry need no target.
+- A build runs the build scripts of its crates, and they can read the environment. So their credential has the shortest life. It is the longer one only for commands that run no code: `add`, `fetch`, `generate-lockfile`, `info`, `metadata`, `remove`, `search`, `tree`, `update`, `vendor`, and `yank`.
+- `--rvs-native-config isolate` starts with an empty `CARGO_HOME`: no configuration or credential of yours, and an empty download cache. `cargo install` still puts programs in your own. Cargo also reads `.cargo/config.toml` in every directory above the project, so a project below your home directory still gets the one in `~/.cargo`; `rvs` says so.
+
+`rvs` warns below Cargo 1.74.
 
 ### Go
 

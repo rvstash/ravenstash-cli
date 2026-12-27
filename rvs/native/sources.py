@@ -179,7 +179,7 @@ def warn_additional_sources(
 
     # Compare repository paths as well as hosts. Never print credentials, query
     # strings, or token-bearing paths (including third-party entitlement URLs).
-    from ..artifacts.routing import native_root_url
+    from ..artifacts.routing import CARGO_SPARSE_PREFIX, native_root_url
 
     roots = [
         native_root_url(url, route.native_path)
@@ -190,9 +190,9 @@ def warn_additional_sources(
         # The project's own pin is not an additional source: a run that uses
         # another target has already said so, and npm gets its credential.
         roots.append(route.pin_root)
-    # Nor are the Ravenstash registries the project names for a scope, which
-    # npm reaches with their own credential.
-    roots.extend(url for url, _token in route.scoped_tokens)
+    # Nor are the other Ravenstash registries the project names, which the tool
+    # reaches with their own credential.
+    roots.extend(url.removeprefix(CARGO_SPARSE_PREFIX) for url, _token in route.scoped_tokens)
     outside = {_host(url) for url in _outside_urls(texts, roots)}
     locked_outside = _outside_urls(locked, roots)
     movable = _init_moves(adapter, route, locked_outside)
