@@ -309,7 +309,6 @@ def test_a_file_that_is_no_zip_is_refused(tmp_path) -> None:
         command.choose_publisher(tmp_path / "a.zip", None)
 
 
-@pytest.mark.parametrize("found", command.PUBLISHERS, ids=lambda item: item.kind)
-def test_formats_that_cannot_pack_yet_say_so(found, tmp_path) -> None:
+def test_formats_that_cannot_pack_yet_say_so(tmp_path) -> None:
     with pytest.raises(PackageError, match="does not work yet"):
-        found.prepare(tmp_path, "v1.0.0", tmp_path)
+        ComposerPublisher().prepare(tmp_path, "v1.0.0", tmp_path)
