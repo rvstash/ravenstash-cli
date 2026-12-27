@@ -18,6 +18,31 @@ class SessionProbe:
     store: str | None = None
 
 
+def formats_in_use() -> frozenset[str]:
+    """Return the optional formats that the current profile uses on this machine.
+
+    A format counts when an account of the profile has a target selected for it, or when
+    the server named its addresses, which it does only for an account that has the format.
+    """
+    try:
+        from .. import config as cfg_mod
+        from ..auth import migrations
+
+        if migrations.upgrade_pending() or not cfg_mod.CONFIG_FILE.exists():
+            return frozenset()
+        cfg = cfg_mod.load()
+        profile = cfg.active_profile(cfg_mod.current_profile_name(cfg))
+        selected = {kind for item in profile.accounts.values() for kind in item.selected_targets}
+        return frozenset(
+            kind
+            for kind in cfg_mod.OPTIONAL_PACKAGE_FORMATS
+            if kind in selected or profile.native_registries.named(kind) is not None
+        )
+    except Exception:
+        # The hook then behaves as it does without these formats.
+        return frozenset()
+
+
 def probe() -> SessionProbe:
     try:
         from .. import config as cfg_mod

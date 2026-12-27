@@ -11,10 +11,14 @@ import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from ..identity import ALL_COMMANDS, COMMAND
 from .shell import Command, ShellSyntaxError, Word, assignment_name, is_assignment, split
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection
 
 
 Action = Literal["redirect", "advise"]
@@ -437,11 +441,14 @@ class _Context:
         )
 
 
-def detect(command: Command, cwd: str | None = None) -> Invocation | None:
+def detect(
+    command: Command, cwd: str | None = None, formats: Collection[str] = ()
+) -> Invocation | None:
     """Return the package-manager invocation in *command*, if any.
 
     *cwd* resolves a relative tool path when looking for the interpreter next
-    to a pip; it is only read, never trusted for anything else.
+    to a pip; it is only read, never trusted for anything else. *formats* are the
+    optional formats in use, whose tools are detected too.
     """
     position = tool_index(command, through_secrets_run=True)
     if position is None or position >= len(command.words):
@@ -462,7 +469,7 @@ def detect(command: Command, cwd: str | None = None) -> Invocation | None:
         found = _pip(context, interpreter=interpreter, exact=verified)
     elif _PYTHON_NAME.fullmatch(name) or name == "py":
         found = _python(context)
-    elif (handler := _HANDLERS.get(name)) is not None:
+    elif (handler := _handler(name, formats)) is not None:
         found = handler(context) or _dynamic_subcommand(context)
     else:
         return None
@@ -472,6 +479,14 @@ def detect(command: Command, cwd: str | None = None) -> Invocation | None:
         if context.asks_help():
             return None
     return found
+
+
+def _handler(name: str, formats: Collection[str]) -> _Handler | None:
+    if name in _HANDLERS or not formats:
+        return _HANDLERS.get(name)
+    from . import format_tools
+
+    return format_tools.handler(name, formats)
 
 
 def _dynamic_subcommand(context: _Context) -> Invocation | None:
@@ -807,7 +822,8 @@ def _yarn(context: _Context) -> Invocation | None:
     return context.advise("yarn", _NO_WRAPPER_NOTE.format(tool="yarn"))
 
 
-_HANDLERS = {
+type _Handler = Callable[[_Context], Invocation | None]
+_HANDLERS: dict[str, _Handler] = {
     "pyproject-build": lambda context: _build(context, 0, exact=False),
     "uv": _uv,
     "uvx": _uvx,
@@ -839,8 +855,14 @@ _INSTALL_KEYWORD = re.compile(
 _MAX_NESTING = 4
 
 
-def has_install_keyword(text: str) -> bool:
-    return _INSTALL_KEYWORD.search(text) is not None
+def has_install_keyword(text: str, formats: Collection[str] = ()) -> bool:
+    if _INSTALL_KEYWORD.search(text) is not None:
+        return True
+    if not formats:
+        return False
+    from . import format_tools
+
+    return format_tools.has_keyword(text, formats)
 
 
 def _shell_string(command: Command, position: int) -> Word | bool:
@@ -914,15 +936,18 @@ def expand(commands: list[Command], depth: int = 0) -> tuple[list[Command], bool
     return found, indirect
 
 
-def analyze(text: str, cwd: str | None = None) -> Analysis:
-    """Split *text* and detect every package-manager invocation in it."""
+def analyze(text: str, cwd: str | None = None, formats: Collection[str] = ()) -> Analysis:
+    """Split *text* and detect every package-manager invocation in it.
+
+    The tools of Cargo, NuGet, Go, and Composer count only for the *formats* in use.
+    """
     try:
         script = split(text)
     except ShellSyntaxError as exc:
-        return Analysis((), (), uncertain=has_install_keyword(text), parse_error=str(exc))
+        return Analysis((), (), uncertain=has_install_keyword(text, formats), parse_error=str(exc))
     commands, indirect = expand(script.commands)
     invocations = tuple(
-        found for command in commands if (found := detect(command, cwd)) is not None
+        found for command in commands if (found := detect(command, cwd, formats)) is not None
     )
     simple = (
         len(commands) == 1
@@ -933,5 +958,5 @@ def analyze(text: str, cwd: str | None = None) -> Analysis:
         and not commands[0].nested
         and not commands[0].reserved
     )
-    uncertain = indirect and not invocations and has_install_keyword(text)
+    uncertain = indirect and not invocations and has_install_keyword(text, formats)
     return Analysis(tuple(commands), invocations, uncertain=uncertain, simple=simple)

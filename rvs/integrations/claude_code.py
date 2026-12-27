@@ -24,7 +24,7 @@ from . import detect, guard
 
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from .shell import Command
 
@@ -48,8 +48,8 @@ _NPX_NO_FETCH = (
 )
 _UNCERTAIN = (
     "Ravenstash: this command may install packages in a way the Ravenstash hook cannot read "
-    "({why}). If it installs PyPI, npm, or Maven packages, run the install directly with the "
-    "matching rvs wrapper (`rvs pip`, `rvs uv`, `rvs npm`, `rvs pnpm`, `rvs mvn`) instead."
+    "({why}). If it installs {packages} packages, run the install directly with the "
+    "matching rvs wrapper ({wrappers}) instead."
 )
 _GUARD = (
     "Ravenstash credential guard: this command was blocked because {what}. Do not look for "
@@ -139,7 +139,35 @@ def _redirect_lines(invocations: list[detect.Invocation]) -> list[str]:
     return lines
 
 
-def _advice_lines(analysis: detect.Analysis, *, redirects_as_advice: bool) -> list[str]:
+def _formats(command: str) -> frozenset[str]:
+    """Return the optional formats in use, when *command* names one of their tools."""
+    from .format_tools import has_keyword
+
+    if not has_keyword(command):
+        return frozenset()
+    from .session import formats_in_use
+
+    return formats_in_use()
+
+
+def _uncertain_line(why: str, formats: Collection[str]) -> str:
+    packages = ["PyPI", "npm", "Maven"]
+    wrappers = ["pip", "uv", "npm", "pnpm", "mvn"]
+    if formats:
+        from .format_tools import COMMANDS, LABELS
+
+        packages += [label for kind, label in LABELS.items() if kind in formats]
+        wrappers += [name for kind, name in COMMANDS.items() if kind in formats]
+    return _UNCERTAIN.format(
+        why=why,
+        packages=f"{', '.join(packages[:-1])}, or {packages[-1]}",
+        wrappers=", ".join(f"`rvs {name}`" for name in wrappers),
+    )
+
+
+def _advice_lines(
+    analysis: detect.Analysis, *, redirects_as_advice: bool, formats: Collection[str]
+) -> list[str]:
     lines: list[str] = []
     for found in analysis.invocations:
         if found.action == "advise":
@@ -150,9 +178,10 @@ def _advice_lines(analysis: detect.Analysis, *, redirects_as_advice: bool) -> li
                 f"Prefer `{found.suggestion}`."
             )
     if analysis.parse_error is not None and analysis.uncertain:
-        lines.append(_UNCERTAIN.format(why=f"the hook could not parse it: {analysis.parse_error}"))
+        why = f"the hook could not parse it: {analysis.parse_error}"
+        lines.append(_uncertain_line(why, formats))
     elif analysis.uncertain:
-        lines.append(_UNCERTAIN.format(why="shell indirection or a script"))
+        lines.append(_uncertain_line("shell indirection or a script", formats))
     return lines
 
 
@@ -169,7 +198,8 @@ def pre_tool_use(
         return None
     routing = mode(environ, stderr)
     cwd = payload.get("cwd")
-    analysis = detect.analyze(command.strip(), cwd if isinstance(cwd, str) else None)
+    formats = _formats(command)
+    analysis = detect.analyze(command.strip(), cwd if isinstance(cwd, str) else None, formats)
     redirects = [found for found in analysis.invocations if found.action == "redirect"]
 
     violations = guard.check(analysis.commands, command)
@@ -192,7 +222,7 @@ def pre_tool_use(
     if routing == "off":
         return _context(git_lines) if git_lines else None
     if routing == "advise":
-        lines = _advice_lines(analysis, redirects_as_advice=True) + git_lines
+        lines = _advice_lines(analysis, redirects_as_advice=True, formats=formats) + git_lines
         return _context(lines) if lines else None
 
     if routing == "rewrite" and len(redirects) == 1 and len(analysis.invocations) == 1:
@@ -212,10 +242,10 @@ def pre_tool_use(
 
     if redirects:
         lines = _redirect_lines(redirects)
-        lines += _advice_lines(analysis, redirects_as_advice=False)
+        lines += _advice_lines(analysis, redirects_as_advice=False, formats=formats)
         lines.append(_AFTER)
         return _deny("\n".join([*lines, *git_lines]))
-    lines = _advice_lines(analysis, redirects_as_advice=False) + git_lines
+    lines = _advice_lines(analysis, redirects_as_advice=False, formats=formats) + git_lines
     return _context(lines) if lines else None
 
 
@@ -312,7 +342,13 @@ _ROUTING_GUIDANCE = {
 _ROUTING_GUIDANCE["rewrite"] = _ROUTING_GUIDANCE["redirect"]
 
 
-def session_context(state: str, profile: str | None, store: str | None, routing: str) -> str:
+def session_context(
+    state: str,
+    profile: str | None,
+    store: str | None,
+    routing: str,
+    formats: Collection[str] = (),
+) -> str:
     guidance = _STATE_GUIDANCE.get(state, _STATE_GUIDANCE["unknown"])
     subject = f"profile '{profile}'" if profile else "the selected profile"
     lines = [
@@ -321,18 +357,23 @@ def session_context(state: str, profile: str | None, store: str | None, routing:
     ]
     if routing in _ROUTING_GUIDANCE:
         lines.append(_ROUTING_GUIDANCE[routing])
+        if formats:
+            from .format_tools import COMMANDS
+
+            names = [f"`rvs {name}`" for kind, name in COMMANDS.items() if kind in formats]
+            lines.append(f"The same holds for {', '.join(names)}.")
     return "\n".join(lines)
 
 
 def session_start(environ: Mapping[str, str], stderr: IO[str]) -> dict[str, Any]:
-    from .session import probe
+    from .session import formats_in_use, probe
 
     found = probe()
     return {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
             "additionalContext": session_context(
-                found.state, found.profile, found.store, mode(environ, stderr)
+                found.state, found.profile, found.store, mode(environ, stderr), formats_in_use()
             ),
         }
     }

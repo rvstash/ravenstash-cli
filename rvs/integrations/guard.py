@@ -84,6 +84,7 @@ _CREDENTIAL_HELPERS = {
 }
 _RVS_WRAPPERS = frozenset(
     {"pip", "uv", "twine", "python", "npm", "pnpm", "mvn", "docker", "helm", "oras"}
+    | {"cargo", "dotnet", "go", "composer"}
 )
 _STORAGE_CHANGES = frozenset({"set", "setup", "change-passphrase"})
 _EXPORTERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
@@ -136,6 +137,10 @@ _ENVIRONMENT_READS = (
     "PIP_INDEX_URL",
     "UV_INDEX",
     "_authToken",
+    "CARGO_REGISTRIES_",
+    "COMPOSER_AUTH",
+    "NuGetPackageSourceCredentials",
+    "NUGET_API_KEY",
 )
 # Text in the words of a program `rvs secrets run` starts that reads its environment.
 _RUN_ENVIRONMENT_READS = (
@@ -400,6 +405,7 @@ def _check_rvs(texts: list[str]) -> str | None:
 
 
 _YARN_VALUE_OPTIONS = frozenset({"--cwd"})
+_COMPOSER_VALUE_OPTIONS = frozenset({"-d", "--working-dir"})
 # Where the program a wrapper runs starts: after `uv run`, `npm exec`, ...
 _RUNNERS = {
     "uv": ((("run",), _UV_VALUE_OPTIONS), (("tool", "run"), _UV_VALUE_OPTIONS)),
@@ -411,6 +417,7 @@ _RUNNERS = {
     "pipenv": ((("run",), frozenset()),),
     "hatch": ((("run",), frozenset()),),
     "direnv": ((("exec",), frozenset()),),
+    "composer": ((("exec",), _COMPOSER_VALUE_OPTIONS),),
 }
 # Words a runner reads before the program: the directory of `direnv exec DIR`.
 _RUNNER_OPERANDS = {"direnv": 1}
@@ -445,12 +452,13 @@ def _runner_program(tool: str, words: list[Word], value_options: frozenset[str])
     return start if start < len(words) else None
 
 
-# Package managers that run a package.json script: `npm run NAME`, and `yarn NAME`.
+# Package managers that run a script of the project's file: `npm run NAME`, and `yarn NAME`.
 _SCRIPT_RUNNERS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "npm": (_NPM_VALUE_OPTIONS, frozenset({"run", "run-script", "rum", "urn"})),
     "pnpm": (_PNPM_VALUE_OPTIONS, frozenset({"run", "run-script"})),
     "yarn": (_YARN_VALUE_OPTIONS, frozenset({"run"})),
     "bun": (frozenset({"--cwd", "-c", "--config"}), frozenset({"run"})),
+    "composer": (_COMPOSER_VALUE_OPTIONS, frozenset({"run", "run-script"})),
 }
 
 
@@ -474,8 +482,8 @@ def _runs_environment_script(tool: str, args: list[Word]) -> bool:
     if start is None:
         return False
     if args[start].text not in runs:
-        # `yarn NAME` runs the script NAME when NAME is not a yarn command.
-        return tool == "yarn" and _environment_script(args[start].text)
+        # `yarn NAME` runs the script NAME when NAME is not a yarn command; so does Composer.
+        return tool in {"yarn", "composer"} and _environment_script(args[start].text)
     rest = args[start + 1 :]
     script = subcommand_index(rest, value_options)
     return script is not None and _environment_script(rest[script].text)
