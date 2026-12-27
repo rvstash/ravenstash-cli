@@ -10,7 +10,7 @@ from ..client import ApiClient
 from ..oci.registry import normalized_registry_host
 from ..oci.runner import _friendly_oci_root
 from .formats import FORMATS
-from .routing import CanonicalRouter
+from .routing import registry_address
 from .targets import (
     PackageFormat,
     _remote_target,
@@ -77,14 +77,7 @@ class Discovery:
                 else endpoints.mirror_base_url
             )
         )
-        router = CanonicalRouter()
-        if kind == "pypi":
-            route = router.pypi_index_url if access == "read" else router.pypi_upload_url
-        elif kind == "maven":
-            route = router.maven_repo_url if access == "read" else router.maven_upload_url
-        else:
-            route = router.npm_registry_url if access == "read" else router.npm_upload_registry_url
-        return route(base, self.native_path)
+        return registry_address(kind, base, self.native_path, publish=access == "publish")
 
     def reference(self, kind: str, operand: str | None = None) -> str:
         from ..oci.reference import qualify_reference

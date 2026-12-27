@@ -64,6 +64,30 @@ ADVISORIES: dict[str, ToolAdvisory] = {
         ("--version",),
         "Maven 3.8 and earlier are end-of-life upstream",
     ),
+    "cargo": ToolAdvisory(
+        (1, 74, 0),
+        "1.74.0",
+        ("--version",),
+        "older Cargo releases have no stable sign-in to a private registry",
+    ),
+    "dotnet": ToolAdvisory(
+        (8, 0, 100),
+        "8.0.100",
+        ("--version",),
+        "older .NET SDKs are end-of-life upstream",
+    ),
+    "go": ToolAdvisory(
+        (1, 21, 0),
+        "1.21",
+        ("version",),
+        "rvs is tested only with go 1.21 and later",
+    ),
+    "composer": ToolAdvisory(
+        (2, 2, 0),
+        "2.2",
+        ("--no-ansi", "--version"),
+        "older Composer releases are end-of-life upstream",
+    ),
     "docker": ToolAdvisory(
         (25, 0, 2),
         "25.0.2",

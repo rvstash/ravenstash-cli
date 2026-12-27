@@ -630,7 +630,7 @@ def test_package_and_mirror_commands_reject_oci_kinds() -> None:
     assert package.exit_code != 0
     assert remote.exit_code != 0
     assert "Use rvs docker, rvs helm, or rvs oras" in package.output
-    assert "--format pypi, npm, or maven" in remote.output
+    assert "--format pypi, npm, maven, cargo, nuget, go, or composer" in remote.output
 
 
 @pytest.mark.parametrize("command", [["push"], ["image", "push"]])

@@ -25,6 +25,7 @@ from ..api import (
     segment,
 )
 from ..client import ApiClient, ApiError
+from ..native import NEW_FORMAT_COMMANDS_HIDDEN
 from ..publishing import confirm_question
 from ..status import (
     account_json,
@@ -39,8 +40,16 @@ from ..status import (
 from .audit.command import audit
 from .auth_commands import app as native_auth_app
 from .evidence_commands import app as evidence_app
-from .formats import FORMATS, PACKAGE_FORMATS, flatten_formats
+from .formats import (
+    FORMAT_CHOICES,
+    FORMATS,
+    PACKAGE_FORMAT_CHOICES,
+    PACKAGE_FORMATS,
+    flatten_formats,
+    joined,
+)
 from .oci_commands import app as oci_app
+from .package_publish.command import publish as package_publish
 from .primitives import endpoint, native_app, reference
 from .targets import (
     DEFAULT_OFFICIAL_SOURCES,
@@ -97,7 +106,8 @@ _PACKAGE_TARGET_HELP = (
     "with `rvs art select`."
 )
 _PACKAGE_FORMAT_HELP = (
-    "Package format: pypi | npm | maven; needed only when the repository has more than one of them."
+    f"Package format: {PACKAGE_FORMAT_CHOICES}; needed only when the repository has more than "
+    "one of them."
 )
 _ACCOUNT_HELP = "Typed account handle (user:USERNAME or org:HANDLE) or a bare handle."
 
@@ -144,7 +154,7 @@ def _context_account_ref(profile: str | None, account: str | None) -> str | None
 
 
 _SELECT_FORMAT_HELP = (
-    "Format to select the target for: pypi | npm | maven | oci. Repeat or separate "
+    f"Format to select the target for: {FORMAT_CHOICES}. Repeat or separate "
     "with commas. Default: every format the target has."
 )
 
@@ -299,7 +309,7 @@ def target_clear(
         None,
         "--format",
         "-f",
-        help="Format to clear: pypi | npm | maven | oci. Repeat or separate with commas. "
+        help=f"Format to clear: {FORMAT_CHOICES}. Repeat or separate with commas. "
         "Default: every format.",
     ),
     account: str | None = typer.Option(None, "--account", help=_ACCOUNT_HELP),
@@ -326,15 +336,15 @@ def target_clear(
 
 def _require_kind(kind: str) -> cfg_mod.Format:
     if kind not in FORMATS:
-        output.fatal(f"Unknown format '{kind}'. Use: pypi, npm, maven, oci")
+        output.fatal(f"Unknown format '{kind}'. Use: {', '.join(FORMATS)}")
     return cast("cfg_mod.Format", kind)
 
 
 def _require_package_kind(kind: str) -> cfg_mod.Format:
     if kind not in PACKAGE_FORMATS:
         output.fatal(
-            "Package/version commands and private mirrors support only pypi, npm, "
-            "and maven. Use rvs docker, rvs helm, or rvs oras for OCI content."
+            f"Package/version commands and private mirrors support only {joined(PACKAGE_FORMATS)}. "
+            "Use rvs docker, rvs helm, or rvs oras for OCI content."
         )
     return cast("cfg_mod.Format", kind)
 
@@ -343,13 +353,29 @@ def _yes_no(value: object) -> str:
     return "yes" if value else "no"
 
 
+# Formats whose versions can be taken out of new resolutions, with the client's word
+# for it. The API calls it `yanked` for all of them.
+_UNLISTING_LABELS = {"pypi": "Yanked", "cargo": "Yanked", "nuget": "Unlisted"}
+# What to do instead, for formats that have no yank, deprecation, or tags of their own.
+_LIFECYCLE_ALTERNATIVES = {
+    "go": (
+        "Go has no yank, deprecation, or tags: publish a newer version whose go.mod "
+        "names the version in a `retract` line, or the module in a `// Deprecated:` comment."
+    ),
+    "composer": (
+        "Composer has no yank, deprecation, or tags: publish a newer version whose "
+        "composer.json sets `abandoned`."
+    ),
+}
+
+
 def _package_lifecycle_columns(
     package_format: str,
     version: dict,
 ) -> tuple[list[str], list[str]]:
     """Return the lifecycle column heading and value of a version for its format."""
-    if package_format == "pypi":
-        return ["Yanked"], [_yes_no(version.get("yanked"))]
+    if package_format in _UNLISTING_LABELS:
+        return [_UNLISTING_LABELS[package_format]], [_yes_no(version.get("yanked"))]
     if package_format == "npm":
         return ["Deprecated"], [_yes_no(version.get("deprecated"))]
     return [], []
@@ -433,45 +459,61 @@ def _package_lane(
     kind: str | None,
     profile: str | None,
     *,
-    only: str | None = None,
+    only: tuple[str, ...] = PACKAGE_FORMATS,
     operation: str | None = None,
 ) -> tuple[str, cfg_mod.Format, str]:
     """Return the repository ref, package format, and display name to act on.
 
     Without ``--target`` the target chosen with ``rvs art select`` is used. The
-    format comes from ``--format``, the only format a command supports
-    (``only``), the selection, or the repository's single package format.
+    format comes from ``--format``, the one format a command supports (``only``),
+    the selection, or the one format of the repository that the command supports.
     """
+    implied = only[0] if len(only) == 1 else None
     if kind is not None:
         _require_package_kind(kind)
-        if only is not None and kind != only:
-            output.fatal(f"{operation} is supported only for {only} packages.")
+        if kind not in only:
+            output.fatal(
+                " ".join(
+                    filter(
+                        None,
+                        (
+                            f"{operation} is supported only for {joined(only)} packages.",
+                            _LIFECYCLE_ALTERNATIVES.get(kind),
+                        ),
+                    )
+                )
+            )
     account_ref: str | None = None
     saved_kind: str | None = None
     if repo is None:
         profile_name, _ = _profile(profile or _root_package_options().get("profile"))
         account_ref = _account_ref(profile_name)
         saved, saved_kind = _selected_package_repository(
-            cfg_mod.selected_artifact_targets(profile_name, account_ref), kind or only
+            cfg_mod.selected_artifact_targets(profile_name, account_ref), kind or implied, only
         )
         repo = saved.stable_selector
     # Only an explicit --format filters the lookup, so a repository without the
     # format a command implies is reported as such rather than as not found.
     repository = _resolve_repository_entry(repo, profile, kind=kind, account_ref=account_ref)
     display = repository_target_name(repository)
-    formats = [item for item in repository_formats(repository) if item in PACKAGE_FORMATS]
-    wanted = kind or only
+    present = [item for item in repository_formats(repository) if item in PACKAGE_FORMATS]
+    formats = [item for item in present if item in only]
+    applies = f"{operation} applies only to {joined(only)} packages." if operation else ""
+    if applies and len(present) == 1 and present[0] in _LIFECYCLE_ALTERNATIVES:
+        applies += f" {_LIFECYCLE_ALTERNATIVES[present[0]]}"
+    wanted = kind or implied
     if wanted is not None:
         if wanted not in formats:
-            reason = f" {operation} applies only to {only} packages." if only else ""
-            output.fatal(f"'{display}' has no {wanted} format.{reason}")
+            output.fatal(f"'{display}' has no {wanted} format. {applies}".rstrip())
         return repository["ref"], cast("cfg_mod.Format", wanted), display
     if saved_kind in formats:
         return repository["ref"], cast("cfg_mod.Format", saved_kind), display
+    if not formats and present:
+        output.fatal(f"'{display}' has no {joined(only, 'or')} format. {applies}")
     if not formats:
         output.fatal(
-            f"'{display}' has no pypi, npm, or maven format. Use rvs docker, rvs helm, "
-            "or rvs oras for OCI content."
+            f"'{display}' has no package format ({joined(PACKAGE_FORMATS, 'or')}). "
+            "Use rvs docker, rvs helm, or rvs oras for OCI content."
         )
     if len(formats) > 1:
         output.fatal(
@@ -481,13 +523,15 @@ def _package_lane(
 
 
 def _selected_package_repository(
-    selections: dict[cfg_mod.Format, cfg_mod.ArtifactTarget], wanted: str | None
+    selections: dict[cfg_mod.Format, cfg_mod.ArtifactTarget],
+    wanted: str | None,
+    only: tuple[str, ...] = PACKAGE_FORMATS,
 ) -> tuple[cfg_mod.ArtifactTarget, str | None]:
     """Return the repository selected for package commands and its one selected format.
 
-    With a known format, that format's selection is used. Otherwise the package
-    formats selected with a repository must all use one repository; its format is
-    returned only when it is selected for exactly one package format.
+    With a known format, that format's selection is used. Otherwise the formats of
+    ``only`` selected with a repository must all use one repository; its format is
+    returned only when it is selected for exactly one of them.
     """
     if wanted is not None:
         saved = selections.get(cast("cfg_mod.Format", wanted))
@@ -497,7 +541,7 @@ def _selected_package_repository(
             )
         present = {cast("cfg_mod.Format", wanted): saved}
     else:
-        package = {kind: target for kind, target in selections.items() if kind in PACKAGE_FORMATS}
+        package = {kind: target for kind, target in selections.items() if kind in only}
         present = {
             kind: target for kind, target in package.items() if target.target_type == "repository"
         }
@@ -572,7 +616,7 @@ def repo_list(
         None,
         "--format",
         "-f",
-        help="Format: pypi | npm | maven | oci.",
+        help=f"Format: {FORMAT_CHOICES}.",
     ),
 ) -> None:
     """List repositories in the selected account's namespaces."""
@@ -945,7 +989,7 @@ def remote_create(
 ) -> None:
     """Create a Ravenstash-provided private mirror; an existing one is reused."""
     if source is None and kind not in DEFAULT_OFFICIAL_SOURCES:
-        output.fatal("Pass a SOURCE or --format pypi, npm, or maven.")
+        output.fatal(f"Pass a SOURCE or --format {joined(PACKAGE_FORMATS, 'or')}.")
     account_ref = _context_account_ref(profile, account) or _account_ref(profile)
     if kind:
         _require_package_kind(kind)
@@ -1337,6 +1381,25 @@ def package_show(
         )
 
 
+def _declared_lifecycle(details: object) -> dict[str, str | None]:
+    """Return what the author says in the package: a retracted Go version, an abandoned package."""
+    if not isinstance(details, dict):
+        return {}
+    rows: dict[str, str | None] = {}
+    if "retracted" in details:
+        rows["Retracted"] = _yes_no(details["retracted"])
+        if rationale := details.get("retract_rationale"):
+            rows["Retraction reason"] = str(rationale)
+        if deprecated := details.get("deprecated"):
+            rows["Module deprecated"] = "yes" if deprecated is True else str(deprecated)
+    if "abandoned" in details:
+        abandoned = details["abandoned"]
+        rows["Abandoned"] = (
+            f"yes, use {abandoned}" if isinstance(abandoned, str) else _yes_no(abandoned)
+        )
+    return rows
+
+
 def _print_package_version(
     repository_ref: str, name: str, package_format: str, detail: dict, files: list[dict]
 ) -> None:
@@ -1345,12 +1408,14 @@ def _print_package_version(
             json.dumps({"repository": repository_ref, "package": name, **detail, "files": files})
         )
         return
-    lifecycle: dict[str, str | None] = {}
+    lifecycle: dict[str, str | None] = _declared_lifecycle(detail.get("format_details"))
     if package_format == "pypi":
         lifecycle = {
             "Yanked": _yes_no(detail.get("yanked")),
             "Yank reason": detail.get("yanked_reason") or "",
         }
+    elif package_format in _UNLISTING_LABELS:
+        lifecycle = {_UNLISTING_LABELS[package_format]: _yes_no(detail.get("yanked"))}
     elif package_format == "npm":
         lifecycle = {
             "Deprecated": _yes_no(detail.get("deprecated")),
@@ -1393,6 +1458,16 @@ def _print_package_version(
         )
 
 
+# Where a deleted version breaks more than new installs of it.
+_DELETE_WARNINGS = {
+    "go": (
+        " A build fails if any module it uses names this version in its go.mod, also when "
+        "the build selects another one."
+    ),
+    "composer": (" `composer install` will fail for every lock file that names this version."),
+}
+
+
 @package_app.command("delete-version")
 def package_delete_version(
     account: str | None = typer.Option(None, "--account"),
@@ -1413,7 +1488,8 @@ def package_delete_version(
         typer.confirm(
             f"Move {package_format} package version {name}@{version} in '{display}' to trash? "
             "It stops being installable and this version can't be published again until "
-            "it is permanently deleted. You can restore it in the web app until then.",
+            "it is permanently deleted. You can restore it in the web app until then."
+            + _DELETE_WARNINGS.get(package_format, ""),
             abort=True,
         )
     client = _client(profile)
@@ -1442,20 +1518,36 @@ def _update_package_version(
     )
 
 
+_UNLISTING_FORMATS = tuple(_UNLISTING_LABELS)
+_UNLISTING_FORMAT_HELP = (
+    f"Package format: {' | '.join(_UNLISTING_FORMATS)}; needed only when the repository has "
+    "more than one of them."
+)
+
+
+package_app.command("publish", hidden=NEW_FORMAT_COMMANDS_HIDDEN)(package_publish)
+
+
 @package_app.command("yank")
 def package_yank(
     account: str | None = typer.Option(None, "--account"),
     name: str = typer.Argument(..., help="Package name."),
     version: str = typer.Argument(..., help="Version to yank."),
     repo: str | None = typer.Option(None, "--target", "-t", help=_PACKAGE_TARGET_HELP),
-    kind: str | None = typer.Option(None, "--format", "-f", hidden=True),
-    reason: str | None = typer.Option(None, "--reason", "-m", help="Yank reason."),
+    kind: str | None = typer.Option(None, "--format", "-f", help=_UNLISTING_FORMAT_HELP),
+    reason: str | None = typer.Option(None, "--reason", "-m", help="Yank reason (pypi only)."),
     profile: str | None = typer.Option(None, "--profile", "-p"),
 ) -> None:
-    """Mark a package version as yanked."""
+    """Mark a package version as yanked, so that new installs do not choose it.
+
+    A project that already names the version still installs it. For NuGet, this
+    unlists the version.
+    """
     repository_ref, package_format, display = _package_lane(
-        repo, kind, profile, only="pypi", operation="Yanking a package version"
+        repo, kind, profile, only=_UNLISTING_FORMATS, operation="Yanking a package version"
     )
+    if reason is not None and package_format != "pypi":
+        output.fatal(f"--reason is supported only for pypi packages, not {package_format}.")
     client = _client(profile)
     body: dict[str, object] = {"yanked": True}
     if reason is not None:
@@ -1464,7 +1556,7 @@ def package_yank(
         _update_package_version(client, repository_ref, package_format, name, version, body)
     except ApiError as exc:
         output.fatal_exception(exc)
-    output.success(f"Yanked {name}@{version} in '{display}'.")
+    output.success(f"{_UNLISTING_LABELS[package_format]} {name}@{version} in '{display}'.")
 
 
 @package_app.command("unyank")
@@ -1473,12 +1565,12 @@ def package_unyank(
     name: str = typer.Argument(..., help="Package name."),
     version: str = typer.Argument(..., help="Version to unyank."),
     repo: str | None = typer.Option(None, "--target", "-t", help=_PACKAGE_TARGET_HELP),
-    kind: str | None = typer.Option(None, "--format", "-f", hidden=True),
+    kind: str | None = typer.Option(None, "--format", "-f", help=_UNLISTING_FORMAT_HELP),
     profile: str | None = typer.Option(None, "--profile", "-p"),
 ) -> None:
-    """Make a yanked PyPI package version selectable again."""
+    """Make a yanked package version selectable again. For NuGet, this lists the version."""
     repository_ref, package_format, display = _package_lane(
-        repo, kind, profile, only="pypi", operation="Unyanking a package version"
+        repo, kind, profile, only=_UNLISTING_FORMATS, operation="Unyanking a package version"
     )
     client = _client(profile)
     try:
@@ -1487,7 +1579,8 @@ def package_unyank(
         )
     except ApiError as exc:
         output.fatal_exception(exc)
-    output.success(f"Unyanked {name}@{version} in '{display}'.")
+    verb = "Listed" if package_format == "nuget" else "Unyanked"
+    output.success(f"{verb} {name}@{version} in '{display}'.")
 
 
 @package_app.command("deprecate")
@@ -1510,7 +1603,7 @@ def package_deprecate(
     if not normalized_message:
         output.fatal("--message cannot be empty. Use undeprecate to clear the message.")
     repository_ref, package_format, display = _package_lane(
-        repo, kind, profile, only="npm", operation="Deprecating a package version"
+        repo, kind, profile, only=("npm",), operation="Deprecating a package version"
     )
     client = _client(profile)
     try:
@@ -1538,7 +1631,7 @@ def package_undeprecate(
 ) -> None:
     """Clear the warning message from an npm package version."""
     repository_ref, package_format, display = _package_lane(
-        repo, kind, profile, only="npm", operation="Undeprecating a package version"
+        repo, kind, profile, only=("npm",), operation="Undeprecating a package version"
     )
     client = _client(profile)
     try:
@@ -1569,7 +1662,7 @@ _TAG_CONFLICT_HINTS = {
 def _tag_lane(
     repo: str | None, kind: str | None, profile: str | None, operation: str
 ) -> tuple[str, cfg_mod.Format, str]:
-    return _package_lane(repo, kind, profile, only=_TAGGED_PACKAGE_FORMATS[0], operation=operation)
+    return _package_lane(repo, kind, profile, only=_TAGGED_PACKAGE_FORMATS, operation=operation)
 
 
 def _tag_error(exc: ApiError) -> str:

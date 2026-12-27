@@ -18,7 +18,7 @@ from .common import (
     positionals,
     remove_value_options,
 )
-from .pin import PinSource, npm_pin_source
+from .pin import PinSource, npm_pin_source, npm_project_root, npmrc_scoped_registries
 
 
 if TYPE_CHECKING:
@@ -238,6 +238,24 @@ def npmrc_files(env: Mapping[str, str], start: Path | None = None) -> list[Path]
     return candidates
 
 
+def npm_named_registries(
+    grammar: RegistryCommandGrammar, argv: list[str], project_dir: Path
+) -> dict[str, str]:
+    """Return the registries that the project `.npmrc` names for a scope.
+
+    `@acme:registry=` sends `@acme` packages to that registry; npm then needs its
+    credential next to the main one. A command that changes a registry needs none.
+    """
+    project = npm_project_root(project_dir)
+    npmrc = project / ".npmrc" if project is not None else None
+    if npmrc is None or not npmrc.is_file() or grammar.writes(argv):
+        return {}
+    return {
+        f"the {scope} registry the project .npmrc names": address
+        for scope, address in npmrc_scoped_registries(npmrc).items()
+    }
+
+
 def write_empty_npmrc_files(env: dict[str, str], temp_dir: Path) -> None:
     user_npmrc = temp_dir / "user.npmrc"
     global_npmrc = temp_dir / "global.npmrc"
@@ -311,6 +329,10 @@ class Npm(NativeAdapter):
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
         del argv
         return npmrc_files(env)
+
+    def named_registries(self, argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
+        del env
+        return npm_named_registries(self.grammar, argv, self.project_dir(argv))
 
     def pin_source(self, argv: list[str]) -> PinSource | None:
         return npm_pin_source(self.project_dir(argv))

@@ -28,6 +28,10 @@ _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 # Files whose addresses record past installs rather than configure new ones.
 LOCKFILE_NAMES = frozenset(
     {"package-lock.json", "npm-shrinkwrap.json", "uv.lock", "pnpm-lock.yaml"}
+    | {"Cargo.lock", "packages.lock.json", "composer.lock"}
+)
+_UNREADABLE_SOURCE_FILE = (
+    "Could not inspect a native source file; the native tool will validate it."
 )
 # pnpm settings files: only these keys name registries.
 _PNPM_SETTING_KEYS = ("registry", "registries")
@@ -54,6 +58,21 @@ def _locked_urls(value: object) -> Iterator[str]:
     elif isinstance(value, list):
         for item in value:
             yield from _locked_urls(item)
+
+
+def _adapter_sources(adapter: NativeAdapter, path: Path, seen: set[Path]) -> list[str]:
+    """Read *path* with the adapter's own parser, or with the ones below."""
+    if path.resolve() in seen:
+        return []
+    try:
+        own = adapter.file_sources(path) if path.is_file() else None
+    except OSError, UnicodeError, ValueError, ET.ParseError, TypeError, AttributeError:
+        output.warn(_UNREADABLE_SOURCE_FILE)
+        own = []
+    if own is None:
+        return list(_file_sources(path, seen))
+    seen.add(path.resolve())
+    return own
 
 
 def _file_sources(path: Path, seen: set[Path]) -> Iterator[str]:
@@ -136,7 +155,7 @@ def _file_sources(path: Path, seen: set[Path]) -> Iterator[str]:
         AttributeError,
         yaml.YAMLError,
     ):
-        output.warn("Could not inspect a native source file; the native tool will validate it.")
+        output.warn(_UNREADABLE_SOURCE_FILE)
 
 
 def warn_additional_sources(
@@ -155,7 +174,7 @@ def warn_additional_sources(
     seen: set[Path] = set()
     locked: list[str] = []
     for path in files:
-        found = list(_file_sources(path, seen))
+        found = _adapter_sources(adapter, path, seen)
         (locked if path.name in LOCKFILE_NAMES else texts).extend(found)
 
     # Compare repository paths as well as hosts. Never print credentials, query

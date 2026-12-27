@@ -29,7 +29,7 @@ from ..runtime import tools
 from ..tool_advisories import detected_version
 from .adapter import NativeAdapter
 from .common import arg_value, inject_npm_auth, nearest_named_files, remove_value_options
-from .npm import RegistryCommandGrammar, npm_runs_code, npmrc_files
+from .npm import RegistryCommandGrammar, npm_named_registries, npm_runs_code, npmrc_files
 from .pin import PinSource, npm_pin_source
 
 
@@ -181,6 +181,10 @@ class Pnpm(NativeAdapter):
 
     def project_dir(self, argv: list[str]) -> Path:
         return Path(arg_value(argv, "--dir", "-C") or Path.cwd()).resolve()
+
+    def named_registries(self, argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
+        del env
+        return npm_named_registries(self.grammar, argv, self.project_dir(argv))
 
     def pin_source(self, argv: list[str]) -> PinSource | None:
         return npm_pin_source(self.project_dir(argv))

@@ -87,6 +87,14 @@ def _require_profile(cfg: cfg_mod.RvsConfig, profile: str) -> None:
         )
 
 
+_OPTIONAL_FORMAT_LABELS: dict[cfg_mod.OptionalPackageFormat, str] = {
+    "cargo": "Cargo",
+    "nuget": "NuGet",
+    "go": "Go",
+    "composer": "Composer",
+}
+
+
 def _repository_status_fields(
     endpoints: cfg_mod.NativeRegistryEndpoints,
     *,
@@ -108,6 +116,16 @@ def _repository_status_fields(
                 "OCI registry URL": endpoints.oci_registry_base_url,
             }
         )
+        for kind in cfg_mod.OPTIONAL_PACKAGE_FORMATS:
+            if (named := endpoints.named(kind)) is not None:
+                label = _OPTIONAL_FORMAT_LABELS[kind]
+                fields.update(
+                    {
+                        f"{label} read URL": named.read_base_url,
+                        f"{label} push URL": named.push_base_url,
+                        f"{label} mirror URL": named.mirror_base_url,
+                    }
+                )
     return fields
 
 

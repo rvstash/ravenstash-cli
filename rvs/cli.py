@@ -19,6 +19,7 @@ from .ci import CI_COMMANDS_HIDDEN
 from .code import CODE_COMMANDS_HIDDEN
 from .identity import COMMAND, PACKAGE_NAME, PRODUCT_NAME
 from .installations import Installation, write_receipt
+from .native import NEW_FORMAT_COMMANDS_HIDDEN
 from .native import commands as native_commands
 from .net import NET_COMMANDS_HIDDEN
 from .oci import commands as oci_commands
@@ -34,6 +35,10 @@ if TYPE_CHECKING:
 PYTHON_TOOLS_PANEL = "Python tools"
 NODE_TOOLS_PANEL = "Node.js tools"
 JVM_TOOLS_PANEL = "JVM tools"
+RUST_TOOLS_PANEL = "Rust tools"
+DOTNET_TOOLS_PANEL = ".NET tools"
+GO_TOOLS_PANEL = "Go tools"
+PHP_TOOLS_PANEL = "PHP tools"
 CONTAINER_TOOLS_PANEL = "Container tools"
 HELM_TOOLS_PANEL = "Helm tools"
 ARTIFACT_MANAGEMENT_PANEL = "Artifact management"
@@ -50,6 +55,10 @@ _HELP_PANELS = (
     PYTHON_TOOLS_PANEL,
     NODE_TOOLS_PANEL,
     JVM_TOOLS_PANEL,
+    RUST_TOOLS_PANEL,
+    DOTNET_TOOLS_PANEL,
+    GO_TOOLS_PANEL,
+    PHP_TOOLS_PANEL,
     CONTAINER_TOOLS_PANEL,
     HELM_TOOLS_PANEL,
     ARTIFACT_MANAGEMENT_PANEL,
@@ -418,6 +427,38 @@ app.command(
     help="Run Maven with temporary access to a Ravenstash Maven repository.",
     rich_help_panel=JVM_TOOLS_PANEL,
 )(native_commands.mvn)
+app.command(
+    "cargo",
+    cls=native_commands.PassthroughCommand,
+    context_settings=native_commands.PASSTHROUGH_CONTEXT,
+    help="Run Cargo with temporary access to a Ravenstash Cargo repository.",
+    rich_help_panel=RUST_TOOLS_PANEL,
+    hidden=NEW_FORMAT_COMMANDS_HIDDEN,
+)(native_commands.cargo)
+app.command(
+    "dotnet",
+    cls=native_commands.PassthroughCommand,
+    context_settings=native_commands.PASSTHROUGH_CONTEXT,
+    help="Run dotnet with temporary access to a Ravenstash NuGet repository.",
+    rich_help_panel=DOTNET_TOOLS_PANEL,
+    hidden=NEW_FORMAT_COMMANDS_HIDDEN,
+)(native_commands.dotnet)
+app.command(
+    "go",
+    cls=native_commands.PassthroughCommand,
+    context_settings=native_commands.PASSTHROUGH_CONTEXT,
+    help="Run go with temporary access to a Ravenstash Go repository.",
+    rich_help_panel=GO_TOOLS_PANEL,
+    hidden=NEW_FORMAT_COMMANDS_HIDDEN,
+)(native_commands.go)
+app.command(
+    "composer",
+    cls=native_commands.PassthroughCommand,
+    context_settings=native_commands.PASSTHROUGH_CONTEXT,
+    help="Run Composer with temporary access to a Ravenstash Composer repository.",
+    rich_help_panel=PHP_TOOLS_PANEL,
+    hidden=NEW_FORMAT_COMMANDS_HIDDEN,
+)(native_commands.composer)
 app.command(
     "docker",
     context_settings=oci_commands.PASSTHROUGH_CONTEXT,

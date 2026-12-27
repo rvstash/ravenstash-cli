@@ -5,10 +5,13 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
+from .formats import joined
+from .native_recipes import RECIPES
+from .routing import npm_auth_token_key
+
 
 if TYPE_CHECKING:
     from .discovery import Discovery
-from .routing import npm_auth_token_key
 
 
 TOOLS = {
@@ -18,6 +21,10 @@ TOOLS = {
     "npm": "npm",
     "pnpm": "npm",
     "mvn": "maven",
+    "cargo": "cargo",
+    "dotnet": "nuget",
+    "go": "go",
+    "composer": "composer",
     "docker": "oci",
     "helm": "oci",
 }
@@ -26,10 +33,7 @@ TOOLS = {
 def render(found: Discovery, tool: str, kind: str | None, access: str | None) -> dict:
     tool = "mvn" if tool == "maven" else tool
     if tool not in {*TOOLS, "oras"}:
-        raise ValueError(
-            f"Unknown native tool '{tool}'. "
-            "Choose pip, uv, twine, npm, pnpm, mvn, docker, helm, or oras."
-        )
+        raise ValueError(f"Unknown native tool '{tool}'. Choose {joined((*TOOLS, 'oras'), 'or')}.")
     if tool in {"pip", "twine"} and access is not None:
         raise ValueError(
             f"{tool} has fixed {'read' if tool == 'pip' else 'publish'} intent; --access is not supported."
@@ -88,7 +92,9 @@ def render(found: Discovery, tool: str, kind: str | None, access: str | None) ->
     read = found.endpoint(first)
     push = found.endpoint(first, "publish") if effective == "publish" else None
     add("command", f"# Discover this address again:\nrvs art endpoint {flags} --format {first}")
-    if tool == "pip":
+    if tool in RECIPES:
+        RECIPES[tool](add, read, push, flags)
+    elif tool == "pip":
         host = urlsplit(read).hostname
         add("config", f"[global]\nindex-url = {read}\n", "pip.conf")
         add(

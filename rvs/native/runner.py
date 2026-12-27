@@ -37,8 +37,6 @@ from .pin import (
     ProjectPin,
     classify_address,
     display_path,
-    npm_project_root,
-    npmrc_scoped_registries,
     recognize,
     same_target,
 )
@@ -116,10 +114,11 @@ def _project_pin(
         return None
     profile_name = options.profile or cfg_mod.current_profile_name()
     try:
-        endpoints = cfg_mod.load().active_profile(profile_name).native_registries
+        registries = cfg_mod.load().active_profile(profile_name).native_registries
+        endpoints = registries.package(adapter.kind)
     except ValueError:
         return None
-    return recognize(source, endpoints.package(adapter.kind), adapter.kind)
+    return recognize(source, endpoints, adapter.kind)
 
 
 def _selection_is_pin(saved: cfg_mod.ArtifactTarget, pin: ProjectPin) -> bool:
@@ -270,8 +269,18 @@ def _build_plan(
                     f"selection {saved.display_selector}."
                 )
         _explain_choice(choice, route, saved, operations)
-    if adapter.kind == "npm" and not set(operations) - {"read"}:
-        route = _with_scoped_tokens(adapter, argv, options, route, duration_seconds, choice)
+    named = adapter.named_registries(argv, env)
+    if (
+        adapter.kind == "npm"
+        and pin is not None
+        and choice.source != "pin"
+        and not set(operations) - {"read"}
+    ):
+        # npm's lockfile still names the pin's addresses when this run uses another
+        # target (`--rvs-target`, or the selection with `override`).
+        named["the target this project pins"] = pin.source.address
+    if named:
+        route = _with_scoped_tokens(adapter.kind, named, options, route, duration_seconds)
     adapter.inject(
         cmd,
         native_arg_start,
@@ -336,39 +345,28 @@ def _resolve_route(
 
 
 def _with_scoped_tokens(
-    adapter: NativeAdapter,
-    argv: list[str],
+    kind: PackageFormat,
+    named: dict[str, str],
     options: NativeOptions,
     route: RegistryRoute,
     duration_seconds: int,
-    choice: TargetChoice,
 ) -> RegistryRoute:
     """Add a read credential for each other Ravenstash target the project names.
 
-    `@acme:registry=` in the project `.npmrc` sends `@acme` packages to that
-    registry; npm then needs its credential next to the main one. When this run
-    uses another target than the project pin (`--rvs-target`, or the selection
-    with `override`), the lockfile still names the pin's addresses, so the pin
-    gets one too.
+    *named* maps the description of a registry to its address, as
+    `NativeAdapter.named_registries` returns it.
     """
-    project = npm_project_root(adapter.project_dir(argv))
-    npmrc = project / ".npmrc" if project is not None else None
-    if npmrc is None or not npmrc.is_file():
-        return route
     profile_name = options.profile or cfg_mod.current_profile_name()
-    endpoints = cfg_mod.load().active_profile(profile_name).native_registries.package("npm")
+    endpoints = cfg_mod.load().active_profile(profile_name).native_registries.package(kind)
     tokens: list[tuple[str, str]] = []
     seen = {route.native_path.strip("/")}
-    named = dict(npmrc_scoped_registries(npmrc))
-    if choice.pin is not None and choice.source != "pin":
-        named["the project pin"] = choice.pin.source.address
-    for scope, address in named.items():
-        target = classify_address(address, endpoints, "npm")
+    for description, address in named.items():
+        target = classify_address(address, endpoints, kind)
         if target is None or target.native_path in seen:
             continue
         seen.add(target.native_path)
         context, reason = _quiet_read_context(
-            kind="npm",
+            kind=kind,
             target=target.selector,
             profile=options.profile,
             account_ref=_selected_account_ref(options),
@@ -378,25 +376,20 @@ def _with_scoped_tokens(
         )
         if context is None:
             # The command's own target still works; only these packages fail.
-            registry = (
-                f"the {scope} registry the project .npmrc names"
-                if scope.startswith("@")
-                else "the target this project pins"
-            )
             output.warn(
-                f"This account cannot read {registry} ({reason}). Packages npm downloads "
+                f"This account cannot read {description} ({reason}). Packages {kind} downloads "
                 "from it will fail."
             )
             continue
         scoped = RegistryRoute(
-            kind="npm",
+            kind=kind,
             read_base_url=context.read_base_url,
             push_base_url=context.push_base_url,
             native_path=context.native_path,
             package_token=context.token,
         )
-        tokens.append((scoped.npm_registry_url, context.token))
-        if address.rstrip("/") + "/" != scoped.npm_registry_url:
+        tokens.append((scoped.read_url, context.token))
+        if address.rstrip("/") + "/" != scoped.read_url:
             tokens.append((address, context.token))
     return replace(route, scoped_tokens=tuple(tokens)) if tokens else route
 

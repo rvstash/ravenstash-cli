@@ -115,6 +115,26 @@ class NativeAdapter:
             if key.startswith(self.env_prefixes) and isinstance(value, str)
         ]
 
+    def named_registries(self, argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
+        """Return the other registries the project names, with a description of each.
+
+        The key goes into a sentence, such as `the @acme registry the project .npmrc
+        names`; the value is the address as the file writes it. The launcher gets a
+        read credential for each one that is a Ravenstash target of the profile and
+        passes them on as `RegistryRoute.scoped_tokens`.
+        """
+        del argv, env
+        return {}
+
+    def file_sources(self, path: Path) -> list[str] | None:
+        """Return the texts of a configuration or project file that name package sources.
+
+        None leaves the file to the parsers of `sources.py`. The launcher reads the
+        addresses out of the texts and warns about those outside the target.
+        """
+        del path
+        return None
+
     def pin_source(self, argv: list[str]) -> PinSource | None:
         """Return the default package source the project configures, if the tool has one.
 

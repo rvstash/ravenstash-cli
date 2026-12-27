@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlparse
 
 from .. import output
-from ..artifacts.routing import CanonicalRouter, npm_auth_token_key
+from ..artifacts.routing import CanonicalRouter, npm_auth_token_key, registry_address
 
 
 if TYPE_CHECKING:
@@ -43,9 +43,21 @@ class RegistryRoute:
     # The root (`BASE/in/ar_x/`) of the Ravenstash target the project pins,
     # used by this run or not; None in a project without a pin.
     pin_root: str | None = field(default=None, kw_only=True)
-    # npm only: `(registry address, token)` for other Ravenstash targets the
-    # project `.npmrc` names for a scope (`@scope:registry=`).
+    # `(registry address, token)` for the other Ravenstash targets the project
+    # names (see `NativeAdapter.named_registries`).
     scoped_tokens: tuple[tuple[str, str], ...] = field(default=(), kw_only=True, repr=False)
+
+    @property
+    def read_url(self) -> str:
+        """The address the tool reads from, as `rvs art endpoint` prints it."""
+        return registry_address(self.kind, self.read_base_url, self.native_path)
+
+    @property
+    def publish_url(self) -> str:
+        """The address the tool publishes to; a private mirror has none."""
+        if self.push_base_url is None:
+            output.fatal("The selected private mirror is read-only.")
+        return registry_address(self.kind, self.push_base_url, self.native_path, publish=True)
 
     @property
     def pypi_index_url(self) -> str:
@@ -177,13 +189,33 @@ def inject_npm_auth(env: dict[str, str], urls: list[str], token: str, prefix: st
         env[f"{prefix}{npm_auth_token_key(url)}"] = token
 
 
+def _netrc_value(value: str) -> str:
+    """Return *value* for a netrc file, in quotes only when it cannot do without.
+
+    The `go` command does not know quotes: it takes them as part of the value.
+    """
+    plain = value and not any(char.isspace() or char in "\"'#\\" for char in value)
+    return value if plain else json.dumps(value)
+
+
 def write_netrc(
     env: dict[str, str],
     urls: list[str],
     token: str,
     temp_dir: Path,
+    *,
+    ports: bool = False,
 ) -> None:
-    hosts = sorted({host for url in urls if (host := urlparse(url).hostname) is not None})
+    """Point `NETRC` at a temporary copy of the user's file with *token* for the hosts of *urls*.
+
+    Most tools look up the host alone. `go` looks up the host with its port when the
+    address has one, so *ports* adds that entry.
+    """
+    parsed = [urlparse(url) for url in urls]
+    names = {url.hostname for url in parsed if url.hostname is not None}
+    if ports:
+        names |= {url.netloc.rsplit("@", 1)[-1] for url in parsed if url.port is not None}
+    hosts = sorted(names)
     if not hosts:
         return
     netrc_path = temp_dir / "netrc"
@@ -197,11 +229,11 @@ def write_netrc(
         for host in hosts:
             existing.hosts.pop(host, None)
         for host, (login, account, password) in existing.hosts.items():
-            entry = "default" if host == "default" else f"machine {json.dumps(host)}"
-            entry += f" login {json.dumps(login or '')}"
+            entry = "default" if host == "default" else f"machine {_netrc_value(host)}"
+            entry += f" login {_netrc_value(login or '')}"
             if account:
-                entry += f" account {json.dumps(account)}"
-            entry += f" password {json.dumps(password or '')}\n"
+                entry += f" account {_netrc_value(account)}"
+            entry += f" password {_netrc_value(password or '')}\n"
             preserved += entry
     lines = [f"machine {host} login __token__ password {token}" for host in hosts]
     netrc_path.write_text(preserved + "\n".join(lines) + "\n", encoding="utf-8")

@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
+from ..artifacts.routing import CARGO_SPARSE_PREFIX
+
 
 if TYPE_CHECKING:
     from ..config import PackageRegistryEndpoints
@@ -36,6 +38,9 @@ if TYPE_CHECKING:
 
 PinFamily = Literal["uv", "npm"]
 PinTargetType = Literal["repository", "official_cache", "custom_cache"]
+
+# The last path segment of a format's read address below the target's root.
+_READ_ENDINGS = {"pypi": "simple", "nuget": "index.json"}
 
 # npm's own public registry; lockfiles written against it name this host.
 NPMJS_HOST = "registry.npmjs.org"
@@ -134,17 +139,20 @@ def classify_address(
 ) -> PinAddress | None:
     """Return the target a Ravenstash read address names, or None.
 
-    *address* is a read address: a PyPI index ends with `simple/`, an npm
-    registry is the target's root. Publish addresses are not pins.
+    *address* is a read address: a PyPI index ends with `simple/`, a NuGet source
+    with `index.json`, and any other registry is the target's root, which Cargo
+    writes as `sparse+https://...`. Publish addresses are not pins.
     """
+    if kind == "cargo":
+        address = address.removeprefix(CARGO_SPARSE_PREFIX)
     # Development profiles may serve both families below one origin, so a
     # shape that does not fit one base is still tried against the other.
     for base, mirror in ((endpoints.read_base_url, False), (endpoints.mirror_base_url, True)):
         segments = _segments_below(base, address)
         if segments is None:
             continue
-        if kind == "pypi":
-            if segments[-1:] != ["simple"]:
+        if (ending := _READ_ENDINGS.get(kind)) is not None:
+            if segments[-1:] != [ending]:
                 continue
             segments = segments[:-1]
         if len(segments) != 2:

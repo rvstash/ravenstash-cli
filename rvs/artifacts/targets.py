@@ -17,7 +17,7 @@ from ..api import (
 from ..auth import control
 from ..auth.token_format import STATIC_NATIVE_DURATION_SECONDS, validate_public_token
 from ..client import ApiClient, ApiError
-from .formats import FORMATS
+from .formats import FORMATS, PACKAGE_FORMATS, joined
 from .routing import native_path
 
 
@@ -25,12 +25,16 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-PackageFormat = Literal["pypi", "npm", "maven"]
+PackageFormat = cfg_mod.PackageFormat
 PackageOperation = Literal["read", "publish", "delete"]
 DEFAULT_OFFICIAL_SOURCES: dict[PackageFormat, str] = {
     "pypi": "pypiorg",
     "npm": "npmjs",
     "maven": "maven-central",
+    "cargo": "crates-io",
+    "nuget": "nuget-org",
+    "go": "go-proxy",
+    "composer": "packagist-org",
 }
 
 
@@ -144,7 +148,7 @@ def _package_kind(kind: str | None) -> PackageFormat | None:
     if kind is None:
         return None
     if kind not in DEFAULT_OFFICIAL_SOURCES:
-        output.fatal("Remote caches support only pypi, npm, and maven.")
+        output.fatal(f"Remote caches support only {joined(PACKAGE_FORMATS)}.")
     return cast("PackageFormat", kind)
 
 
@@ -338,7 +342,7 @@ def resolve_target_formats(
     """
     spec = parse_target(value)
     profile_name = profile or cfg_mod.current_profile_name()
-    if kind is not None and kind not in {"pypi", "npm", "maven", "oci"}:
+    if kind is not None and kind not in FORMATS:
         output.fatal(f"Unknown format '{kind}'.")
     if spec.target_type != "repository":
         target_format: str | None = _package_kind(kind)
@@ -618,9 +622,12 @@ def registry_context(
         output.fatal_exception(exc)
     # Minting may refresh the session and its registry discovery; read the profile
     # afterwards so this invocation uses the current endpoints.
-    endpoints = (
-        cfg_mod.load().active_profile(profile_name).native_registries.package(package_format)
-    )
+    try:
+        endpoints = (
+            cfg_mod.load().active_profile(profile_name).native_registries.package(package_format)
+        )
+    except ValueError as exc:
+        output.fatal_exception(exc)
     if selected.target_type == "repository":
         read_base_url = endpoints.read_base_url
         push_base_url: str | None = endpoints.push_base_url

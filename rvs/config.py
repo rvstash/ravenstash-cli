@@ -44,6 +44,9 @@ Config file shape
     [profiles.default.native_registries.oci]
     registry_base_url = "https://oci.rvsta.sh"
 
+    # cargo, nuget, go, and composer have such a table only when the server names
+    # their addresses; see ``NativeRegistryEndpoints.package``.
+
     # What ``GET /v0/code/meta`` reported; absent before the first discovery.
     [profiles.default.code]
     features = ["repositories", "pulls", "issues"]
@@ -98,7 +101,7 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 import tomli_w
@@ -108,8 +111,14 @@ from .config_migrations import SCHEMA_VERSION_KEY
 from .paths import NOT_OWNED, SHARED_WRITE, rvs_home, write_access_problem
 
 
-Format = Literal["pypi", "npm", "maven", "oci"]
-FORMAT_VALUES: tuple[Format, ...] = ("pypi", "npm", "maven", "oci")
+Format = Literal["pypi", "npm", "maven", "cargo", "nuget", "go", "composer", "oci"]
+FORMAT_VALUES: tuple[Format, ...] = get_args(Format)
+PackageFormat = Literal["pypi", "npm", "maven", "cargo", "nuget", "go", "composer"]
+PACKAGE_FORMAT_VALUES: tuple[PackageFormat, ...] = get_args(PackageFormat)
+# Every server names the addresses of the first three. The others are optional, in
+# what a server answers and in what a profile stores.
+OptionalPackageFormat = Literal["cargo", "nuget", "go", "composer"]
+OPTIONAL_PACKAGE_FORMATS: tuple[OptionalPackageFormat, ...] = get_args(OptionalPackageFormat)
 ArtifactTargetType = Literal["repository", "official_cache", "custom_cache"]
 NamespaceRealm = Literal["internal", "global"]
 
@@ -192,13 +201,77 @@ class NativeRegistryEndpoints:
     npm: PackageRegistryEndpoints
     maven: PackageRegistryEndpoints
     oci_registry_base_url: str
+    # Set only when the server named them.
+    cargo: PackageRegistryEndpoints | None = None
+    nuget: PackageRegistryEndpoints | None = None
+    go: PackageRegistryEndpoints | None = None
+    composer: PackageRegistryEndpoints | None = None
 
-    def package(self, kind: Literal["pypi", "npm", "maven"]) -> PackageRegistryEndpoints:
-        return cast("PackageRegistryEndpoints", getattr(self, kind))
+    def named(self, kind: OptionalPackageFormat) -> PackageRegistryEndpoints | None:
+        """Return the addresses the server named for *kind*, or None."""
+        return cast("PackageRegistryEndpoints | None", getattr(self, kind))
+
+    def package(self, kind: PackageFormat) -> PackageRegistryEndpoints:
+        """Return the addresses of *kind*, or raise ``ValueError`` when there are none.
+
+        A server may leave out a format that is not open to everyone, and a saved
+        profile may be older than the format. The addresses of a format follow one
+        naming rule on every Ravenstash server, so they are then derived from the
+        PyPI ones, if npm's confirm that this profile follows the rule.
+        """
+        found = cast("PackageRegistryEndpoints | None", getattr(self, kind))
+        if found is not None:
+            return found
+        derived = _derived_endpoints(self.pypi, kind)
+        if derived is None or _derived_endpoints(self.pypi, "npm") != self.npm:
+            raise ValueError(
+                f"This profile has no {kind} address, because its server does not name one. "
+                f"Sign in again with `rvs auth login` when the server has the {kind} format."
+            )
+        return derived
+
+
+_PYPI_HOST_LABEL = re.compile(r"(?:^|(?<=\.))pypi(?=[.-])")
+_PYPI_PATH_END = re.compile(r"(?<=/)pypi$")
+
+
+def _derived_url(pypi_url: str, kind: str) -> str | None:
+    """Return a PyPI address with *kind* in the place of `pypi`, or None without such a place.
+
+    The format is one label of the host (`pypi.example.com`, `push.pypi-test.example.com`)
+    or the end of the path (`http://localhost:8788/native/pypi`).
+    """
+    parts = urlsplit(pypi_url)
+    host, in_host = _PYPI_HOST_LABEL.subn(kind, parts.netloc, count=1)
+    path, in_path = _PYPI_PATH_END.subn(kind, parts.path, count=1)
+    if in_host + in_path != 1:
+        return None
+    return urlunsplit((parts.scheme, host, path, "", ""))
+
+
+def _derived_endpoints(
+    pypi: PackageRegistryEndpoints, kind: str
+) -> PackageRegistryEndpoints | None:
+    read = _derived_url(pypi.read_base_url, kind)
+    push = _derived_url(pypi.push_base_url, kind)
+    mirror = _derived_url(pypi.mirror_base_url, kind)
+    if read is None or push is None or mirror is None:
+        return None
+    return PackageRegistryEndpoints(read, push, mirror)
 
 
 def repository_domain_summary(endpoints: NativeRegistryEndpoints) -> str:
     """Summarize a conventional native-registry endpoint family by DNS suffix."""
+    optional = [
+        (services, url)
+        for kind in OPTIONAL_PACKAGE_FORMATS
+        if (named := endpoints.named(kind)) is not None
+        for services, url in (
+            ((kind,), named.read_base_url),
+            ((f"push.{kind}",), named.push_base_url),
+            ((f"mirror.{kind}",), named.mirror_base_url),
+        )
+    ]
     service_urls = (
         (("pypi",), endpoints.pypi.read_base_url),
         (("push.pypi",), endpoints.pypi.push_base_url),
@@ -210,6 +283,7 @@ def repository_domain_summary(endpoints: NativeRegistryEndpoints) -> str:
         (("push.maven",), endpoints.maven.push_base_url),
         (("mirror.maven",), endpoints.maven.mirror_base_url),
         (("oci",), endpoints.oci_registry_base_url),
+        *optional,
     )
     hosts = [urlsplit(url).hostname or "" for _services, url in service_urls]
     domains = {
@@ -720,7 +794,7 @@ def _repository_service_url(
 
 def _package_registry_endpoints(
     domain: str | None,
-    kind: Literal["pypi", "npm", "maven"],
+    kind: PackageFormat,
     source: PackageRegistryEndpoints | None = None,
 ) -> PackageRegistryEndpoints:
     if source is not None and domain is None:
@@ -770,13 +844,16 @@ def _native_registries_from_mapping(
     profile_name: str,
     repository_domain: str | None,
 ) -> NativeRegistryEndpoints:
-    """Read stored or discovered endpoints; a format's unused fields may be null."""
+    """Read stored or discovered endpoints; a format's unused fields may be null.
+
+    An optional format is left out when any of its three addresses is missing.
+    """
     if value is None:
         return _native_registries_for_domain(repository_domain)
     if not isinstance(value, dict):
         raise ValueError(f"{profile_name} native registry endpoints must be a table")
 
-    def package(kind: Literal["pypi", "npm", "maven"]) -> PackageRegistryEndpoints:
+    def package(kind: PackageFormat) -> PackageRegistryEndpoints:
         raw = value.get(kind)
         if not isinstance(raw, dict):
             raise ValueError(f"{profile_name} {kind} registry endpoints are missing")
@@ -793,6 +870,14 @@ def _native_registries_from_mapping(
         )
         return _package_registry_endpoints(repository_domain, kind, discovered)
 
+    def optional(kind: OptionalPackageFormat) -> PackageRegistryEndpoints | None:
+        raw = value.get(kind)
+        if not isinstance(raw, dict) or not all(
+            raw.get(key) for key in ("read_base_url", "push_base_url", "mirror_base_url")
+        ):
+            return None
+        return package(kind)
+
     raw_oci = value.get("oci")
     if not isinstance(raw_oci, dict):
         raise ValueError(f"{profile_name} OCI registry endpoint is missing")
@@ -808,6 +893,10 @@ def _native_registries_from_mapping(
             if repository_domain is not None
             else discovered_oci_url
         ),
+        cargo=optional("cargo"),
+        nuget=optional("nuget"),
+        go=optional("go"),
+        composer=optional("composer"),
     )
 
 
@@ -836,6 +925,12 @@ def _native_registries_mapping(endpoints: NativeRegistryEndpoints) -> dict:
         "npm": vars(endpoints.npm),
         "maven": vars(endpoints.maven),
         "oci": {"registry_base_url": endpoints.oci_registry_base_url},
+        # TOML has no null: an absent table means the server names no address.
+        **{
+            kind: vars(named)
+            for kind in OPTIONAL_PACKAGE_FORMATS
+            if (named := endpoints.named(kind)) is not None
+        },
     }
 
 
@@ -1003,7 +1098,7 @@ def _artifact_target_from_mapping(value: object) -> ArtifactTarget | None:
     ):
         return None
     stored_format = value.get("format")
-    if stored_format not in {None, "pypi", "npm", "maven", "oci"}:
+    if stored_format is not None and stored_format not in FORMAT_VALUES:
         return None
     return ArtifactTarget(
         target_type=cast("ArtifactTargetType", target_type),

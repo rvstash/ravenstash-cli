@@ -5,6 +5,10 @@ Ravenstash registry protocol routes are intentionally kind-specific:
     PyPI:  https://pypi.rvsta.sh/{native_path}/simple/
     npm:   https://npm.rvsta.sh/{native_path}/
     Maven: https://maven.rvsta.sh/{native_path}/
+    Cargo: https://cargo.rvsta.sh/{native_path}/, as `sparse+https://...` in Cargo's configuration
+    NuGet: https://nuget.rvsta.sh/{native_path}/index.json
+    Go:    https://go.rvsta.sh/{native_path}
+    Composer: https://composer.rvsta.sh/{native_path}
 
 ``native_path`` is the opaque host-less path the API returns with a minted
 package credential (for example ``/in/ar_...``). rvs does not interpret it; it
@@ -56,6 +60,28 @@ def npm_auth_token_key(registry_url: str) -> str:
 def native_root_url(service_url: str, path: str) -> str:
     """Return the native root of *path* below one service URL, with a trailing slash."""
     return f"{native_base_url(service_url)}/{path}/"
+
+
+# Cargo's word for a registry with an index of files over HTTP.
+CARGO_SPARSE_PREFIX = "sparse+"
+
+
+def registry_address(kind: str, service_url: str, path: str, *, publish: bool = False) -> str:
+    """Return the address a package tool is given for one target.
+
+    *service_url* is the read, publish, or mirror URL of the format, as *publish* says.
+    """
+    root = native_root_url(service_url, path)
+    if kind == "pypi":
+        return root if publish else f"{root}simple/"
+    if kind in {"npm", "maven"}:
+        return root
+    if kind == "cargo" and not publish:
+        # Cargo refuses an index address without the final slash.
+        return f"{CARGO_SPARSE_PREFIX}{root}"
+    if kind == "nuget" and not publish:
+        return f"{root}index.json"
+    return root.removesuffix("/")
 
 
 class CanonicalRouter:

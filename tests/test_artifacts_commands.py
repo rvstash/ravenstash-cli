@@ -1427,14 +1427,14 @@ def test_unknown_open_enum_values_are_displayed_as_is(monkeypatch, tmp_path: Pat
 def test_a_target_with_values_rvs_cannot_store_is_refused() -> None:
     from rvs.artifacts import targets
 
-    single_unknown = _repository_entry(formats=[{"format": "cargo"}])
+    single_unknown = _repository_entry(formats=[{"format": "conda"}])
     assert targets._repository_target(single_unknown).format is None
     with pytest.raises(ValueError, match="namespace realm"):
         targets._repository_target(
             _repository_entry(namespace={"ref": "pb_abcdefgh", "name": "x", "realm": "public"})
         )
-    with pytest.raises(ValueError, match="cargo"):
-        targets._remote_target(_remote_cache(format="cargo"), "official_cache")
+    with pytest.raises(ValueError, match="conda"):
+        targets._remote_target(_remote_cache(format="conda"), "official_cache")
 
 
 _SELECTED_REPOSITORY_CONFIG = """
@@ -1537,7 +1537,7 @@ _SELECTED_MIRROR_CONFIG = _SELECTED_REPOSITORY_CONFIG.replace(
             _SELECTED_REPOSITORY_CONFIG,
             ["package", "list"],
             [_repository_entry(formats=_formats("oci"))],
-            "has no pypi, npm, or maven format",
+            "has no package format (pypi, npm, maven, cargo, nuget, go, or composer)",
         ),
         (
             _SELECTED_REPOSITORY_CONFIG,
@@ -1549,13 +1549,13 @@ _SELECTED_MIRROR_CONFIG = _SELECTED_REPOSITORY_CONFIG.replace(
             _SELECTED_REPOSITORY_CONFIG,
             ["package", "yank", "demo", "1.0", "--format", "npm"],
             [],
-            "supported only for pypi packages",
+            "supported only for pypi, cargo, and nuget packages",
         ),
         (
             _SELECTED_REPOSITORY_CONFIG,
             ["package", "yank", "demo", "1.0"],
             [_repository_entry(formats=_formats("npm"))],
-            "has no pypi format",
+            "has no pypi, cargo, or nuget format",
         ),
     ],
 )

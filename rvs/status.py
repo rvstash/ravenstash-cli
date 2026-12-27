@@ -19,7 +19,7 @@ from .account.commands import (
     token_account_conflict,
     verified_identity,
 )
-from .artifacts.formats import PACKAGE_FORMATS
+from .artifacts.formats import OPTIONAL_FORMATS, PACKAGE_FORMATS
 from .auth.control import credential_source
 
 
@@ -144,6 +144,8 @@ def format_selections(selection: Selection) -> list[FormatSelection]:
 
     Only a personal account's interactive session uses a default mirror, and only
     for package formats; the mirror names are looked up without changing anything.
+    An optional format is listed only when the account has a target for it: most
+    servers and accounts have no such format.
     """
     from .artifacts.targets import interactive_session
 
@@ -161,6 +163,8 @@ def format_selections(selection: Selection) -> list[FormatSelection]:
             rows.append(
                 FormatSelection(kind, "selected", target.display_selector, target.target_type)
             )
+        elif kind in OPTIONAL_FORMATS and not (mirrors and mirrors.get(kind)):
+            continue
         elif personal and kind in PACKAGE_FORMATS and (mirrors is None or mirrors[kind]):
             # An unknown mirror name still means the command will use the default.
             name = mirrors[kind] if mirrors is not None else None

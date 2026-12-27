@@ -796,7 +796,7 @@ def test_selecting_a_repository_again_forgets_the_formats_it_lacks(monkeypatch, 
     result = runner.invoke(app, ["art", "select", "engineering/packages"])
 
     assert result.exit_code == 0, result.output
-    assert "Cleared the maven, oci selection" in text(result)
+    assert "Cleared the maven, cargo, nuget, go, composer, oci selection" in text(result)
     assert set(selected()) == {"pypi", "npm"}
 
 

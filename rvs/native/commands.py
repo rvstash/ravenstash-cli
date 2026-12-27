@@ -1,6 +1,6 @@
 """Top-level native package-manager passthrough commands."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from typer.core import TyperCommand
@@ -307,4 +307,83 @@ def mvn(
         "mvn",
         ctx,
         _options(rvs_profile, rvs_target, rvs_account, rvs_account_ref, rvs_native_config, rvs_yes),
+    )
+
+
+# The wrapper options of the commands below.
+_Yes = Annotated[bool, typer.Option("--rvs-yes", help="Skip publishing confirmation.")]
+_Profile = Annotated[str | None, typer.Option("--rvs-profile", help="Local CLI profile.")]
+_Target = Annotated[
+    str | None, typer.Option("--rvs-target", help="Repository or mirror for this command.")
+]
+_Account = Annotated[str | None, typer.Option("--rvs-account", help=_ACCOUNT_HELP)]
+_AccountRef = Annotated[
+    str | None,
+    typer.Option(
+        "--rvs-account-ref", help="Typed account reference for advanced use.", hidden=True
+    ),
+]
+_NativeConfig = Annotated[str, typer.Option("--rvs-native-config", help=_NATIVE_CONFIG_HELP)]
+
+
+def cargo(
+    ctx: typer.Context,
+    rvs_yes: _Yes = False,
+    rvs_profile: _Profile = None,
+    rvs_target: _Target = None,
+    rvs_account: _Account = None,
+    rvs_account_ref: _AccountRef = None,
+    rvs_native_config: _NativeConfig = _native_config_option(),
+) -> None:
+    _run(
+        "cargo",
+        ctx,
+        _options(rvs_profile, rvs_target, rvs_account, rvs_account_ref, rvs_native_config, rvs_yes),
+    )
+
+
+def dotnet(
+    ctx: typer.Context,
+    rvs_yes: _Yes = False,
+    rvs_profile: _Profile = None,
+    rvs_target: _Target = None,
+    rvs_account: _Account = None,
+    rvs_account_ref: _AccountRef = None,
+    rvs_native_config: _NativeConfig = _native_config_option(),
+) -> None:
+    _run(
+        "dotnet",
+        ctx,
+        _options(rvs_profile, rvs_target, rvs_account, rvs_account_ref, rvs_native_config, rvs_yes),
+    )
+
+
+# `go` and `composer` publish nothing, so they have no question to skip.
+def go(
+    ctx: typer.Context,
+    rvs_profile: _Profile = None,
+    rvs_target: _Target = None,
+    rvs_account: _Account = None,
+    rvs_account_ref: _AccountRef = None,
+    rvs_native_config: _NativeConfig = _native_config_option(),
+) -> None:
+    _run(
+        "go",
+        ctx,
+        _options(rvs_profile, rvs_target, rvs_account, rvs_account_ref, rvs_native_config),
+    )
+
+
+def composer(
+    ctx: typer.Context,
+    rvs_profile: _Profile = None,
+    rvs_target: _Target = None,
+    rvs_account: _Account = None,
+    rvs_account_ref: _AccountRef = None,
+    rvs_native_config: _NativeConfig = _native_config_option(),
+) -> None:
+    _run(
+        "composer",
+        ctx,
+        _options(rvs_profile, rvs_target, rvs_account, rvs_account_ref, rvs_native_config),
     )
