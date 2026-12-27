@@ -85,12 +85,12 @@ def test_the_target_takes_the_place_of_crates_io(tmp_path) -> None:
 
     assert run.argv == ["--config", "FILE", "build", "--locked"]
     assert run.configuration == {
-        "registries": {"rvs-target": {"index": INDEX, "credential-provider": "cargo:token"}},
-        "source": {"crates-io": {"replace-with": "rvs-target"}},
+        "registries": {"ravenstash-target": {"index": INDEX, "credential-provider": "cargo:token"}},
+        "source": {"crates-io": {"replace-with": "ravenstash-target"}},
     }
     assert run.added == {
-        "CARGO_REGISTRIES_RVS_TARGET_TOKEN": f"Bearer {TOKEN}",
-        "CARGO_REGISTRIES_RVS_TARGET_CREDENTIAL_PROVIDER": "cargo:token",
+        "CARGO_REGISTRIES_RAVENSTASH_TARGET_TOKEN": f"Bearer {TOKEN}",
+        "CARGO_REGISTRIES_RAVENSTASH_TARGET_CREDENTIAL_PROVIDER": "cargo:token",
     }
     # Another person of this computer can read the arguments, and a crash may leave the file.
     assert TOKEN not in " ".join(run.command) + run.file.read_text(encoding="utf-8")
@@ -114,16 +114,16 @@ def test_the_target_takes_the_place_of_crates_io(tmp_path) -> None:
         (["+nightly", "nextest", "list"], ["+nightly", "nextest", "list", "--config", "FILE"]),
         (["nextest", "show-config", "version"], ["nextest", "show-config", "version"]),
         # These refuse to guess a registry while another one replaces crates.io.
-        (["publish"], ["--config", "FILE", "publish", "--registry", "rvs-target"]),
+        (["publish"], ["--config", "FILE", "publish", "--registry", "ravenstash-target"]),
         (
             ["+1.80", "yank", "demo@1.0.0", "--registry", "mine", "--undo"],
-            [*"+1.80 --config FILE yank --registry rvs-target demo@1.0.0 --undo".split()],
+            [*"+1.80 --config FILE yank --registry ravenstash-target demo@1.0.0 --undo".split()],
         ),
         (
             ["search", "--index=sparse+https://other.test/", "demo"],
-            ["--config", "FILE", "search", "--registry", "rvs-target", "demo"],
+            ["--config", "FILE", "search", "--registry", "ravenstash-target", "demo"],
         ),
-        (["info", "demo"], ["--config", "FILE", "info", "--registry", "rvs-target", "demo"]),
+        (["info", "demo"], ["--config", "FILE", "info", "--registry", "ravenstash-target", "demo"]),
         # `cargo add` writes the name into Cargo.toml, so it stays the person's.
         (
             ["add", "demo", "--registry", "mine"],
@@ -174,7 +174,7 @@ def test_the_other_registries_of_the_project_get_their_own_token(
     }
     run = Run(tmp_path, "build", route=_route(scoped_tokens=((OTHER, SCOPED),)))
     assert {key: value for key, value in run.added.items() if key.endswith("_TOKEN")} == {
-        "CARGO_REGISTRIES_RVS_TARGET_TOKEN": f"Bearer {TOKEN}",
+        "CARGO_REGISTRIES_RAVENSTASH_TARGET_TOKEN": f"Bearer {TOKEN}",
         "CARGO_REGISTRIES_TEAM_TWO_TOKEN": f"Bearer {SCOPED}",
         "CARGO_REGISTRIES_SHARED_TOKEN": f"Bearer {SCOPED}",
     }

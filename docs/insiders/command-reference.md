@@ -776,7 +776,7 @@ A server names the addresses of these formats only when they are open there. For
 
 `rvs cargo` runs your `cargo` with your arguments. For that one run, the target takes the place of crates.io: `rvs` adds `--config` with a temporary file that names it, and puts the short-lived credential in the environment of that process only. `Cargo.toml` and `Cargo.lock` keep naming crates.io, so the project also builds without Ravenstash.
 
-- The target is called `rvs-target` in what Cargo prints. When a `.cargo/config.toml` of the project already has a registry with the address of the target, `rvs` uses the name it has there, so `publish = ["ravenstash"]` in `Cargo.toml` works.
+- The target is called `ravenstash-target` in what Cargo prints. When a `.cargo/config.toml` of the project already has a registry with the address of the target, `rvs` uses the name it has there, so `publish = ["ravenstash"]` in `Cargo.toml` works.
 - The other registries of the configuration that are on your Ravenstash server get a credential of their own to read with. A private crate should name its registry in `Cargo.toml` (`cargo add NAME --registry ravenstash`): a build that does not know Ravenstash then never looks for it on crates.io.
 - `publish`, `yank`, `info`, `search`, `owner`, and `login` always use the target, in place of a `--registry` or `--index` of yours.
 - Before a publish, `rvs` shows each crate with its version, and asks. It asks before a yank too, and not before `yank --undo`. `--rvs-yes` skips both questions.

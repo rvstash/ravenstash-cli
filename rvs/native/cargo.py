@@ -5,8 +5,6 @@ crates.io, so they work without Ravenstash too.
 """
 
 import json
-import os
-import shutil
 import subprocess
 import tomllib
 from fnmatch import fnmatchcase
@@ -17,7 +15,7 @@ from typing import TYPE_CHECKING
 from .. import output
 from ..publishing import PublishItem
 from ..runtime import tools
-from ..subprocesses import child_environment
+from ..subprocesses import child_environment, find_program
 from .adapter import NativeAdapter
 from .common import (
     append_native_options,
@@ -35,7 +33,7 @@ if TYPE_CHECKING:
 
 
 # The registry of a run whose project has no name for the target.
-_REGISTRY = "rvs-target"
+_REGISTRY = "ravenstash-target"
 _CONFIG_NAMES = ("config", "config.toml")
 _VALUE_OPTIONS = frozenset({"--color", "--config", "--explain", "-C", "-Z"})
 _YANK_VALUE_OPTIONS = frozenset({"--index", "--registry", "--token", "--vers", "--version"})
@@ -277,8 +275,10 @@ def _is_other_program(command: str, env: Mapping[str, str]) -> bool:
     """Whether `cargo COMMAND` runs a `cargo-COMMAND` that is not part of Cargo."""
     if command in _LOCAL | _NO_CODE | _BUILDS:
         return False
-    folders = f"{_home(env) / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    if shutil.which(f"cargo-{command}", path=folders) is None:
+    program = f"cargo-{command}"
+    # Cargo looks in its home first, which need not be on PATH.
+    own = {**env, "PATH": str(_home(env) / "bin")}
+    if find_program(program, own) is None and find_program(program, env) is None:
         return False
     return not any(command in (data.get("alias") or {}) for data in _configurations(env))
 
