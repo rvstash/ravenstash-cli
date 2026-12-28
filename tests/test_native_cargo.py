@@ -107,14 +107,15 @@ def test_the_target_takes_the_place_of_crates_io(tmp_path) -> None:
         # The configuration of the person comes later, so it wins.
         (["--config", "a=1", "tree"], ["--config", "FILE", "--config", "a=1", "tree"]),
         # Behind the command, it makes Cargo forget every one in front of the command.
-        (["b", "--config", "a=1"], ["b", "--config", "FILE", "--config", "a=1"]),
+        (["build", "--config", "a=1"], ["build", "--config", "FILE", "--config", "a=1"]),
         (
             ["+1.80", "publish", "--config=a=1"],
             [*"+1.80 publish --config FILE --registry ravenstash --config=a=1".split()],
         ),
         (["run", "--", "--config", "a"], ["--config", "FILE", "run", "--", "--config", "a"]),
-        # An alias may end in arguments for a program, and another program has its own option.
+        # An alias may end in `--`, also one of a short name, and another program has its own option.
         (["mine", "--config", "a=1"], ["--config", "FILE", "mine", "--config", "a=1"]),
+        (["r", "--config", "a=1"], ["--config", "FILE", "r", "--config", "a=1"]),
         # Two programs beside Cargo hand the option on, and only from this place.
         (
             ["clippy", "--", "-D", "warnings"],

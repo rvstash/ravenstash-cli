@@ -56,6 +56,8 @@ _BUILDS = frozenset(
     {"b", "bench", "build", "c", "check", "d", "doc", "fix", "install", "package", "publish"}
     | {"r", "run", "rustc", "rustdoc", "t", "test"}
 )
+# Short names, which a person can give another meaning. Cargo reads them as any other alias.
+_ALIASES = frozenset({"b", "c", "d", "r", "rm", "t"})
 # Cargo wants these to name a registry when another one takes the place of crates.io.
 _NAME_A_REGISTRY = frozenset({"info", "login", "logout", "owner", "publish", "search", "yank"})
 # Programs beside Cargo that hand `--config` on to it. Cargo gives them nothing of its own.
@@ -208,10 +210,10 @@ class Cargo(NativeAdapter):
             )
         argv = cmd[native_arg_start:]
         behind = (_command_index(argv) or 0) + 1
-        if command in _NO_CODE | _BUILDS and _option_values(
+        if command in (_NO_CODE | _BUILDS) - _ALIASES and _option_values(
             argv[behind : separator_index(argv, 0)], "--config"
         ):
-            # Cargo then forgets each `--config` in front of the command.
+            # Cargo then forgets each `--config` in front of the command, but not of an alias.
             start = native_arg_start + behind
         else:
             # `cargo +nightly` chooses the toolchain, and only as the first argument.
