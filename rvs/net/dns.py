@@ -120,8 +120,7 @@ def _confirm_label_change(net: Context, network: dict[str, Any], *, yes: bool) -
     output.note(
         "The label is part of every certificate's name. What "
         f"`{COMMAND} net serve` shows over HTTPS in this network stops at once: run "
-        f"`{COMMAND} net serve reset` and then `{COMMAND} net serve` again on each device that "
-        "serves something. The new label becomes public with the first new certificate."
+        "it again on each device that serves something. The new label becomes public with the first new certificate."
     )
     confirm("Change the label?", yes=yes, what="Changing the label with HTTPS certificates on")
 

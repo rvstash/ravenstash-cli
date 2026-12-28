@@ -820,51 +820,59 @@ META = "/v0/net/meta"
 HTTPS_META = {"features": ["networks", "https_certificates"]}
 
 
-def _https_names(name: str, *, asked: bool = False) -> dict:
-    full = f"{name}.corp-23456789.net.example"
-    dates = {
-        "first_requested_at": "2027-01-10T12:00:00Z",
-        "last_requested_at": "2027-01-10T12:00:00Z",
-    }
-    return {
-        "https_name": name,
-        "https_dns_name": full,
-        "certificate_names": [{"name": full, **dates}] if asked else [],
-    }
+def _https_names(name: str) -> dict:
+    return {"https_name": name, "https_dns_name": f"{name}.corp-23456789.net.example"}
 
 
-@pytest.mark.parametrize("asked", [False, True])
-def test_device_rename_https(net_env, asked) -> None:
-    before = {**device(), **_https_names("calm-otter", asked=asked)}
+@pytest.mark.parametrize("answer", ["y", "n"])
+def test_device_rename_https_asks_first(net_env, answer) -> None:
+    net_env.interactive(True)
+    before = {**device(), **_https_names("calm-otter")}
     net_env.add("GET", DEVICES, params={"limit": 100}, json=page([before]))
     net_env.add("GET", META, json=HTTPS_META)
-    net_env.add("PATCH", f"{DEVICES}/{DEVICE_REF}", json={**device(), **_https_names("shop")})
+    if answer == "y":
+        net_env.add("PATCH", f"{DEVICES}/{DEVICE_REF}", json={**device(), **_https_names("shop")})
 
     result = net_env.invoke(
-        "device", "rename", "laptop", "shop", "--https", "--network", NETWORK_REF
+        "device",
+        "rename",
+        "laptop",
+        "shop",
+        "--https",
+        "--network",
+        NETWORK_REF,
+        input=f"{answer}\n",
     )
 
+    said = " ".join((result.stdout + result.stderr).split())
+    assert "What the device serves over HTTPS stops" in said
+    assert "own name" not in said
+    if answer == "n":
+        assert result.exit_code == 1
+        assert not net_env.requests("PATCH")
+        return
     assert result.exit_code == 0, result.output
     assert net_env.write_json("PATCH", f"{DEVICES}/{DEVICE_REF}") == {"https_name": "shop"}
-    said = " ".join((result.stdout + result.stderr).split())
     assert "The HTTPS name of laptop is shop.corp-23456789.net.example" in said
-    # Something may be served under the old name only once a certificate was asked for it.
-    assert ("`rvs net serve reset`" in said) is asked
-    assert "own name" not in said
 
 
-def test_device_rename_https_to_its_own_name_says_that_it_becomes_public(net_env) -> None:
+@pytest.mark.parametrize("yes", [False, True])
+def test_device_rename_https_to_its_own_name(net_env, yes) -> None:
     net_env.add("GET", DEVICES, params={"limit": 100}, json=page([device()]))
     net_env.add("GET", META, json=HTTPS_META)
-    net_env.add("PATCH", f"{DEVICES}/{DEVICE_REF}", json={**device(), **_https_names("laptop")})
+    if yes:
+        net_env.add("PATCH", f"{DEVICES}/{DEVICE_REF}", json={**device(), **_https_names("laptop")})
+    command = ["device", "rename", "laptop", "laptop", "--https", "--network", NETWORK_REF]
 
-    result = net_env.invoke(
-        "device", "rename", "laptop", "laptop", "--https", "--network", NETWORK_REF, "--json"
-    )
+    result = net_env.invoke(*command, *(["--yes", "--json"] if yes else []))
 
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["https_name"] == "laptop"
-    assert "becomes public with its next certificate" in " ".join(result.stderr.split())
+    assert "It is also the device's own name." in " ".join(result.stderr.split())
+    if yes:
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["https_name"] == "laptop"
+    else:  # nobody to ask without a terminal
+        assert result.exit_code == 1
+        assert not net_env.requests("PATCH")
 
 
 def test_device_rename_https_needs_a_server_that_offers_it(net_env) -> None:

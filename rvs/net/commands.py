@@ -61,7 +61,7 @@ _FORWARDED_COMMANDS = (
     ("netcheck", "Check this device's network conditions for Private Networks."),
     ("ip", "Show this device's private network addresses, or a peer's."),
     ("serve", "Show a port, folder, or text of this device to the private network."),
-    ("cert", "Get an HTTPS certificate for this device's name, as files."),
+    ("cert", "Get an HTTPS certificate for this device's HTTPS name, as files."),
     ("logout", "Sign this device out of its private network and remove its key."),
 )
 

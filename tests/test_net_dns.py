@@ -454,7 +454,7 @@ def test_a_new_label_asks_while_https_certificates_are_on(net_env, typed, writte
 
     assert result.exit_code == (0 if written else 1), result.output
     assert "The label is part of every certificate's name." in _said(result)
-    assert "`rvs net serve reset`" in _said(result)
+    assert "run it again on each device" in _said(result)
     assert "Change the label?" in result.stderr
     assert len(net_env.requests("PATCH")) == written
 
