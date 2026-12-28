@@ -209,13 +209,15 @@ def write_netrc(
     """Point `NETRC` at a temporary copy of the user's file with *token* for the hosts of *urls*.
 
     Most tools look up the host alone. `go` looks up the host with its port when the
-    address has one, so *ports* adds that entry.
+    address has one, and *ports* writes that entry: the host alone is another service there.
     """
-    parsed = [urlparse(url) for url in urls]
-    names = {url.hostname for url in parsed if url.hostname is not None}
-    if ports:
-        names |= {url.netloc.rsplit("@", 1)[-1] for url in parsed if url.port is not None}
-    hosts = sorted(names)
+    parsed = [url for url in map(urlparse, urls) if url.hostname is not None]
+    hosts = sorted(
+        {
+            url.netloc.rsplit("@", 1)[-1] if ports and url.port is not None else str(url.hostname)
+            for url in parsed
+        }
+    )
     if not hosts:
         return
     netrc_path = temp_dir / "netrc"

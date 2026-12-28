@@ -293,7 +293,8 @@ def test_advisories_read_the_versions_the_tools_print(
 def test_netrc_has_the_port_for_go_and_no_quotes_it_would_read(tmp_path) -> None:
     original = tmp_path / "original"
     original.write_text(
-        'machine other.test login me password "with space"\nmachine plain.test login a password b\n',
+        'machine other.test login me password "with space"\nmachine plain.test login a password b\n'
+        "machine localhost login me password own\n",
         encoding="utf-8",
     )
     env = {"NETRC": str(original)}
@@ -301,7 +302,8 @@ def test_netrc_has_the_port_for_go_and_no_quotes_it_would_read(tmp_path) -> None
     write_netrc(env, ["http://localhost:8788/native/go/in/ar_x"], "secret", tmp_path, ports=True)
 
     written = (tmp_path / "netrc").read_text(encoding="utf-8")
-    assert "machine localhost login __token__ password secret\n" in written
+    # Go takes this one for the address without a port, which is another service.
+    assert "machine localhost login me password own\n" in written
     assert "machine localhost:8788 login __token__ password secret\n" in written
     assert "machine plain.test login a password b\n" in written
     parsed = netrc.netrc(env["NETRC"])
