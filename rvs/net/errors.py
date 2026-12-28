@@ -171,6 +171,11 @@ _FIELD_RULES = {
         "A device name takes lowercase letters, digits, and hyphens (not at either end), and "
         "has at most 63 characters.",
     ),
+    "https_name": (
+        "HTTPS name",
+        "An HTTPS name takes lowercase letters, digits, and hyphens (not at either end), and "
+        "has at most 63 characters.",
+    ),
     "tags": (
         "tag",
         "A tag is `tag:` followed by lowercase letters, digits, and hyphens, such as "

@@ -816,6 +816,79 @@ def test_device_rename(net_env) -> None:
     assert "Renamed device laptop to work-laptop" in result.stdout
 
 
+META = "/v0/net/meta"
+HTTPS_META = {"features": ["networks", "https_certificates"]}
+
+
+def _https_names(name: str, *, asked: bool = False) -> dict:
+    full = f"{name}.corp-23456789.net.example"
+    dates = {
+        "first_requested_at": "2027-01-10T12:00:00Z",
+        "last_requested_at": "2027-01-10T12:00:00Z",
+    }
+    return {
+        "https_name": name,
+        "https_dns_name": full,
+        "certificate_names": [{"name": full, **dates}] if asked else [],
+    }
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_device_rename_https(net_env, asked) -> None:
+    before = {**device(), **_https_names("calm-otter", asked=asked)}
+    net_env.add("GET", DEVICES, params={"limit": 100}, json=page([before]))
+    net_env.add("GET", META, json=HTTPS_META)
+    net_env.add("PATCH", f"{DEVICES}/{DEVICE_REF}", json={**device(), **_https_names("shop")})
+
+    result = net_env.invoke(
+        "device", "rename", "laptop", "shop", "--https", "--network", NETWORK_REF
+    )
+
+    assert result.exit_code == 0, result.output
+    assert net_env.write_json("PATCH", f"{DEVICES}/{DEVICE_REF}") == {"https_name": "shop"}
+    said = " ".join((result.stdout + result.stderr).split())
+    assert "The HTTPS name of laptop is shop.corp-23456789.net.example" in said
+    # Something may be served under the old name only once a certificate was asked for it.
+    assert ("`rvs net serve reset`" in said) is asked
+    assert "own name" not in said
+
+
+def test_device_rename_https_to_its_own_name_says_that_it_becomes_public(net_env) -> None:
+    net_env.add("GET", DEVICES, params={"limit": 100}, json=page([device()]))
+    net_env.add("GET", META, json=HTTPS_META)
+    net_env.add("PATCH", f"{DEVICES}/{DEVICE_REF}", json={**device(), **_https_names("laptop")})
+
+    result = net_env.invoke(
+        "device", "rename", "laptop", "laptop", "--https", "--network", NETWORK_REF, "--json"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["https_name"] == "laptop"
+    assert "becomes public with its next certificate" in " ".join(result.stderr.split())
+
+
+def test_device_rename_https_needs_a_server_that_offers_it(net_env) -> None:
+    net_env.add("GET", DEVICES, params={"limit": 100}, json=page([device()]))
+    net_env.add("GET", META, json={"features": ["networks"]})
+
+    result = net_env.invoke(
+        "device", "rename", "laptop", "shop", "--https", "--network", NETWORK_REF, root_json=True
+    )
+
+    assert result.exit_code == 1
+    assert "FeatureNotEnabled" in result.output + result.stderr
+    assert not net_env.requests("PATCH")
+
+
+def test_device_get_shows_the_https_name(net_env) -> None:
+    net_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json={**device(), **_https_names("calm-otter")})
+
+    result = net_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert "calm-otter.corp-23456789.net.example" in result.stdout
+
+
 def test_device_approve(net_env) -> None:
     net_env.add("POST", f"{DEVICES}/{DEVICE_REF}/approve", json=device())
 

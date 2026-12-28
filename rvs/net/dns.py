@@ -9,7 +9,8 @@ sends the version it read, so the server refuses the change
 (``DnsVersionConflict``) when someone changed them in between. With ``--https`` or
 ``--no-https`` it also checks that the server offers HTTPS certificates, says what
 the change means, and asks a Network Admin; so does ``--disable`` while HTTPS
-certificates are on, which need Private Networks DNS. ``labels`` lists free labels for the one label
+certificates are on, which need Private Networks DNS, and ``--label``, which is part of
+every certificate's name. ``labels`` lists free labels for the one label
 change. ``status`` runs ``rvs-net dns status`` with every argument unchanged and
 needs no sign-in.
 """
@@ -114,6 +115,17 @@ def require_network_admin(net: Context, network: dict[str, Any]) -> None:
         raise CodeError("Only a Network Admin of the network can do this.", code=ADMIN_REQUIRED)
 
 
+def _confirm_label_change(net: Context, network: dict[str, Any], *, yes: bool) -> None:
+    require_network_admin(net, network)
+    output.note(
+        "The label is part of every certificate's name. What "
+        f"`{COMMAND} net serve` shows over HTTPS in this network stops at once: run "
+        f"`{COMMAND} net serve reset` and then `{COMMAND} net serve` again on each device that "
+        "serves something. The new label becomes public with the first new certificate."
+    )
+    confirm("Change the label?", yes=yes, what="Changing the label with HTTPS certificates on")
+
+
 def confirm_https_change(
     net: Context,
     network: dict[str, Any],
@@ -130,7 +142,10 @@ def confirm_https_change(
     stored = bool(settings.get("https_certificates"))
     chosen = payload.get("https_certificates", stored)
     dns_off = stored and settings.get("enabled") is True and payload.get("enabled") is False
+    new_label = payload.get("label")
     if chosen == stored and not dns_off:
+        if stored and settings.get("enabled") and new_label not in (None, settings.get("label")):
+            _confirm_label_change(net, network, yes=yes)
         return
     if stored:
         require_network_admin(net, network)
@@ -152,9 +167,11 @@ def confirm_https_change(
     label_now, _, parent = str(settings.get("domain")).partition(".")
     output.note(
         "Names become public. Every HTTPS certificate is listed in public logs, for good. The "
-        "list shows the device's name and this network's name, such as "
-        f"laptop.{payload.get('label') or label_now}.{parent}. It shows no address. Rename a device first if "
-        "its name says too much. Turning this off later does not remove a name from the logs."
+        "list shows this network's label and a second name of the device, such as "
+        f"calm-otter.{new_label or label_now}.{parent}. It shows no address, and not the device's "
+        "own name. Each device gets two random words as its second name; change them with "
+        f"`{COMMAND} net device rename DEVICE NEW-NAME --https`. Turning this off later does not "
+        "remove a name from the logs."
     )
     confirm("Turn on HTTPS certificates?", yes=yes, what="Turning on HTTPS certificates")
 
@@ -270,12 +287,12 @@ def dns_set(
         None,
         "--https/--no-https",
         help=(
-            "Whether devices can get an HTTPS certificate for their own name. The names of "
-            "devices with a certificate become public, for good."
+            "Whether devices can get an HTTPS certificate, for a second name of their own. "
+            "Each such name and the network's label become public, for good."
         ),
         show_default=False,
     ),
-    yes: bool = yes_option("Skip the question of --https, --no-https, and --disable."),
+    yes: bool = yes_option("Skip the question of --https, --no-https, --disable, and --label."),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),

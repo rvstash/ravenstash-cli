@@ -332,8 +332,9 @@ def _https_changed(net_env, *, on: bool, **fields) -> None:
 PUBLIC_NAMES = (
     "Names become public.",
     "public logs, for good",
-    "laptop.amber-falcon.net.example",
-    "Rename a device first",
+    "calm-otter.amber-falcon.net.example",
+    "not the device's own name",
+    "rvs net device rename DEVICE NEW-NAME --https",
     "does not remove a name from the logs",
 )
 
@@ -385,7 +386,7 @@ def test_set_https_names_the_label_that_the_same_command_sets(net_env) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert "laptop.quiet-harbor.net.example" in _said(result)
+    assert "calm-otter.quiet-harbor.net.example" in _said(result)
 
 
 def test_set_no_https_says_what_stops_and_asks(net_env) -> None:
@@ -438,6 +439,34 @@ def test_https_that_is_already_so_asks_nothing(net_env, option, stored) -> None:
     assert result.exit_code == 0, result.output
     assert "Names become public" not in result.stderr
     assert "stops at once" not in result.stderr
+
+
+@pytest.mark.parametrize(("typed", "written"), [("y\n", 1), ("n\n", 0)])
+def test_a_new_label_asks_while_https_certificates_are_on(net_env, typed, written) -> None:
+    net_env.interactive()
+    _https(net_env, on=True, meta=False)
+    if written:
+        _https_changed(net_env, on=True, label="calm-otter")
+
+    result = net_env.invoke(
+        "dns", "set", "--network", NETWORK_REF, "--label", "calm-otter", input=typed
+    )
+
+    assert result.exit_code == (0 if written else 1), result.output
+    assert "The label is part of every certificate's name." in _said(result)
+    assert "`rvs net serve reset`" in _said(result)
+    assert "Change the label?" in result.stderr
+    assert len(net_env.requests("PATCH")) == written
+
+
+@pytest.mark.parametrize("fields", [{"on": False}, {"on": True, "enabled": False}])
+def test_a_new_label_asks_nothing_when_nothing_is_served_over_https(net_env, fields) -> None:
+    _https(net_env, meta=False, role=None, **fields)
+    _https_changed(net_env, label="calm-otter", **fields)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--label", "calm-otter")
+
+    assert result.exit_code == 0, result.output
 
 
 @pytest.mark.parametrize("meta", [{"features": ["networks"]}, {}])

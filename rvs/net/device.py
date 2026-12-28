@@ -13,6 +13,7 @@ from ..code.cli import CodeTyper, confirm, yes_option
 from ..identity import COMMAND
 from . import render
 from .context import (
+    Context,
     account_option,
     context,
     json_option,
@@ -25,6 +26,7 @@ from .context import (
     resolve_network,
     write,
 )
+from .dns import require_https_certificates
 from .errors import net_command
 
 
@@ -99,6 +101,31 @@ def device_get(
     render.device_view(found)
 
 
+def _change_https_name(
+    net: Context, network_ref: str, found: dict[str, Any], new_name: str, *, as_json: bool
+) -> None:
+    """Change the name of a device's certificates, and say what that does."""
+    require_https_certificates(net)
+    before = found.get("https_dns_name")
+    changed = write(
+        net, "PATCH", network_path(network_ref, "devices", found["ref"]), {"https_name": new_name}
+    )
+    _done(
+        changed,
+        f"The HTTPS name of {changed.get('given_name')} is {changed.get('https_dns_name')} "
+        f"({changed.get('ref')}).",
+        as_json=as_json,
+    )
+    if changed.get("https_name") == changed.get("given_name"):
+        output.note("It is the device's own name, which becomes public with its next certificate.")
+    asked = [item.get("name") for item in found.get("certificate_names") or []]
+    if before in asked and before != changed.get("https_dns_name"):
+        output.note(
+            "What the device served over HTTPS stops. On the device, run "
+            f"`{COMMAND} net serve reset` and then `{COMMAND} net serve` again."
+        )
+
+
 @app.command("rename")
 @net_command
 def device_rename(
@@ -108,14 +135,25 @@ def device_rename(
         metavar="NEW-NAME",
         help="Lowercase letters, digits, and hyphens; unique in the network.",
     ),
+    https: bool = typer.Option(
+        False,
+        "--https",
+        help="Change the device's HTTPS name instead, the public name in its certificates.",
+    ),
     network: str | None = network_option(),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
 ) -> None:
-    """Rename a device; its name in the network changes for every peer."""
+    """Rename a device; its name in the network changes for every peer.
+
+    With --https, change its second name, the one its HTTPS certificates are for.
+    """
     as_json = render.use_json(json_output)
     net, network_ref, found = _target(network, device, account, profile)
+    if https:
+        _change_https_name(net, network_ref, found, new_name, as_json=as_json)
+        return
     changed = write(
         net, "PATCH", network_path(network_ref, "devices", found["ref"]), {"given_name": new_name}
     )

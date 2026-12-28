@@ -173,6 +173,7 @@ def device_view(device: dict[str, Any]) -> None:
             "ID": _text(device.get("ref")),
             "Network": _text(device.get("network_ref")),
             "DNS name": _text(device.get("dns_name")),
+            **_https_name(device),
             "Host name": _text(device.get("host_name")),
             "Owner": device_owner(device),
             "OS": _text(device.get("os")),
@@ -189,6 +190,12 @@ def device_view(device: dict[str, Any]) -> None:
             **_device_certificates(device),
         }
     )
+
+
+def _https_name(device: dict[str, Any]) -> dict[str, str]:
+    """The full name a device gets HTTPS certificates for, once it has one."""
+    name = _text(device.get("https_dns_name"))
+    return {"HTTPS name": name} if name else {}
 
 
 def _device_routes(device: dict[str, Any]) -> dict[str, str]:
