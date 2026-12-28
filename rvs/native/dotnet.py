@@ -5,7 +5,9 @@ reads that one file only, so `rvs` copies the other settings of the person into 
 """
 
 import glob
+import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -83,7 +85,8 @@ _PUSH_VALUE_OPTIONS = frozenset(
 _KEY_VARIABLE_SINCE = (7, 6)
 _WITHOUT_CREDENTIAL = 16 * 1024 * 1024
 
-_SOURCE = "ravenstash"
+# The credential of a source is in a variable with its name.
+_CREDENTIAL = "NuGetPackageSourceCredentials_"
 _NUGET_ORG = "https://api.nuget.org/v3/index.json"
 _NUGET_ORG_HOSTS = frozenset({"api.nuget.org", "nuget.org", "www.nuget.org"})
 _CONFIG_NAMES = ("nuget.config", "NuGet.config", "NuGet.Config")
@@ -156,6 +159,14 @@ class Dotnet(NativeAdapter):
         files = _pushed_files(argv)
         if not files:
             output.fatal("There is no package to push: name a `.nupkg` file that exists.")
+        if _has_option(argv, "--symbol-source", "-ss") and not (
+            _has_option(argv, "--symbol-api-key", "-sk") or os.environ.get("NUGET_SYMBOL_API_KEY")
+        ):
+            output.fatal(
+                "`--symbol-source` is another server, and without a key of its own NuGet sends it "
+                "the credential of the target. Add `--symbol-api-key`, with an empty value when it "
+                "needs none, or set NUGET_SYMBOL_API_KEY."
+            )
         large = [path for path in files if path.stat().st_size > _WITHOUT_CREDENTIAL]
         if large and _nuget_version(command) < _KEY_VARIABLE_SINCE:
             output.fatal(
@@ -208,9 +219,8 @@ class Dotnet(NativeAdapter):
         source = settings.write(file, address)
         cmd[native_arg_start:] = _arguments(argv, file, source)
         env["RestoreConfigFile"] = str(file)
-        env[f"NuGetPackageSourceCredentials_{source}"] = (
-            f"Username=__token__;Password={route.package_token}"
-        )
+        for name in (source, *settings.names_of(route.read_url)):
+            env[f"{_CREDENTIAL}{name}"] = f"Username=__token__;Password={route.package_token}"
         if changes:
             env["NUGET_API_KEY"] = route.package_token
 
@@ -275,6 +285,24 @@ class _Settings:
             if _key(item) not in off
         }
 
+    def names_of(self, address: str) -> list[str]:
+        """The sources of the person with *address*, whose names no other address has.
+
+        NuGet takes the SDK of a project (`Sdk="NAME/VERSION"`) from them, and not from the
+        source of the run.
+        """
+        others = {
+            _key(item)
+            for section in ("auditSources", "packageSources")
+            for item in self._sections.get(section, [])
+            if item.get("value") != address
+        }
+        return [
+            name
+            for name, value in self.sources().items()
+            if value == address and name.lower() not in others and "=" not in name
+        ]
+
     def write(self, file: Path, address: str) -> str:
         """Write a configuration with *address* as its source, and return the name it has there."""
         sections = {
@@ -292,8 +320,8 @@ class _Settings:
         hosts = [_host(value) for value in self.sources().values()]
         if not audit and (not hosts or not _NUGET_ORG_HOSTS.isdisjoint(hosts)):
             audit.append(ET.Element("add", key="nuget.org", value=_NUGET_ORG))
-        # The credential goes to whatever has this name.
-        source = f"{_SOURCE}_target" if _SOURCE in names else _SOURCE
+        # The credential goes to whatever has this name, in a file that `rvs` does not know too.
+        source = f"ravenstash_{secrets.token_hex(4)}"
         add = ET.Element("add", key=source, value=address)
         if address.startswith("http://"):
             add.set("allowInsecureConnections", "true")
@@ -330,6 +358,11 @@ def _command(argv: list[str]) -> _Command:
     if first in _GROUPS and others:
         return _Command(first, others[0][1], others[0][0] + 1)
     return _Command(first, "", position + 1)
+
+
+def _has_option(argv: list[str], *names: str) -> bool:
+    own = argv[: separator_index(argv, 0)]
+    return any(re.split("[:=]", arg, maxsplit=1)[0] in names for arg in own)
 
 
 def _own_configuration(argv: list[str]) -> str | None:

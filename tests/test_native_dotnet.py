@@ -1,5 +1,6 @@
 """`rvs dotnet`: what NuGet gets for one run, and what a person is asked before a change."""
 
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
@@ -24,7 +25,7 @@ PUBLISH = "https://push.nuget.example.test"
 INDEX = f"{READ}/in/ar_abcdefgh/index.json"
 TOKEN = "rvs_slt" + "A" * 43
 NUGET_ORG = "https://api.nuget.org/v3/index.json"
-CREDENTIAL = {"NuGetPackageSourceCredentials_ravenstash": f"Username=__token__;Password={TOKEN}"}
+CREDENTIAL = f"Username=__token__;Password={TOKEN}"
 
 
 def _route(read: str = READ, push: str | None = PUBLISH) -> RegistryRoute:
@@ -52,6 +53,17 @@ class Run:
         self.file = self.temp_dir / "nuget.config"
         self.argv = ["FILE" if arg == str(self.file) else arg for arg in self.command[1:]]
         self.configuration = ET.parse(self.file).getroot()
+        [self.source] = self.section("packageSources")
+
+    @property
+    def credentials(self) -> dict[str, str]:
+        """The credentials in the environment, by the name of the source that gets them."""
+        prefix = "NuGetPackageSourceCredentials_"
+        return {
+            key.removeprefix(prefix): value
+            for key, value in self.env.items()
+            if key.startswith(prefix)
+        }
 
     def section(self, name: str) -> dict[str, str]:
         """The settings of a section, by key."""
@@ -106,12 +118,15 @@ def test_the_target_is_the_only_source(tmp_path) -> None:
     run = Run(tmp_path, "build", "-c", "Release")
 
     assert run.argv == ["build", "-c", "Release"]
-    assert run.section("packageSources") == {"ravenstash": INDEX}
+    assert run.section("packageSources") == {run.source: INDEX}
+    # Nothing can name it beforehand, so no other source gets the credential.
+    assert re.fullmatch(r"ravenstash_[0-9a-f]{8}", run.source)
+    assert run.credentials == {run.source: CREDENTIAL}
     for section in ("packageSources", "disabledPackageSources", "packageSourceMapping"):
         assert run.configuration.findall(f"{section}/clear")
     # The target has no list of vulnerable packages.
     assert run.section("auditSources") == {"nuget.org": NUGET_ORG}
-    assert run.env.items() >= {"RestoreConfigFile": str(run.file), **CREDENTIAL}.items()
+    assert run.env["RestoreConfigFile"] == str(run.file)
     assert "NUGET_API_KEY" not in run.env
     # Another person of this computer can read the arguments, and a crash may leave the file.
     assert TOKEN not in " ".join(run.command) + run.file.read_text(encoding="utf-8")
@@ -229,10 +244,26 @@ def test_an_audit_keeps_its_own_sources_and_their_credentials(tmp_path, project)
     assert [item.tag for item in run.configuration.findall("packageSourceCredentials/*")] == [
         "Our_x0020_audit"
     ]
-    # The credential goes by the name, and that one is somebody else here.
-    assert run.section("packageSources") == {"ravenstash_target": INDEX}
-    assert "NuGetPackageSourceCredentials_ravenstash" not in run.env
-    assert TOKEN in run.env["NuGetPackageSourceCredentials_ravenstash_target"]
+    # The credential goes by the name.
+    assert set(run.credentials) == {run.source}
+
+
+def test_the_sources_of_the_person_get_the_credential_of_the_target_only(tmp_path, project) -> None:
+    # NuGet takes the SDK of a project from them, whatever `RestoreConfigFile` says.
+    _configure(
+        project,
+        _sources(
+            **{"Our feed": INDEX, "ravenstash": "https://other.test", "Two": INDEX, "a=b": INDEX}
+        )
+        + '<auditSources><add key="two" value="https://audit.test" /></auditSources>',
+    )
+    run = Run(tmp_path, "restore")
+    assert run.credentials == {run.source: CREDENTIAL, "Our feed": CREDENTIAL}
+
+    folder = tmp_path / "second"
+    folder.mkdir()
+    isolated = Run(folder, "restore", isolate=True)
+    assert set(isolated.credentials) == {isolated.source}
 
 
 def test_nuget_org_is_not_asked_where_it_was_no_source(tmp_path, project) -> None:
@@ -306,13 +337,14 @@ def test_a_push_has_its_own_address_and_directory(tmp_path, project) -> None:
     run = Run(tmp_path, *argv)
 
     assert run.argv == [
-        *("nuget", "push", "--source", "ravenstash", str(one), str(two)),
+        *("nuget", "push", "--source", run.source, str(one), str(two)),
         *("--timeout", "60", "--skip-duplicate"),
     ]
-    assert run.section("packageSources") == {"ravenstash": f"{PUBLISH}/in/ar_abcdefgh"}
+    assert run.section("packageSources") == {run.source: f"{PUBLISH}/in/ar_abcdefgh"}
     assert run.section("config") == {"http_proxy": "http://proxy.test"}
     # NuGet 7.6 reads the key, and an older one takes the credential of the source.
-    assert run.env.items() >= {"NUGET_API_KEY": TOKEN, **CREDENTIAL}.items()
+    assert run.env["NUGET_API_KEY"] == TOKEN
+    assert run.credentials == {run.source: CREDENTIAL}
     # NuGet finds the file there, and nothing else has a way to name it for every version.
     assert Dotnet().run_directory(argv, run.temp_dir) == run.temp_dir
     assert Dotnet().run_directory(["restore"], run.temp_dir) is None
@@ -338,9 +370,10 @@ def test_a_push_starts_in_the_directory_of_its_configuration(
     result = runner.invoke(app, argv)
 
     assert result.exit_code == 0, result.output
-    assert calls == [
-        (["/bin/dotnet", "nuget", "push", "--source", "ravenstash", str(file)], True),
-    ]
+    [(command, named)] = calls
+    source = command.pop(4)
+    assert source.startswith("ravenstash_")
+    assert (command, named) == (["/bin/dotnet", "nuget", "push", "--source", str(file)], True)
     [item] = route.call_args.kwargs["artifacts"]
     assert item.identity == "NuGet Acme.Core 1.2.3"
 
@@ -348,7 +381,7 @@ def test_a_push_starts_in_the_directory_of_its_configuration(
 def test_a_delete_is_not_asked_about_twice(tmp_path) -> None:
     run = Run(tmp_path, "nuget", "delete", "Acme.Core", "1.2.3", "--api-key=secret")
     assert run.argv == [
-        *("nuget", "delete", "--source", "ravenstash", "--non-interactive"),
+        *("nuget", "delete", "--source", run.source, "--non-interactive"),
         *("Acme.Core", "1.2.3"),
     ]
     assert Run(_folder(tmp_path), *run.argv).argv.count("--non-interactive") == 1
@@ -400,6 +433,35 @@ def test_a_push_without_a_package_stops_before_a_credential(capsys) -> None:
     with pytest.raises(SystemExit):
         Dotnet().preflight(["nuget", "push", "out/*.nupkg"], ["/bin/dotnet"])
     assert "no package to push" in _said(capsys)
+
+
+@pytest.mark.parametrize(
+    ("options", "environment", "stops"),
+    [
+        ("--symbol-source https://symbols.test", {}, True),
+        ("--symbol-source=https://symbols.test --skip-duplicate", {}, True),
+        ("-ss:https://symbols.test", {}, True),
+        ("-ss https://symbols.test -sk secret", {}, False),
+        ("-ss https://symbols.test --symbol-api-key=", {}, False),
+        ("-ss https://symbols.test", {"NUGET_SYMBOL_API_KEY": "secret"}, False),
+        ("--skip-duplicate", {}, False),
+    ],
+)
+def test_a_symbol_server_never_gets_the_key_of_the_target(
+    monkeypatch, project, capsys, options: str, environment: dict[str, str], stops: bool
+) -> None:
+    # Without a key for it, NuGet sends the one of the package.
+    _package(project / "a.nupkg")
+    monkeypatch.delenv("NUGET_SYMBOL_API_KEY", raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    argv = ["nuget", "push", "a.nupkg", *options.split()]
+    if stops:
+        with pytest.raises(SystemExit):
+            Dotnet().preflight(argv, ["/bin/dotnet"])
+        assert "`--symbol-source` is another server" in _said(capsys)
+    else:
+        Dotnet().preflight(argv, ["/bin/dotnet"])
 
 
 @pytest.mark.parametrize(
