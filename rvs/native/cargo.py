@@ -135,7 +135,9 @@ class Cargo(NativeAdapter):
         addresses: dict[str, set[str]] = {}
         for registry, index in registries.items():
             addresses.setdefault(_variable(registry, "TOKEN"), set()).add(index)
-        name = _name_for(route.read_url, registries, addresses)
+        name = _name_for(route.read_url, registries, addresses, env)
+        # Cargo refuses an address with two names in the files, but not when a variable names it.
+        env[_variable(name, "INDEX")] = route.read_url
         file = temp_dir / "cargo.toml"
         # Only a file or an option can replace a source; no variable does.
         text = (
@@ -201,9 +203,16 @@ class Cargo(NativeAdapter):
                 "of this run. `rvs art native config cargo` prints the configuration that a "
                 "project needs for it."
             )
-        # `cargo +nightly` chooses the toolchain, and only as the first argument.
-        first = cmd[native_arg_start : native_arg_start + 1]
-        start = native_arg_start + bool(first and first[0].startswith("+"))
+        argv = cmd[native_arg_start:]
+        behind = (_command_index(argv) or 0) + 1
+        if command in _NO_CODE | _BUILDS and _option_values(
+            argv[behind : separator_index(argv, 0)], "--config"
+        ):
+            # Cargo then forgets each `--config` in front of the command.
+            start = native_arg_start + behind
+        else:
+            # `cargo +nightly` chooses the toolchain, and only as the first argument.
+            start = native_arg_start + bool(argv and argv[0].startswith("+"))
         cmd[start:start] = config
 
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
@@ -215,11 +224,12 @@ class Cargo(NativeAdapter):
         return [base / manifest, (base / manifest).with_name("Cargo.lock")] if manifest else []
 
     def project_dir(self, argv: list[str]) -> Path:
-        directory = _directory(argv)
+        directory = _directory(argv).resolve()
         if _command(argv) == "install":
-            # Cargo reads the configuration there, and not here.
+            # Cargo reads the configuration there, and not here. It goes up from the path as it is
+            # written, also through a link.
             directory /= arg_value(argv[: separator_index(argv, 0)], "--path") or ""
-        return directory.resolve()
+        return directory
 
     def named_registries(self, argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
         return {
@@ -353,13 +363,20 @@ def _indexes(data: dict) -> dict[str, str]:
     }
 
 
-def _name_for(target: str, registries: Mapping[str, str], addresses: Mapping[str, set[str]]) -> str:
+def _name_for(
+    target: str,
+    registries: Mapping[str, str],
+    addresses: Mapping[str, set[str]],
+    env: Mapping[str, str],
+) -> str:
     """The name of the *target* for this run.
 
     The token goes to every registry that reads the variable of this name, so no address but
     that of the target may be there (*addresses*).
     """
     own = [name for name, index in registries.items() if index == target]
+    # For Cargo, a name from a variable counts more than one from a file.
+    own.sort(key=lambda name: env.get(_variable(name, "INDEX")) != target)
     for name in (*own, _REGISTRY, _OTHER_REGISTRY):
         if addresses.get(_variable(name, "TOKEN"), {target}) == {target}:
             return name

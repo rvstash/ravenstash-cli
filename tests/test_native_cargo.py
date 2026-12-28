@@ -90,6 +90,7 @@ def test_the_target_takes_the_place_of_crates_io(tmp_path) -> None:
         "source": {"crates-io": {"replace-with": "ravenstash"}},
     }
     assert run.added == {
+        "CARGO_REGISTRIES_RAVENSTASH_INDEX": INDEX,
         "CARGO_REGISTRIES_RAVENSTASH_TOKEN": f"Bearer {TOKEN}",
         "CARGO_REGISTRIES_RAVENSTASH_CREDENTIAL_PROVIDER": "cargo:token",
     }
@@ -106,6 +107,15 @@ def test_the_target_takes_the_place_of_crates_io(tmp_path) -> None:
         (["--locked", "run", "--", "-v"], ["--config", "FILE", "--locked", "run", "--", "-v"]),
         # The configuration of the person comes later, so it wins.
         (["--config", "a=1", "tree"], ["--config", "FILE", "--config", "a=1", "tree"]),
+        # Behind the command, it makes Cargo forget every one in front of the command.
+        (["b", "--config", "a=1"], ["b", "--config", "FILE", "--config", "a=1"]),
+        (
+            ["+1.80", "publish", "--config=a=1"],
+            [*"+1.80 publish --config FILE --registry ravenstash --config=a=1".split()],
+        ),
+        (["run", "--", "--config", "a"], ["--config", "FILE", "run", "--", "--config", "a"]),
+        # An alias may end in arguments for a program, and another program has its own option.
+        (["mine", "--config", "a=1"], ["--config", "FILE", "mine", "--config", "a=1"]),
         # Two programs beside Cargo hand the option on, and only from this place.
         (
             ["clippy", "--", "-D", "warnings"],
@@ -146,6 +156,7 @@ def test_the_name_that_the_project_has_for_the_target_is_used(tmp_path, project)
     assert run.configuration["source"]["crates-io"] == {"replace-with": "our-crates"}
     assert set(run.configuration["registries"]) == {"our-crates"}
     assert run.added == {
+        "CARGO_REGISTRIES_OUR_CRATES_INDEX": INDEX,
         "CARGO_REGISTRIES_OUR_CRATES_TOKEN": f"Bearer {TOKEN}",
         "CARGO_REGISTRIES_OUR_CRATES_CREDENTIAL_PROVIDER": "cargo:token",
     }
@@ -280,6 +291,38 @@ def test_a_registry_of_the_environment_is_one_of_the_project(tmp_path) -> None:
     run = Run(tmp_path, "publish", CARGO_REGISTRIES_OUR_CRATES_INDEX=INDEX)
     assert set(run.configuration["registries"]) == {"our_crates"}
     assert _targets(run) == {"OUR_CRATES"}
+
+
+@pytest.mark.parametrize(
+    ("registries", "environment", "expected"),
+    [
+        ({"ravenstash": INDEX, "RAVENSTASH": FAR}, {}, "RAVENSTASH_TARGET"),
+        ({"ravenstash": INDEX}, {"CARGO_REGISTRIES_RAVENSTASH_INDEX": FAR}, "RAVENSTASH_TARGET"),
+        ({"mine": INDEX, "ravenstash": INDEX}, {}, "MINE"),
+        # Cargo refuses two variables with one address too.
+        ({"ravenstash": INDEX}, {"CARGO_REGISTRIES_MINE_INDEX": INDEX}, "MINE"),
+    ],
+)
+def test_one_variable_names_the_address_of_the_target(
+    tmp_path, project, registries, environment, expected: str
+) -> None:
+    # Cargo says "multiple registries are configured with the same index url" without it.
+    _configure(project, "".join(_registry(*item) for item in registries.items()))
+    run = Run(tmp_path, "fetch", **environment)
+    assert [key for key, value in run.added.items() if value == INDEX] == [
+        f"CARGO_REGISTRIES_{expected}_INDEX"
+    ]
+    assert expected in _targets(run)
+
+
+@pytest.mark.parametrize("path", ["sub", "crates/../far/sub"])
+def test_an_install_goes_up_from_the_path_as_it_is_written(tmp_path, project, path: str) -> None:
+    # The configuration is beside the link, and in the directory that `..` leaves again.
+    for folder in (project / "crates", tmp_path / "elsewhere" / "sub", project / "far" / "sub"):
+        folder.mkdir(parents=True)
+    (project / "sub").symlink_to(tmp_path / "elsewhere" / "sub")
+    _configure(project if path == "sub" else project / "crates", _registry("RAVENSTASH"))
+    assert _targets(Run(tmp_path, "install", "--path", path)) == {"RAVENSTASH_TARGET"}
 
 
 def test_two_registries_with_one_variable_get_no_token(tmp_path, project, capsys) -> None:
