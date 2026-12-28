@@ -90,7 +90,6 @@ def test_the_target_takes_the_place_of_crates_io(tmp_path) -> None:
         "source": {"crates-io": {"replace-with": "ravenstash"}},
     }
     assert run.added == {
-        "CARGO_REGISTRIES_RAVENSTASH_INDEX": INDEX,
         "CARGO_REGISTRIES_RAVENSTASH_TOKEN": f"Bearer {TOKEN}",
         "CARGO_REGISTRIES_RAVENSTASH_CREDENTIAL_PROVIDER": "cargo:token",
     }
@@ -156,7 +155,6 @@ def test_the_name_that_the_project_has_for_the_target_is_used(tmp_path, project)
     assert run.configuration["source"]["crates-io"] == {"replace-with": "our-crates"}
     assert set(run.configuration["registries"]) == {"our-crates"}
     assert run.added == {
-        "CARGO_REGISTRIES_OUR_CRATES_INDEX": INDEX,
         "CARGO_REGISTRIES_OUR_CRATES_TOKEN": f"Bearer {TOKEN}",
         "CARGO_REGISTRIES_OUR_CRATES_CREDENTIAL_PROVIDER": "cargo:token",
     }

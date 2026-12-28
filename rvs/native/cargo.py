@@ -29,7 +29,7 @@ from .common import (
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     from .common import PackageOperation, RegistryRoute
 
@@ -136,8 +136,11 @@ class Cargo(NativeAdapter):
         for registry, index in registries.items():
             addresses.setdefault(_variable(registry, "TOKEN"), set()).add(index)
         name = _name_for(route.read_url, registries, addresses, env)
-        # Cargo refuses an address with two names in the files, but not when a variable names it.
-        env[_variable(name, "INDEX")] = route.read_url
+        files = _indexes([*_given_configurations(argv), *_configurations(argv, env)])
+        if route.read_url in {index for other, index in files.items() if other != name}:
+            # Cargo refuses an address with two names in the files, but not when a variable names
+            # it. It then prints a note about a name with `-`, so this is only for two names.
+            env[_variable(name, "INDEX")] = route.read_url
         file = temp_dir / "cargo.toml"
         # Only a file or an option can replace a source; no variable does.
         text = (
@@ -339,12 +342,9 @@ def _with_included(data: dict, base: Path, seen: set[Path]) -> Iterator[dict]:
 
 def _registries(argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
     """The registries that the configuration names, with the address of each index."""
-    found: dict[str, str] = {}
-    for data in _given_configurations(argv):
-        found = {**_indexes(data), **found}
-    for data in _configurations(argv, env):
-        for name, index in _indexes(data).items():
-            found.setdefault(name, env.get(_variable(name, "INDEX"), index))
+    found = _indexes(_given_configurations(argv))
+    for name, index in _indexes(_configurations(argv, env)).items():
+        found.setdefault(name, env.get(_variable(name, "INDEX"), index))
     for variable, index in env.items():
         name = variable.removeprefix("CARGO_REGISTRIES_").removesuffix("_INDEX")
         if variable == _variable(name, "INDEX"):
@@ -354,13 +354,16 @@ def _registries(argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
     return found
 
 
-def _indexes(data: dict) -> dict[str, str]:
-    registries = data.get("registries")
-    return {
-        name: registry["index"]
-        for name, registry in (registries.items() if isinstance(registries, dict) else ())
-        if isinstance(registry, dict) and isinstance(registry.get("index"), str)
-    }
+def _indexes(configurations: Iterable[dict]) -> dict[str, str]:
+    """The address of each registry in *configurations*, of which the first counts most."""
+    found: dict[str, str] = {}
+    for data in configurations:
+        registries = data.get("registries")
+        for name, registry in registries.items() if isinstance(registries, dict) else ():
+            index = registry.get("index") if isinstance(registry, dict) else None
+            if isinstance(index, str):
+                found.setdefault(name, index)
+    return found
 
 
 def _name_for(
