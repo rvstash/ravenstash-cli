@@ -13,6 +13,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import urlsplit
@@ -147,6 +148,8 @@ class Dotnet(NativeAdapter):
         if command.action in _LOCAL_ACTIONS.get(command.group, ()):
             return False
         own = native_args[: separator_index(native_args, 0)]
+        if command.group == "test" and _tests_are_built(own):
+            return False
         asks_for_help = own[command.end : command.end + 1] in (["--help"], ["-h"], ["-?"])
         return not asks_for_help and {"--no-build", "--no-restore"}.isdisjoint(own)
 
@@ -177,8 +180,8 @@ class Dotnet(NativeAdapter):
         ):
             output.fatal(
                 "`--symbol-source` is another server, and without a key of its own NuGet sends it "
-                "the credential of the target. Add `--symbol-api-key`, with an empty value when it "
-                "needs none, or set NUGET_SYMBOL_API_KEY."
+                'the credential of the target. Add `--symbol-api-key KEY`, with `""` as the KEY '
+                "when it needs none, or set NUGET_SYMBOL_API_KEY."
             )
         large = [path for path in files if path.stat().st_size > _WITHOUT_CREDENTIAL]
         if large and _nuget_version(command) < _KEY_VARIABLE_SINCE:
@@ -232,13 +235,16 @@ class Dotnet(NativeAdapter):
         source = settings.write(file, address)
         cmd[native_arg_start:] = _arguments(argv, file, source)
         env[_FILE_PROPERTY] = str(file)
-        if other := self._other_configuration(argv):
+        other = self._other_configuration(argv)
+        if other:
             output.warn(
                 f"{clean_display(display_path(other))} sets {_FILE_PROPERTY}, so this command takes "
                 "packages from the sources of that file, and not from the target. `restore`, "
                 "`build`, `run`, `test`, `pack`, and `publish` do use the target."
             )
-        for name in (source, *settings.names_of(route.read_url)):
+        # A source of that other file may have one of these names, and another address.
+        own_names = [] if other else settings.names_of(route.read_url)
+        for name in (source, *own_names):
             env[f"{_CREDENTIAL}{name}"] = f"Username=__token__;Password={route.package_token}"
         if changes:
             env["NUGET_API_KEY"] = route.package_token
@@ -415,9 +421,32 @@ def _sets_configuration(path: Path) -> bool:
     )
 
 
+def _tests_are_built(own: list[str]) -> bool:
+    """Whether `dotnet test` gets an assembly: it then is `dotnet vstest`, and restores nothing."""
+    return any(
+        arg.lower().endswith((".dll", ".exe"))
+        and not arg.startswith("-")
+        and before not in {"-p", "--property"}
+        for before, arg in pairwise(["", *own])
+    )
+
+
 def _has_option(argv: list[str], *names: str) -> bool:
-    own = argv[: separator_index(argv, 0)]
-    return any(re.split("[:=]", arg, maxsplit=1)[0] in names for arg in own)
+    """Whether an option is there. For NuGet, one with nothing behind its `=` or `:` is not."""
+    own = (re.split("[:=]", arg, maxsplit=1) for arg in argv[: separator_index(argv, 0)])
+    return any(name in names and value != [""] for name, *value in own)
+
+
+def _with_equal_sign(arg: str, names: set[str]) -> str:
+    """`--source=x` for `--source:x`, which is the same for .NET."""
+    name, colon, value = arg.partition(":")
+    return f"{name}={value}" if colon and name in names else arg
+
+
+def _remove(args: list[str], names: set[str]) -> None:
+    end = separator_index(args, 0)
+    args[:end] = [_with_equal_sign(arg, names) for arg in args[:end]]
+    remove_value_options(args, names, 0)
 
 
 def _own_configuration(argv: list[str]) -> str | None:
@@ -426,7 +455,8 @@ def _own_configuration(argv: list[str]) -> str | None:
     if group in _HAS_SOURCES:
         # `package list` calls it `--config`, which is another option of other commands.
         short = "--config" if group == "package" else None
-        if value := arg_value(own, "--configfile", short):
+        args = [_with_equal_sign(arg, {"--config", "--configfile"}) for arg in own]
+        if value := arg_value(args, "--configfile", short):
             return value
     given = [found[1] for arg in own if (found := _GIVEN_FILE.fullmatch(arg))]
     return given[-1] if given else None
@@ -438,15 +468,15 @@ def _arguments(argv: list[str], file: Path, source: str) -> list[str]:
     result = list(argv)
     if name[0] in _HAS_SOURCES:
         names = {"--source", "-s"} if name[0] in _HAS_SHORT_SOURCE else {"--source"}
-        remove_value_options(result, names, 0)
+        _remove(result, names)
         if result != argv and name not in _CHANGES:
             output.note("`--source` has no effect: the target is the only source of this run.")
-        remove_value_options(result, {"--configfile"}, 0)
+        _remove(result, {"--configfile"})
         if name[0] == "package":
-            remove_value_options(result, {"--config"}, 0)
+            _remove(result, {"--config"})
     options: list[str] = []
     if name in _CHANGES:
-        remove_value_options(result, {"--api-key", "-k"}, 0)
+        _remove(result, {"--api-key", "-k"})
         options = ["--source", source]
     elif name in _BY_OPTION or (name == ("package", "list") and _ASKS_SOURCES & {*argv}):
         options = ["--configfile", str(file)]

@@ -165,6 +165,10 @@ def test_plain_http_has_to_be_allowed(tmp_path) -> None:
         ("build --source https://a.test", "build -p:RestoreConfigFile=FILE"),
         ("package add Serilog --source=https://a.test", "package add Serilog"),
         ("workload install maui -s https://a.test", "workload install --configfile FILE maui"),
+        ("restore -s:https://a.test -v:q", "restore -v:q -p:RestoreConfigFile=FILE"),
+        ("tool install a --source:https://a.test", "tool install --configfile FILE a"),
+        ("tool update a --configfile:x", "tool update --configfile FILE a"),
+        ("build -s:x --source:y", "build -s:x -p:RestoreConfigFile=FILE"),
         # `dnx` reads its options also behind the name of the tool, up to `--`.
         (
             "dnx dotnetsay --source x --configfile y -- --source z",
@@ -307,6 +311,10 @@ def test_a_named_configuration_is_the_only_one(tmp_path, project) -> None:
     folder.mkdir()
     run = Run(folder, "build", "--property:Z=1;restoreconfigfile=other.config;Y=2")
     assert run.section("config") == {"b": "named"}
+
+    folder = tmp_path / "fourth"
+    folder.mkdir()
+    assert Run(folder, "restore", "--configfile:other.config").section("config") == {"b": "named"}
 
 
 def test_a_file_of_the_program_is_not_the_configuration(tmp_path, project, capsys) -> None:
@@ -477,7 +485,11 @@ def test_a_push_without_a_package_stops_before_a_credential(capsys) -> None:
         ("--symbol-source=https://symbols.test --skip-duplicate", {}, True),
         ("-ss:https://symbols.test", {}, True),
         ("-ss https://symbols.test -sk secret", {}, False),
-        ("-ss https://symbols.test --symbol-api-key=", {}, False),
+        # NuGet takes these as no key at all, and an argument that is empty as a key.
+        ("-ss https://symbols.test --symbol-api-key=", {}, True),
+        ("-ss https://symbols.test -sk:", {}, True),
+        ("-ss https://symbols.test -sk=a=", {}, False),
+        ("-ss https://symbols.test --symbol-api-key EMPTY", {}, False),
         ("-ss https://symbols.test", {"NUGET_SYMBOL_API_KEY": "secret"}, False),
         ("--skip-duplicate", {}, False),
     ],
@@ -490,7 +502,7 @@ def test_a_symbol_server_never_gets_the_key_of_the_target(
     monkeypatch.delenv("NUGET_SYMBOL_API_KEY", raising=False)
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
-    argv = ["nuget", "push", "a.nupkg", *options.split()]
+    argv = ["nuget", "push", "a.nupkg", *("" if o == "EMPTY" else o for o in options.split())]
     if stops:
         with pytest.raises(SystemExit):
             Dotnet().preflight(argv, ["/bin/dotnet"])
@@ -556,6 +568,13 @@ def test_an_older_nuget_cannot_push_a_large_package(
         ("workload list", False),
         ("build --no-restore", False),
         ("test --no-build", False),
+        # `dotnet vstest` runs an assembly, and knows no `-p:`.
+        ("test bin/app.dll --logger trx", False),
+        ("test --logger trx bin/App.EXE", False),
+        ("test app.csproj --property Name=app.dll", True),
+        ("test -p:Name=app.dll", True),
+        ("test -- app.dll", True),
+        ("build app.dll", True),
         ("restore", True),
         ("-d build", True),
         # A new project is restored too.
@@ -714,6 +733,21 @@ def test_a_project_with_a_configuration_of_its_own_is_named(
     folder.mkdir()
     Run(folder, *argv.split())
     assert "RestoreConfigFile" not in _said(capsys)
+
+
+@pytest.mark.parametrize(("argv", "named"), [("restore", True), ("add package Serilog", False)])
+def test_a_source_of_the_file_of_the_project_never_gets_the_credential(
+    tmp_path, project, argv: str, named: bool
+) -> None:
+    # `add package` reads that file, in which `company` may be another server.
+    _configure(project, _sources(company=INDEX))
+    text = (
+        "<Project><PropertyGroup><RestoreConfigFile>x</RestoreConfigFile></PropertyGroup></Project>"
+    )
+    (project / "app.csproj").write_text(text, encoding="utf-8")
+    run = Run(tmp_path, *argv.split())
+    assert ("company" in run.credentials) is named
+    assert run.credentials[run.source] == CREDENTIAL
 
 
 def test_a_project_file_that_is_no_xml_is_left_to_the_tool(tmp_path, project, capsys) -> None:
