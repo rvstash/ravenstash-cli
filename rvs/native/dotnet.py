@@ -61,7 +61,6 @@ _PUSH = ("nuget", "push")
 _DELETE = ("nuget", "delete")
 _CHANGES = frozenset({_PUSH, _DELETE})
 _TOOL_INSTALLS = frozenset({("tool", "install"), ("tool", "restore"), ("tool", "update")})
-# The words behind the name of the package belong to the tool.
 _TOOL_RUNS = frozenset({("dnx", ""), ("tool", "exec")})
 # Every other command may run the build of the project, its tests, or a program.
 _NO_CODE_GROUPS = frozenset({"new", "nuget", "package", "restore", "workload"})
@@ -82,6 +81,13 @@ _BY_OPTION = frozenset(
 _ASKS_SOURCES = frozenset({"--deprecated", "--outdated", "--vulnerable"})
 # ... and these only look into the directory they run in.
 _BY_DIRECTORY = _CHANGES | {("new", "details"), ("new", "install"), ("new", "update")}
+
+# The commands with `--source` and `--configfile`; some do not show them in their help. `run` gives
+# what it does not know to the program, `test` to the tests, and `new` to the template.
+_HAS_SOURCES = frozenset(
+    {"build", "dnx", "nuget", "pack", "package", "publish", "restore", "tool", "workload"}
+)
+_HAS_SHORT_SOURCE = frozenset({"nuget", "package", "restore", "workload"})
 
 _PUSH_VALUE_OPTIONS = frozenset(
     {"--api-key", "--configfile", "--source", "--symbol-api-key", "--symbol-source", "--timeout"}
@@ -250,8 +256,12 @@ class Dotnet(NativeAdapter):
         return next((path for path in files if _sets_configuration(path)), None)
 
     def project_dir(self, argv: list[str]) -> Path:
-        if _command(argv).group not in {"dnx", "new", "nuget", "tool", "workload"}:
+        group = _command(argv).group
+        if group not in {"dnx", "new", "nuget", "tool", "workload"}:
             words = positionals(argv[: separator_index(argv, 0)], frozenset())[1:]
+            if group == "run" or group.endswith(".cs"):
+                # These are for the program.
+                words = []
             for word in (arg_value(argv, "--project"), *words):
                 path = Path.cwd() / word if word else None
                 if path is not None and path.is_dir():
@@ -412,21 +422,23 @@ def _has_option(argv: list[str], *names: str) -> bool:
 
 def _own_configuration(argv: list[str]) -> str | None:
     own = argv[: separator_index(argv, 0)]
-    # `package list` calls it `--config`, which is another option of other commands.
-    short = "--config" if _command(argv).group == "package" else None
+    group = _command(argv).group
+    if group in _HAS_SOURCES:
+        # `package list` calls it `--config`, which is another option of other commands.
+        short = "--config" if group == "package" else None
+        if value := arg_value(own, "--configfile", short):
+            return value
     given = [found[1] for arg in own if (found := _GIVEN_FILE.fullmatch(arg))]
-    return arg_value(own, "--configfile", short) or (given[-1] if given else None)
+    return given[-1] if given else None
 
 
 def _arguments(argv: list[str], file: Path, source: str) -> list[str]:
     """The arguments for a run with the configuration *file*, in which *source* is the target."""
     name = _command(argv).name
     result = list(argv)
-    if name not in _TOOL_RUNS:
-        if name[0] in {"nuget", "package", "restore"}:
-            remove_value_options(result, {"--source", "-s"}, 0)
-        else:
-            remove_value_options(result, {"--source"}, 0)
+    if name[0] in _HAS_SOURCES:
+        names = {"--source", "-s"} if name[0] in _HAS_SHORT_SOURCE else {"--source"}
+        remove_value_options(result, names, 0)
         if result != argv and name not in _CHANGES:
             output.note("`--source` has no effect: the target is the only source of this run.")
         remove_value_options(result, {"--configfile"}, 0)

@@ -159,13 +159,28 @@ def test_plain_http_has_to_be_allowed(tmp_path) -> None:
         ("tool install -g dotnet-ef", "tool install --configfile FILE -g dotnet-ef"),
         ("-d tool restore --configfile=x", "-d tool restore --configfile FILE"),
         ("workload update", "workload update --configfile FILE"),
-        # What stands behind the name of a tool is for the tool.
-        ("dnx dotnetsay --source x", "dnx --configfile FILE dotnetsay --source x"),
         ("tool exec dotnetsay hi", "tool exec --configfile FILE dotnetsay hi"),
         # Another source of the command line would take the place of the target.
         ("restore -s https://a.test --no-cache", "restore --no-cache -p:RestoreConfigFile=FILE"),
         ("build --source https://a.test", "build -p:RestoreConfigFile=FILE"),
         ("package add Serilog --source=https://a.test", "package add Serilog"),
+        ("workload install maui -s https://a.test", "workload install --configfile FILE maui"),
+        # `dnx` reads its options also behind the name of the tool, up to `--`.
+        (
+            "dnx dotnetsay --source x --configfile y -- --source z",
+            "dnx --configfile FILE dotnetsay -- --source z",
+        ),
+        # These have no such options, and give them to the program, the tests, or the template.
+        (
+            "run import --source data.csv --configfile settings.json",
+            "run import --source data.csv --configfile settings.json -p:RestoreConfigFile=FILE",
+        ),
+        (
+            "app.cs --source data.csv -s x",
+            "app.cs --source data.csv -s x -p:RestoreConfigFile=FILE",
+        ),
+        ("test --source x", "test --source x -p:RestoreConfigFile=FILE"),
+        ("new acme-app --source x", "new acme-app --source x"),
         # `-s` is `--settings` here.
         ("test -s ci.runsettings", "test -s ci.runsettings -p:RestoreConfigFile=FILE"),
     ],
@@ -294,6 +309,13 @@ def test_a_named_configuration_is_the_only_one(tmp_path, project) -> None:
     assert run.section("config") == {"b": "named"}
 
 
+def test_a_file_of_the_program_is_not_the_configuration(tmp_path, project, capsys) -> None:
+    (project / "settings.json").write_text("{}", encoding="utf-8")
+    run = Run(tmp_path, "run", "import", "--source", "x", "--configfile", "settings.json")
+    assert run.section("config") == {}
+    assert _said(capsys) == ""
+
+
 def test_an_isolated_run_reads_no_configuration(tmp_path, project, capsys) -> None:
     _configure(project, "not even XML <")
     run = Run(tmp_path, "restore", isolate=True)
@@ -326,6 +348,9 @@ def test_a_configuration_that_is_no_xml_stops_the_run(tmp_path, project, capsys)
         # The name of a template, not the directory.
         (["new", "src"], "."),
         (["run", "--", "src/app"], "."),
+        # The program gets this word.
+        (["run", "src/app"], "."),
+        (["app.cs", "src/app"], "."),
         (["build", "missing.csproj"], "."),
     ],
 )
