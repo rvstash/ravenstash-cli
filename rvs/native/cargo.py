@@ -5,6 +5,7 @@ crates.io, so they work without Ravenstash too.
 """
 
 import json
+import secrets
 import subprocess
 import tomllib
 from fnmatch import fnmatchcase
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import output
-from ..publishing import PublishItem
+from ..publishing import PublishItem, clean_display
 from ..runtime import tools
 from ..subprocesses import child_environment, find_program
 from .adapter import NativeAdapter
@@ -23,6 +24,7 @@ from .common import (
     nearest_named_files,
     positionals,
     remove_value_options,
+    separator_index,
 )
 
 
@@ -125,30 +127,47 @@ class Cargo(NativeAdapter):
         *,
         isolate: bool,
     ) -> None:
-        if len(self.operations(cmd[native_arg_start:])) > 1:
+        argv = cmd[native_arg_start:]
+        if len(self.operations(argv)) > 1:
             # Cargo itself finds this address in the index. A mirror has none, and stops here.
             _ = route.publish_url
-        registries = _registries(env)
-        name = next(
-            (name for name, index in registries.items() if index == route.read_url),
-            _OTHER_REGISTRY if _REGISTRY in registries else _REGISTRY,
-        )
+        registries = _registries(argv, env)
+        addresses: dict[str, set[str]] = {}
+        for registry, index in registries.items():
+            addresses.setdefault(_variable(registry, "TOKEN"), set()).add(index)
+        name = _name_for(route.read_url, registries, addresses)
         file = temp_dir / "cargo.toml"
         # Only a file or an option can replace a source; no variable does.
-        file.write_text(
+        text = (
             f"[registries.{json.dumps(name)}]\n"
             f"index = {json.dumps(route.read_url)}\n"
             'credential-provider = "cargo:token"\n\n'
-            f"[source.crates-io]\nreplace-with = {json.dumps(name)}\n",
-            encoding="utf-8",
+            f"[source.crates-io]\nreplace-with = {json.dumps(name)}\n"
         )
+        if _names_a_source(name, argv, env):
+            # `replace-with` takes a source of this name before the registry.
+            text += f"\n[source.{json.dumps(name)}]\nregistry = {json.dumps(route.read_url)}\n"
+        file.write_text(text, encoding="utf-8")
         self._add_options(cmd, native_arg_start, env, name, file)
 
         tokens = {**dict(route.scoped_tokens), route.read_url: route.package_token}
+        shared: set[str] = set()
         for registry, index in {**registries, name: route.read_url}.items():
-            if index in tokens:
-                env[_variable(registry, "TOKEN")] = f"Bearer {tokens[index]}"
-                env[_variable(registry, "CREDENTIAL_PROVIDER")] = "cargo:token"
+            if index not in tokens:
+                continue
+            variable = _variable(registry, "TOKEN")
+            if len(addresses.get(variable, ())) > 1:
+                shared.add(variable)
+                continue
+            env[variable] = f"Bearer {tokens[index]}"
+            env[_variable(registry, "CREDENTIAL_PROVIDER")] = "cargo:token"
+        if shared:
+            names = sorted(name for name in registries if _variable(name, "TOKEN") in shared)
+            output.warn(
+                f"The Cargo configuration names the registries {clean_display(', '.join(names))}. "
+                "Cargo reads one credential for these names, because it does not look at capitals, "
+                "`-`, and `_` there. Their addresses differ, so `rvs` gives them none. Rename one."
+            )
         if route.read_url.startswith("sparse+http://"):
             # Over plain HTTP, Cargo asks for HTTP/2 inside the request itself, and some servers
             # then drop the body of a publish. HTTPS has no such question.
@@ -176,7 +195,7 @@ class Cargo(NativeAdapter):
             if parts is None or not parts.isdisjoint(_words(cmd[native_arg_start:])[1:2]):
                 append_native_options(cmd, config, native_arg_start)
             return
-        if _is_other_program(command, env):
+        if _is_other_program(cmd[native_arg_start:], env):
             output.warn(
                 f"`cargo {command}` is a program of its own, and Cargo does not give it the target "
                 "of this run. `rvs art native config cargo` prints the configuration that a "
@@ -195,11 +214,17 @@ class Cargo(NativeAdapter):
         manifest = arg_value(argv, "--manifest-path", "-m")
         return [base / manifest, (base / manifest).with_name("Cargo.lock")] if manifest else []
 
+    def project_dir(self, argv: list[str]) -> Path:
+        directory = _directory(argv)
+        if _command(argv) == "install":
+            # Cargo reads the configuration there, and not here.
+            directory /= arg_value(argv[: separator_index(argv, 0)], "--path") or ""
+        return directory.resolve()
+
     def named_registries(self, argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
-        del argv
         return {
             f"the {name} registry the Cargo configuration names": index
-            for name, index in _registries(env).items()
+            for name, index in _registries(argv, env).items()
         }
 
     def file_sources(self, path: Path) -> list[str] | None:
@@ -250,32 +275,110 @@ def _home(env: Mapping[str, str]) -> Path:
     return Path(env.get("CARGO_HOME") or Path.home() / ".cargo").expanduser()
 
 
-def _configurations(env: Mapping[str, str]) -> Iterator[dict]:
-    """The configuration files of this directory, nearest first, and that of the home."""
-    names = tuple(f".cargo/{name}" for name in _CONFIG_NAMES)
-    home = [_home(env) / name for name in _CONFIG_NAMES]
-    for path in [*nearest_named_files(names), *(path for path in home if path.is_file())]:
+def _directory(argv: list[str]) -> Path:
+    """Where Cargo runs: `-C` in front of the command changes the directory first."""
+    return Path.cwd() / (arg_value(argv[: _command_index(argv) or 0], "-C") or "")
+
+
+def _given_configurations(argv: list[str]) -> Iterator[dict]:
+    """What `--config` of the command says, the one that counts most first: the last."""
+    seen: set[Path] = set()
+    for value in reversed(_option_values(argv[: separator_index(argv, 0)], "--config")):
+        file = _directory(argv) / value
+        if file.is_file():
+            yield from _read_configuration(file, seen)
+            continue
         try:
-            yield tomllib.loads(path.read_text(encoding="utf-8"))
-        except OSError, UnicodeError, tomllib.TOMLDecodeError:
-            # Cargo says itself what is wrong with its file.
+            yield from _with_included(tomllib.loads(value), _directory(argv), seen)
+        except tomllib.TOMLDecodeError:
+            # Cargo says itself what is wrong with it.
             continue
 
 
-def _registries(env: Mapping[str, str]) -> dict[str, str]:
-    """The registries that the configuration files name, with the address of each index."""
+def _configurations(argv: list[str], env: Mapping[str, str]) -> Iterator[dict]:
+    """The configuration files of the project, nearest first, and that of the home."""
+    names = tuple(f".cargo/{name}" for name in _CONFIG_NAMES)
+    home = [_home(env) / name for name in _CONFIG_NAMES]
+    seen: set[Path] = set()
+    for path in [*nearest_named_files(names, Cargo().project_dir(argv)), *home]:
+        yield from _read_configuration(path, seen)
+
+
+def _read_configuration(path: Path, seen: set[Path]) -> Iterator[dict]:
+    """The configuration in *path*, and then those that it includes."""
+    if path.resolve() in seen:
+        return
+    seen.add(path.resolve())
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError, UnicodeError, tomllib.TOMLDecodeError:
+        # Cargo says itself what is wrong with its file.
+        return
+    yield from _with_included(data, path.parent, seen)
+
+
+def _with_included(data: dict, base: Path, seen: set[Path]) -> Iterator[dict]:
+    yield data
+    included = data.get("include")
+    # The later one counts more.
+    for item in reversed(included if isinstance(included, list) else [included]):
+        name = item.get("path") if isinstance(item, dict) else item
+        if isinstance(name, str):
+            yield from _read_configuration(base / name, seen)
+
+
+def _registries(argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
+    """The registries that the configuration names, with the address of each index."""
     found: dict[str, str] = {}
-    for data in _configurations(env):
-        registries = data.get("registries")
-        for name, registry in registries.items() if isinstance(registries, dict) else ():
-            index = registry.get("index") if isinstance(registry, dict) else None
-            if isinstance(index, str):
-                found.setdefault(name, index)
+    for data in _given_configurations(argv):
+        found = {**_indexes(data), **found}
+    for data in _configurations(argv, env):
+        for name, index in _indexes(data).items():
+            found.setdefault(name, env.get(_variable(name, "INDEX"), index))
+    for variable, index in env.items():
+        name = variable.removeprefix("CARGO_REGISTRIES_").removesuffix("_INDEX")
+        if variable == _variable(name, "INDEX"):
+            # Cargo takes this address for every spelling of the name.
+            found.setdefault(name.lower(), index)
+            found.setdefault(name, index)
     return found
 
 
-def _is_other_program(command: str, env: Mapping[str, str]) -> bool:
+def _indexes(data: dict) -> dict[str, str]:
+    registries = data.get("registries")
+    return {
+        name: registry["index"]
+        for name, registry in (registries.items() if isinstance(registries, dict) else ())
+        if isinstance(registry, dict) and isinstance(registry.get("index"), str)
+    }
+
+
+def _name_for(target: str, registries: Mapping[str, str], addresses: Mapping[str, set[str]]) -> str:
+    """The name of the *target* for this run.
+
+    The token goes to every registry that reads the variable of this name, so no address but
+    that of the target may be there (*addresses*).
+    """
+    own = [name for name, index in registries.items() if index == target]
+    for name in (*own, _REGISTRY, _OTHER_REGISTRY):
+        if addresses.get(_variable(name, "TOKEN"), {target}) == {target}:
+            return name
+    return f"{_OTHER_REGISTRY}-{secrets.token_hex(4)}"
+
+
+def _names_a_source(name: str, argv: list[str], env: Mapping[str, str]) -> bool:
+    """Whether the configuration has a `[source.NAME]` that is a registry."""
+    for data in _configurations(argv, env):
+        sources = data.get("source")
+        source = sources.get(name) if isinstance(sources, dict) else None
+        if isinstance(source, dict) and "registry" in source:
+            return True
+    return False
+
+
+def _is_other_program(argv: list[str], env: Mapping[str, str]) -> bool:
     """Whether `cargo COMMAND` runs a `cargo-COMMAND` that is not part of Cargo."""
+    command = _command(argv)
     if command in _LOCAL | _NO_CODE | _BUILDS:
         return False
     program = f"cargo-{command}"
@@ -283,7 +386,7 @@ def _is_other_program(command: str, env: Mapping[str, str]) -> bool:
     own = {**env, "PATH": str(_home(env) / "bin")}
     if find_program(program, own) is None and find_program(program, env) is None:
         return False
-    return not any(command in (data.get("alias") or {}) for data in _configurations(env))
+    return not any(command in (data.get("alias") or {}) for data in _configurations(argv, env))
 
 
 def _use_empty_home(env: dict[str, str], home: Path) -> None:
@@ -343,10 +446,11 @@ def _published_packages(command: list[str], argv: list[str]) -> list[dict]:
 
 
 def _option_values(argv: list[str], option: str) -> list[str]:
-    values = [arg.partition("=")[2] for arg in argv if arg.startswith(f"{option}=")]
+    """The values of an option that may be there several times, in their order."""
     return [
-        *values,
-        *(value for arg, value in pairwise(argv) if arg == option),
+        value if arg == option else arg.partition("=")[2]
+        for arg, value in pairwise([*argv, ""])
+        if arg == option or arg.startswith(f"{option}=")
     ]
 
 

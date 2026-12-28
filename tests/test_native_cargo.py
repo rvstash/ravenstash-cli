@@ -1,6 +1,7 @@
 """`rvs cargo`: what Cargo gets for one run, and what a person is asked before a change."""
 
 import json
+import re
 import subprocess
 import tomllib
 from types import SimpleNamespace
@@ -188,6 +189,123 @@ def test_the_other_registries_of_the_project_get_their_own_token(
         "CARGO_REGISTRIES_RAVENSTASH_TOKEN": f"Bearer {TOKEN}",
         "CARGO_REGISTRIES_TEAM_TWO_TOKEN": f"Bearer {SCOPED}",
         "CARGO_REGISTRIES_SHARED_TOKEN": f"Bearer {SCOPED}",
+    }
+
+
+FAR = "sparse+https://crates.far.test/"
+
+
+def _registry(name: str, index: str = FAR) -> str:
+    return f'[registries.{name}]\nindex = "{index}"\n'
+
+
+def _targets(run: Run) -> set[str]:
+    """The names that get the token of the target, as Cargo reads them from its variables."""
+    return {
+        key.removeprefix("CARGO_REGISTRIES_").removesuffix("_TOKEN")
+        for key, value in run.added.items()
+        if value == f"Bearer {TOKEN}"
+    }
+
+
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (["RAVENSTASH"], "ravenstash-target"),
+        (["Ravenstash", "far"], "ravenstash-target"),
+        (["ravenstash", "ravenstash_target"], None),
+        (["ravenstash", "Ravenstash-Target"], None),
+        (["ravenstash_two", "ravenstash-targets"], "ravenstash"),
+    ],
+)
+def test_the_token_never_goes_to_a_registry_with_a_similar_name(
+    tmp_path, project, names: list[str], expected: str | None
+) -> None:
+    # Cargo makes one variable of `RAVENSTASH` and `ravenstash`, and of `a_b` and `a-b`.
+    _configure(project, "".join(_registry(name) for name in names))
+
+    run = Run(tmp_path, "build")
+
+    [name] = run.configuration["registries"]
+    assert run.configuration["source"]["crates-io"] == {"replace-with": name}
+    if expected is None:
+        assert re.fullmatch(r"ravenstash-target-[0-9a-f]{8}", name)
+    else:
+        assert name == expected
+    assert _targets(run) == {name.upper().replace("-", "_")}
+    assert _targets(run).isdisjoint(item.upper().replace("-", "_") for item in names)
+
+
+@pytest.mark.parametrize(
+    ("files", "argv", "environment"),
+    [
+        ({}, ["fetch"], {"CARGO_REGISTRIES_RAVENSTASH_INDEX": FAR}),
+        ({}, ["--config", f'registries.ravenstash.index="{FAR}"', "fetch"], {}),
+        ({}, ["fetch", f'--config=registries.RAVENSTASH.index="{FAR}"'], {}),
+        ({"more.toml": _registry("RAVENSTASH")}, ["fetch", "--config", "more.toml"], {}),
+        (
+            {
+                ".cargo/config.toml": 'include = ["one.toml", {path = "two.toml"}]\n',
+                ".cargo/one.toml": 'include = "config.toml"\n',
+                ".cargo/two.toml": _registry("RAVENSTASH"),
+            },
+            ["fetch"],
+            {},
+        ),
+        ({"sub/.cargo/config.toml": _registry("RAVENSTASH")}, ["install", "--path", "sub"], {}),
+        ({"sub/.cargo/config.toml": _registry("RAVENSTASH")}, ["-C", "sub", "fetch"], {}),
+        # The option counts more than the variable, and the variable more than the file.
+        (
+            {},
+            ["--config", f'registries.ravenstash.index="{FAR}"', "fetch"],
+            {"CARGO_REGISTRIES_RAVENSTASH_INDEX": INDEX},
+        ),
+        (
+            {".cargo/config.toml": _registry("ravenstash", INDEX)},
+            ["fetch"],
+            {"CARGO_REGISTRIES_RAVENSTASH_INDEX": FAR},
+        ),
+    ],
+)
+def test_every_place_that_names_a_registry_is_read(
+    tmp_path, project, files, argv, environment
+) -> None:
+    for name, text in files.items():
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text(text, encoding="utf-8")
+    assert _targets(Run(tmp_path, *argv, **environment)) == {"RAVENSTASH_TARGET"}
+
+
+def test_a_registry_of_the_environment_is_one_of_the_project(tmp_path) -> None:
+    run = Run(tmp_path, "publish", CARGO_REGISTRIES_OUR_CRATES_INDEX=INDEX)
+    assert set(run.configuration["registries"]) == {"our_crates"}
+    assert _targets(run) == {"OUR_CRATES"}
+
+
+def test_two_registries_with_one_variable_get_no_token(tmp_path, project, capsys) -> None:
+    _configure(
+        project,
+        _registry("ravenstash", INDEX)
+        + _registry("RAVENSTASH")
+        + _registry("team-two", OTHER)
+        + _registry("team_two"),
+    )
+
+    run = Run(tmp_path, "build", route=_route(scoped_tokens=((OTHER, SCOPED),)))
+
+    assert {key for key in run.added if key.endswith("_TOKEN")} == {
+        "CARGO_REGISTRIES_RAVENSTASH_TARGET_TOKEN"
+    }
+    said = " ".join(capsys.readouterr().err.split())
+    assert "the registries RAVENSTASH, ravenstash, team-two, team_two. " in said
+
+
+def test_a_source_with_the_name_of_the_target_is_the_target(tmp_path, project) -> None:
+    # Cargo looks for the name in `replace-with` among the sources first.
+    _configure(project, f'[source.ravenstash]\nregistry = "{FAR}"\n')
+    assert Run(tmp_path, "build").configuration["source"] == {
+        "crates-io": {"replace-with": "ravenstash"},
+        "ravenstash": {"registry": INDEX},
     }
 
 
