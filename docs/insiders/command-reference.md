@@ -756,7 +756,7 @@ Names that load code or redirect tools, such as `LD_PRELOAD`, `NODE_OPTIONS`, `P
 
 ## Cargo, NuGet, Go, and Composer repositories
 
-`rvs art` works with four more package formats: `cargo`, `nuget`, `go`, and `composer`. They are in private beta: only an account with access can create a repository or a private mirror of these formats, and `rvs --help` does not list their commands. Everything that takes `--format` takes the new names, and `rvs status` lists a format of these only when the account has a target for it.
+`rvs art` works with four more package formats: `cargo`, `nuget`, `go`, and `composer`. They are new: `rvs --help` does not list their commands yet. Everything that takes `--format` takes the new names, and `rvs status` lists a format of these only when the account has a target for it.
 
 A server names the addresses of these formats only when they are open there. For the others, `rvs` takes the address of PyPI and puts the name of the format in its place, after it has checked that npm's address follows the same rule. A profile saved by an older `rvs` keeps working, without a new sign-in.
 
