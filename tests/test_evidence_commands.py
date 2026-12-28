@@ -126,6 +126,8 @@ def test_stage_coordinate_validation_rejects_mixed_python_release(
     [
         ("npm", "@scope/demo-package", "2.0.0", "scope-demo-package-2.0.0.tgz"),
         ("maven", "org.example:demo", "3.1.0", "demo-3.1.0-sources.jar"),
+        ("cargo", "demo", "1.0.0", "demo-1.0.0.crate"),
+        ("composer", "acme/demo", "1.0.0", "any-name.zip"),
     ],
 )
 def test_stage_coordinate_validation_accepts_native_filenames(

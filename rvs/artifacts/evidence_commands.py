@@ -159,6 +159,9 @@ def _validate_distribution_coordinates(
             if not item.filename.endswith(".tgz") or item.filename[:-4] != expected_stem:
                 output.fatal(f"{item.filename} does not match npm package {package} {version}.")
         return
+    if format != "maven":
+        # Ravenstash names these files itself, and their digest binds them.
+        return
     artifact_id = package.rsplit(":", maxsplit=1)[-1]
     expected_prefix = f"{artifact_id}-{version}"
     for item in files:
@@ -368,7 +371,7 @@ def stage(
     target: Annotated[str, typer.Option("--target")],
     package: Annotated[str, typer.Option("--package")],
     version: Annotated[str, typer.Option("--version")],
-    format: Annotated[Literal["pypi", "npm", "maven"], typer.Option("--format")],
+    format: Annotated[cfg_mod.PackageFormat, typer.Option("--format")],
     scope: Annotated[Literal["artifact", "release"], typer.Option("--scope")] = "release",
     evidence: Annotated[list[str] | None, typer.Option("--evidence")] = None,
     analysis_context: Annotated[str, typer.Option("--analysis-context")] = "",
@@ -419,7 +422,7 @@ def stage(
 def upload(
     evidence_file: Annotated[pathlib.Path, typer.Argument()],
     target: Annotated[str, typer.Option("--target")],
-    format: Annotated[Literal["pypi", "npm", "maven"], typer.Option("--format")],
+    format: Annotated[cfg_mod.PackageFormat, typer.Option("--format")],
     package: Annotated[str, typer.Option("--package")],
     version: Annotated[str, typer.Option("--version")],
     artifact_sha256: Annotated[list[str], typer.Option("--artifact-sha256")],
@@ -510,7 +513,7 @@ def status(
 def list_intents(
     target: Annotated[str, typer.Option("--target")],
     format: Annotated[
-        Literal["pypi", "npm", "maven"] | None,
+        cfg_mod.PackageFormat | None,
         typer.Option("--format", help="Require this enabled format on the target."),
     ] = None,
     account: Annotated[str | None, typer.Option("--account")] = None,
