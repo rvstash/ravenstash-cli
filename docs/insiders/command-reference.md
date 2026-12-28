@@ -850,7 +850,7 @@ The version is the tag without the directory of a nested module (`v0.1.0` for `n
 
 `rvs art package publish DIRECTORY --version 1.2.0` lets `composer archive` pack the package, so `archive.exclude` in `composer.json` and `export-ignore` in `.gitattributes` count. In a Git work tree, what Git does not track then stays out, such as `.env` and `vendor`, and the question says so. The files get the time of the commit, so a second run for the same commit gives the same archive. Without `--version`, the version comes from `composer.json`. `PATH` may also be a ZIP file with `composer.json` at its top or in its only directory. It is sent unchanged, and needs no `composer` on this computer.
 
-`rvs art audit` reads the exact versions in `composer.lock`, or in `vendor/composer/installed.json` without a lockfile or with `--env`, and the Composer components of an SBOM. Branches and local paths are listed and not sent. An account without a Composer repository is audited as before: packages of a `composer.lock` that was only found in the folder are counted as not audited. `--format composer` or `--lockfile composer.lock` asks for them.
+`rvs art audit` reads the exact versions in `composer.lock`, or in `vendor/composer/installed.json` without a lockfile or with `--env`, and the Composer components of an SBOM. Branches and local paths are listed and not sent. Composer files that were only found in the folder never change the exit status while the account has no Composer repository: their packages are counted as not audited, and a file that cannot be read gives a note. For an account without the Composer format, output and exit status are the same as without these files. `--format composer` or `--lockfile composer.lock` asks for them.
 
 ## CI sign-in additions
 

@@ -7,6 +7,7 @@ import pytest
 from rvs.artifacts.audit import composer, inputs, sbom
 from rvs.artifacts.audit.model import Package, ReaderError
 from rvs.artifacts.audit.service import merge_packages
+from rvs.client import ApiError
 from test_audit_command import (
     _NPM_SELECTION,
     _PYPI_MIRROR_SELECTION,
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
 _SELECTION = _NPM_SELECTION.replace("npm", "composer")
 _REPOSITORIES = "/v0/artifacts/repositories"
+_MIRRORS = "/v0/artifacts/remote-caches"
 _BACKEND = {
     "ref": "ar_backend1",
     "name": "backend",
@@ -32,9 +34,16 @@ _BACKEND = {
     "namespace": {"name": "test-account"},
     "account": {"ref": "ac_23456789"},
 }
+_PACKAGIST = {
+    "ref": "rc_packagist",
+    "official_source_ref": "packagist-org",
+    "name": "Packagist",
+    "source_type": "official",
+    "account": {"ref": "ac_23456789"},
+}
 
 
-def _write(path: Path, content: dict[str, Any]) -> Path:
+def _write(path: Path, content: dict[str, Any] | list[Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(content), encoding="utf-8")
     return path
@@ -211,19 +220,124 @@ def _lock(root: Path) -> None:
     _write(root / "composer.lock", {"packages": [_entry("acme/lib"), _entry("a/b", "dev-x")]})
 
 
+class _WithoutComposer(_FakeClient):
+    """The API for an account without the format, or one that does not know the format yet."""
+
+    unknown = False
+
+    def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        if params is not None and params.get("format") == "composer":
+            if self.unknown:
+                raise ApiError(422, {"code": "ValidationFailed", "message": "Not valid"})
+            return _FakeClient(gets={path: []}).get(path)
+        return super().get(path, params)
+
+
+_LISTED = {"packages": [_entry("acme/lib"), _entry("a/b", "dev-x")]}
+_COMPOSER_FILES: tuple[dict[str, Any], ...] = (
+    {"composer.lock": _LISTED},
+    {"composer.lock": {"packages": [_entry("a/b", "dev-x")]}},
+    # Not a lock file, and the list of Composer 1.
+    {"composer.lock": ["x"]},
+    {"composer.json": {}, "vendor/composer/installed.json": [_entry("a/b")]},
+)
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+@pytest.mark.parametrize("project_kind", ["npm and pypi", "nothing in npm", "broken npm", "none"])
+@pytest.mark.parametrize(
+    "arguments", [[], ["--json"], ["--target", "mirror:other"], ["--recursive", "--omit", "dev"]]
+)
+def test_an_account_without_the_format_gets_the_answer_of_a_project_without_it(
+    project,  # noqa: F811
+    monkeypatch,
+    arguments: list[str],
+    project_kind: str,
+    unknown: bool,
+) -> None:
+    monkeypatch.setattr(_WithoutComposer, "unknown", unknown)
+    if project_kind != "npm and pypi":
+        (project / "requirements.txt").unlink()
+        lock = {"lockfileVersion": 3, "packages": {}} if project_kind == "nothing in npm" else []
+        _write(project / "package-lock.json", lock)
+    if project_kind == "none":
+        (project / "package-lock.json").unlink()
+        (project / "package.json").unlink()
+
+    def run() -> tuple[Any, ...]:
+        # The time of the sync is in the output.
+        synced = {"advisories_synced_at": "2026-01-01T00:00:00+00:00"}
+        client = _use(monkeypatch, _WithoutComposer(gets={_MIRRORS: []}, lane_extra=synced))
+        options = [item for item in arguments if item != "--json"]
+        result = _invoke(*(["--json"] if "--json" in arguments else []), "art", "audit", *options)
+        return result.exit_code, result.stdout, result.stderr, client.posts
+
+    expected = run()
+    for files in _COMPOSER_FILES:
+        for name, content in files.items():
+            _write(project / name, content)
+        assert run() == expected
+        for name in files:
+            (project / name).unlink()
+    assert "omposer" not in expected[1] + expected[2]
+
+
 @pytest.mark.usefixtures("project")
-def test_an_account_without_composer_is_audited_as_before(tmp_path, monkeypatch) -> None:
+def test_an_sbom_of_an_account_without_the_format_counts_its_components(
+    tmp_path, monkeypatch
+) -> None:
+    _use(monkeypatch, _WithoutComposer())
+    purls = ["acme/lib@1.0.0", "acme/lib@1.0.0", "a/b@dev-x", "c/d"]
+    components = [{"purl": f"pkg:composer/{purl}"} for purl in purls]
+    npm = {"purl": "pkg:npm/lodash@4.17.21"}
+    bom = tmp_path / "bom.json"
+
+    _write(bom, {"bomFormat": "CycloneDX", "components": [npm, *components]})
+    result = _invoke("--json", "art", "audit", "--sbom", str(bom), "--omit", "dev")
+    assert result.exit_code == 0, result.output
+    values = json.loads(result.stdout)["values"]
+    assert [report["format"] for report in values["results"]] == ["npm"]
+    assert values["not_audited"] == {"composer": 4}
+
+    _write(bom, {"bomFormat": "CycloneDX", "components": components})
+    result = _invoke("art", "audit", "--sbom", str(bom))
+    assert result.exit_code == 2
+    assert "has no npm or pypi components (it has: composer 4)" in _flat(result.output)
+
+
+@pytest.mark.usefixtures("project")
+@pytest.mark.parametrize("mirrors", [[_PACKAGIST], None])
+def test_an_account_without_a_composer_repository_hears_what_was_not_audited(
+    tmp_path, monkeypatch, mirrors
+) -> None:
+    """The mirror says that the account has the format. So does an answer nobody can read."""
     _lock(tmp_path / "project")
-    client = _use(monkeypatch, _FakeClient(gets={_REPOSITORIES: []}))
+    client = _use(monkeypatch, _FakeClient(gets={_REPOSITORIES: [], _MIRRORS: mirrors}))
 
     result = _invoke("--json", "art", "audit")
 
     assert result.exit_code == 0, result.output
     payload = json.loads(result.stdout)["values"]
     assert [report["format"] for report in payload["results"]] == ["npm", "pypi"]
-    # What was not audited is still said.
     assert payload["not_audited"] == {"composer": 2}
     assert _formats(client) == ["npm", "pypi"]
+
+    (tmp_path / "project" / "composer.lock").write_text("{", encoding="utf-8")
+    result = _invoke("art", "audit")
+    assert result.exit_code == 0, result.output
+    assert "composer was not audited: Cannot read composer.lock" in _flat(result.stderr)
+    assert "Not audited" not in result.stdout
+
+
+@pytest.mark.usefixtures("project")
+def test_a_file_that_cannot_be_read_fails_the_audit_of_an_account_with_composer(
+    tmp_path, monkeypatch
+) -> None:
+    (tmp_path / "project" / "composer.lock").write_text("{", encoding="utf-8")
+    _use(monkeypatch, _FakeClient(gets={_REPOSITORIES: [_BACKEND]}))
+    result = _invoke("art", "audit")
+    assert result.exit_code == 2
+    assert "composer: Cannot read composer.lock" in _flat(result.output)
 
 
 @pytest.mark.usefixtures("project")
@@ -246,6 +360,39 @@ def test_composer_that_is_asked_for_is_never_left_out(tmp_path, monkeypatch, arg
     result = _invoke("art", "audit", *arguments)
     assert result.exit_code == 2
     assert "No composer repository or mirror is selected" in _flat(result.output)
+
+
+def test_a_folder_with_nothing_to_audit_names_composer_only_for_its_projects(
+    project,  # noqa: F811
+    monkeypatch,
+) -> None:
+    for name in ("package.json", "package-lock.json", "requirements.txt"):
+        (project / name).unlink()
+    _use(monkeypatch, _FakeClient())
+    _write(project / "web" / "package-lock.json", {})
+
+    assert "no npm or pypi lockfile" in _flat(_invoke("art", "audit").stderr)
+
+    _write(project / "api" / "composer.lock", {})
+    message = _flat(_invoke("art", "audit").stderr)
+    assert "no npm, pypi, or composer lockfile" in message
+    assert "api/composer.lock, web/package-lock.json" in message
+    message = _flat(_invoke("art", "audit", "--format", "npm").stderr)
+    assert "no npm lockfile" in message
+    assert "composer" not in message
+
+    (project / "api" / "composer.lock").unlink()
+    _write(project / "composer.json", {})
+    assert "no npm, pypi, or composer lockfile" in _flat(_invoke("art", "audit").stderr)
+
+
+@pytest.mark.usefixtures("project")
+def test_a_target_that_is_no_mirror_names_the_formats_of_the_account(tmp_path, monkeypatch) -> None:
+    _lock(tmp_path / "project")
+    _use(monkeypatch, _FakeClient(gets={_REPOSITORIES: [_BACKEND], _MIRRORS: [_PACKAGIST]}))
+    result = _invoke("art", "audit", "--target", "mirror:other")
+    assert result.exit_code == 2
+    assert "is not a mirror of this account for npm, pypi, or composer." in _flat(result.output)
 
 
 @pytest.mark.usefixtures("project")
@@ -272,7 +419,7 @@ def test_a_project_with_nothing_else_says_what_is_missing(tmp_path, monkeypatch)
     for name in ("package.json", "package-lock.json", "requirements.txt"):
         (root / name).unlink()
     _lock(root)
-    _use(monkeypatch, _FakeClient(gets={_REPOSITORIES: []}))
+    _use(monkeypatch, _FakeClient(gets={_REPOSITORIES: [], _MIRRORS: [_PACKAGIST]}))
     result = _invoke("art", "audit")
     assert result.exit_code == 2
     assert "No composer repository or mirror is selected" in _flat(result.output)

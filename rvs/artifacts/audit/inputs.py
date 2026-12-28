@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from ...native.lockfiles import NPM_LOCKFILES
 from . import composer, npm, pypi
-from .model import AuditFormat, ReaderError, ReadResult
+from .model import AUDIT_FORMATS, AuditFormat, ReaderError, ReadResult
 
 
 if TYPE_CHECKING:
@@ -355,8 +355,12 @@ def _read_pypi_lock(path: Path) -> ReadResult:
 # ── nothing found ──
 
 
-def lockfiles_below(root: Path) -> list[Path]:
+def lockfiles_below(root: Path, formats: tuple[AuditFormat, ...] = AUDIT_FORMATS) -> list[Path]:
     """Name lockfiles in subfolders, for the message when a folder has nothing to audit."""
+    names = set(LOCKFILE_NAMES)
+    if "composer" not in formats:
+        # Not every account has the format.
+        names.remove(composer.COMPOSER_LOCKFILE)
     found: list[Path] = []
     for current, subfolders, files in os.walk(root):
         base = Path(current)
@@ -367,7 +371,14 @@ def lockfiles_below(root: Path) -> list[Path]:
             if depth < _MAX_HINT_DEPTH and not _skipped(base / name)
         ]
         if base != root:
-            found.extend(base / name for name in sorted(files) if name in LOCKFILE_NAMES)
+            found.extend(base / name for name in sorted(files) if name in names)
         if len(found) >= _MAX_HINTS:
             break
     return found[:_MAX_HINTS]
+
+
+def has_composer_files(folders: list[Path], lockfiles: list[Path]) -> bool:
+    """Whether a folder without anything to audit, or one of the *lockfiles* below, is Composer's."""
+    return any((folder / composer.MANIFEST).is_file() for folder in folders) or any(
+        path.name == composer.COMPOSER_LOCKFILE for path in lockfiles
+    )

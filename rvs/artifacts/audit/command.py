@@ -2,7 +2,7 @@
 
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NoReturn, cast
 
 import typer
 
@@ -21,7 +21,13 @@ from .report import (
     render,
 )
 from .sbom import read_cyclonedx
-from .service import merge_packages, repositories_with, resolve_targets, run_audits
+from .service import (
+    has_format,
+    merge_packages,
+    repositories_with,
+    resolve_targets,
+    run_audits,
+)
 
 
 if TYPE_CHECKING:
@@ -107,6 +113,7 @@ def audit(
 
     not_audited: Counter[str] = Counter()
     found: dict[AuditFormat, inputs_mod.FormatInputs]
+    roots = paths or [Path()]
     if sbom is not None:
         try:
             contents = read_cyclonedx(sbom)
@@ -121,23 +128,13 @@ def audit(
         for kind, result in listed.items():
             if kind not in formats:
                 # Components of a format --format leaves out are counted, not dropped.
-                not_audited[kind] += (
-                    len(result.packages) + len(result.not_from_registry) + len(result.not_pinned)
-                )
+                not_audited[kind] += _listed(result)
         found = {
             kind: inputs_mod.FormatInputs(results=[result], requested=bool(kinds))
             for kind, result in listed.items()
             if kind in formats
         }
-        if not found:
-            others = ", ".join(f"{kind} {count}" for kind, count in sorted(not_audited.items()))
-            output.fatal(
-                f"Nothing to audit: {sbom} has no {joined(formats, 'or')} components"
-                + (f" (it has: {others})." if others else "."),
-                exit_code=EXIT_INCOMPLETE,
-            )
     else:
-        roots = paths or [Path()]
         options = inputs_mod.Options(
             formats=formats,
             env=env,
@@ -150,24 +147,27 @@ def audit(
         except ReaderError as exc:
             output.fatal(str(exc), exit_code=EXIT_INCOMPLETE)
         found = {kind: value for kind, value in collected.items() if value.found}
-        if not found:
-            _nothing_to_audit(roots, formats)
+    if not found:
+        _nothing_to_audit(sbom or roots, formats, not_audited)
 
     reports = [_format_report(kind, found[kind], omitted_kinds) for kind in found]
-    pending = [report for report in reports if report.packages]
-    if pending:
-        maybe_unused: set[AuditFormat] = {
-            kind
-            for kind, value in found.items()
-            if kind in OPTIONAL_FORMATS and not value.requested and len(found) > 1
-        }
-        for unused in _audit(
-            pending, maybe_unused, target=target, account=account, profile=profile
-        ):
-            reports.remove(unused)
-            not_audited[unused.format] += (
-                len(unused.packages) + len(unused.not_from_registry) + len(unused.not_pinned)
-            )
+    discovered: set[AuditFormat] = {
+        kind for kind, value in found.items() if kind in OPTIONAL_FORMATS and not value.requested
+    }
+    if discovered or any(report.packages for report in reports):
+        unused = _audit(reports, discovered, target=target, account=account, profile=profile)
+        for kind, known in unused.items():
+            count = sum(_listed(result) for result in found[kind].results)
+            # An SBOM's components of any format that is not audited are counted.
+            if count and (known or sbom is not None):
+                not_audited[kind] += count
+            if known:
+                for error in found[kind].errors:
+                    output.note(f"{kind} was not audited: {error}")
+        reports = [report for report in reports if report.format not in unused]
+        if not reports:
+            others: tuple[AuditFormat, ...] = tuple(kind for kind in formats if kind not in unused)
+            _nothing_to_audit(sbom or roots, others, not_audited)
     status = exit_status(reports, fail_on)
     render(reports, not_audited=not_audited, status=status)
     raise typer.Exit(status)
@@ -201,6 +201,10 @@ def _omit(values: list[str] | None) -> frozenset[str]:
     return frozenset(result)
 
 
+def _listed(result: ReadResult) -> int:
+    return len(result.packages) + len(result.not_from_registry) + len(result.not_pinned)
+
+
 def _format_report(
     kind: AuditFormat, found: inputs_mod.FormatInputs, omitted_kinds: frozenset[str]
 ) -> FormatReport:
@@ -221,17 +225,19 @@ def _format_report(
 
 def _audit(
     reports: list[FormatReport],
-    maybe_unused: set[AuditFormat],
+    discovered: set[AuditFormat],
     *,
     target: str | None,
     account: str | None,
     profile: str | None,
-) -> list[FormatReport]:
-    """Fill in *reports*, and return those that say nothing about this account.
+) -> dict[AuditFormat, bool]:
+    """Fill in *reports*, and return the formats that say nothing about this account.
 
-    Not every account has every format. One of *maybe_unused* that was only discovered in the
-    project fails nobody's audit while the account has no repository of that format.
+    Not every account has every format. One that was only *discovered* in the project fails
+    nobody's audit while the account has no repository of it. The value is whether the account
+    has the format at all: without it, the audit is the same as if the format did not exist.
     """
+    pending = [report for report in reports if report.packages or report.format in discovered]
     try:
         account_ref = str(resolve_account(account, profile)["ref"]) if account else None
         profile_name, selected = ensure_active_account(profile, account_ref)
@@ -240,7 +246,7 @@ def _audit(
             client,
             profile_name=profile_name,
             account_ref=selected.account_ref,
-            formats=[report.format for report in reports],
+            formats=[report.format for report in pending],
             target=target,
         )
     except SystemExit as exc:
@@ -250,16 +256,20 @@ def _audit(
             raise SystemExit(EXIT_INCOMPLETE) from exc
         raise
     lanes: list[tuple[AuditFormat, LaneTarget, list]] = []
-    unused: list[FormatReport] = []
-    for report in reports:
-        report.target = targets.get(report.format)
+    unused: dict[AuditFormat, bool] = {}
+    for report in pending:
         if (
             report.format in errors
-            and report.format in maybe_unused
+            and report.format in discovered
             and not repositories_with(client, selected.account_ref, report.format)
         ):
-            unused.append(report)
+            known = has_format(client, selected.account_ref, report.format)
+            if not known or len(reports) > 1:
+                unused[report.format] = known
+                continue
+        if not report.packages:
             continue
+        report.target = targets.get(report.format)
         if report.format in errors:
             report.errors.append(errors[report.format])
             continue
@@ -280,12 +290,26 @@ def _audit(
     return unused
 
 
-def _nothing_to_audit(roots: list[Path], formats: tuple[AuditFormat, ...]) -> None:
-    folders = [root for root in roots if root.is_dir()]
-    below = [path for root in folders for path in inputs_mod.lockfiles_below(root)]
-    where = ", ".join(str(root) for root in roots)
-    kinds = joined(formats, "or")
-    message = f"Nothing to audit: no {kinds} lockfile or installed packages in {where}."
+def _nothing_to_audit(
+    source: Path | list[Path], formats: tuple[AuditFormat, ...], not_audited: Counter[str]
+) -> NoReturn:
+    """Say that an SBOM, or the project folders, have nothing of *formats*."""
+    if isinstance(source, Path):
+        others = ", ".join(f"{kind} {count}" for kind, count in sorted(not_audited.items()))
+        output.fatal(
+            f"Nothing to audit: {source} has no {joined(formats, 'or')} components"
+            + (f" (it has: {others})." if others else "."),
+            exit_code=EXIT_INCOMPLETE,
+        )
+    folders = [root for root in source if root.is_dir()]
+    below = [path for root in folders for path in inputs_mod.lockfiles_below(root, formats)]
+    if not inputs_mod.has_composer_files(folders, below):
+        # Not every account has the format, so only a project of Composer hears of it.
+        formats = tuple(kind for kind in formats if kind != "composer")
+    where = ", ".join(str(root) for root in source)
+    message = (
+        f"Nothing to audit: no {joined(formats, 'or')} lockfile or installed packages in {where}."
+    )
     if below:
         message += (
             " Lockfiles in subfolders: "

@@ -11,6 +11,7 @@ from packaging.utils import canonicalize_name
 from ... import config as cfg_mod
 from ...api import artifacts_path, collection_all
 from ...client import MAX_RETRY_AFTER_SECONDS, ApiError
+from ..formats import OPTIONAL_FORMATS, joined
 from ..targets import (
     matching_remote_caches,
     parse_target,
@@ -117,6 +118,29 @@ def repositories_with(client: ApiClient, account_ref: str, kind: AuditFormat) ->
         return []
 
 
+def _mirrors(client: ApiClient, account_ref: str, kind: AuditFormat) -> list[dict]:
+    """The account's mirrors of the format; none where the API does not know the format yet."""
+    try:
+        return collection_all(
+            client, artifacts_path("remote-caches"), {"account_ref": account_ref, "format": kind}
+        )
+    except ApiError as exc:
+        if kind in OPTIONAL_FORMATS and exc.status_code == 422:
+            return []
+        raise
+
+
+def has_format(client: ApiClient, account_ref: str, kind: AuditFormat) -> bool:
+    """Whether the account has the format: its official mirror comes with it.
+
+    Yes when that cannot be read, so that nobody is told less than the audit knows.
+    """
+    try:
+        return bool(_mirrors(client, account_ref, kind))
+    except ApiError, httpx.HTTPError, KeyError, TypeError, ValueError:
+        return True
+
+
 def _no_selection_message(client: ApiClient, account_ref: str, kind: AuditFormat) -> str:
     message = (
         f"No {kind} repository or mirror is selected, and audits use no default. "
@@ -165,13 +189,12 @@ def resolve_targets(
                 else:
                     errors[kind] = f"'{display}' has no {kind} format."
             return targets, errors
+        searched: list[AuditFormat] = []
         for kind in formats:
             try:
-                remotes = collection_all(
-                    client,
-                    artifacts_path("remote-caches"),
-                    {"account_ref": account_ref, "format": kind},
-                )
+                remotes = _mirrors(client, account_ref, kind)
+                if remotes or kind not in OPTIONAL_FORMATS:
+                    searched.append(kind)
                 matches = matching_remote_caches(remotes, spec.target_type, spec.selector)
             except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                 errors[kind] = str(exc)
@@ -188,7 +211,8 @@ def resolve_targets(
                 )
         if not targets and not errors:
             return {}, {
-                kind: f"'{target}' is not a mirror of this account for {' or '.join(formats)}."
+                kind: f"'{target}' is not a mirror of this account for "
+                f"{joined(tuple(searched or formats), 'or')}."
                 for kind in formats
             }
         for kind in formats:
