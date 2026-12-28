@@ -51,7 +51,7 @@ class Run:
             self.command, 1, self.env, route or _route(), self.temp_dir, isolate=isolate
         )
         self.file = self.temp_dir / "nuget.config"
-        self.argv = ["FILE" if arg == str(self.file) else arg for arg in self.command[1:]]
+        self.argv = [arg.replace(str(self.file), "FILE") for arg in self.command[1:]]
         self.configuration = ET.parse(self.file).getroot()
         [self.source] = self.section("packageSources")
 
@@ -117,7 +117,7 @@ def _said(capsys) -> str:
 def test_the_target_is_the_only_source(tmp_path) -> None:
     run = Run(tmp_path, "build", "-c", "Release")
 
-    assert run.argv == ["build", "-c", "Release"]
+    assert run.argv == ["build", "-c", "Release", "-p:RestoreConfigFile=FILE"]
     assert run.section("packageSources") == {run.source: INDEX}
     # Nothing can name it beforehand, so no other source gets the credential.
     assert re.fullmatch(r"ravenstash_[0-9a-f]{8}", run.source)
@@ -141,10 +141,14 @@ def test_plain_http_has_to_be_allowed(tmp_path) -> None:
 @pytest.mark.parametrize(
     ("argv", "expected"),
     [
-        # What reads RestoreConfigFile keeps its arguments.
+        # What only reads RestoreConfigFile keeps its arguments.
         ("add package Serilog -v 4.0.0", "add package Serilog -v 4.0.0"),
-        ("run -- --source x", "run -- --source x"),
         ("list app.csproj package", "list app.csproj package"),
+        # A property of the command counts more than one of the project, and the last one most.
+        ("run -- --source x", "run -p:RestoreConfigFile=FILE -- --source x"),
+        ("test /p:RestoreConfigFile=x", "test /p:RestoreConfigFile=x -p:RestoreConfigFile=FILE"),
+        ("msbuild -t:Restore", "msbuild -t:Restore -p:RestoreConfigFile=FILE"),
+        ("app.cs one", "app.cs one -p:RestoreConfigFile=FILE"),
         # The others have an option.
         (
             "list app.csproj package --outdated",
@@ -159,11 +163,11 @@ def test_plain_http_has_to_be_allowed(tmp_path) -> None:
         ("dnx dotnetsay --source x", "dnx --configfile FILE dotnetsay --source x"),
         ("tool exec dotnetsay hi", "tool exec --configfile FILE dotnetsay hi"),
         # Another source of the command line would take the place of the target.
-        ("restore -s https://a.test --no-cache", "restore --no-cache"),
-        ("build --source https://a.test", "build"),
+        ("restore -s https://a.test --no-cache", "restore --no-cache -p:RestoreConfigFile=FILE"),
+        ("build --source https://a.test", "build -p:RestoreConfigFile=FILE"),
         ("package add Serilog --source=https://a.test", "package add Serilog"),
         # `-s` is `--settings` here.
-        ("test -s ci.runsettings", "test -s ci.runsettings"),
+        ("test -s ci.runsettings", "test -s ci.runsettings -p:RestoreConfigFile=FILE"),
     ],
 )
 def test_where_the_options_go(tmp_path, argv: str, expected: str) -> None:
@@ -276,12 +280,18 @@ def test_a_named_configuration_is_the_only_one(tmp_path, project) -> None:
     _configure(project, '<config><add key="b" value="named" /></config>', "other.config")
 
     run = Run(tmp_path, "restore", "--configfile", "other.config")
-    assert (run.argv, run.section("config")) == (["restore"], {"b": "named"})
+    assert "--configfile" not in run.argv
+    assert run.section("config") == {"b": "named"}
 
     folder = tmp_path / "second"
     folder.mkdir()
     named = str(project / "other.config")
     assert Run(folder, "build", RestoreConfigFile=named).section("config") == {"b": "named"}
+
+    folder = tmp_path / "third"
+    folder.mkdir()
+    run = Run(folder, "build", "--property:Z=1;restoreconfigfile=other.config;Y=2")
+    assert run.section("config") == {"b": "named"}
 
 
 def test_an_isolated_run_reads_no_configuration(tmp_path, project, capsys) -> None:
@@ -648,6 +658,37 @@ def test_only_sources_that_nuget_still_asks_are_warned_about(tmp_path, project, 
         encoding="utf-8",
     )
     assert _warned(run, ["restore"], capsys)
+
+
+@pytest.mark.parametrize(
+    ("argv", "warned"),
+    [
+        ("add package Serilog", True),
+        ("list package --outdated", True),
+        ("format", True),
+        # These take the file of the run as a property, or as an option.
+        ("restore", False),
+        ("build", False),
+        ("tool restore", False),
+        ("nuget push a.nupkg", False),
+    ],
+)
+@pytest.mark.parametrize("file", ["app.csproj", "../Directory.Build.props"])
+def test_a_project_with_a_configuration_of_its_own_is_named(
+    tmp_path, project, capsys, file: str, argv: str, warned: bool
+) -> None:
+    text = "<Project><PropertyGroup><RestoreConfigFile{}>x</RestoreConfigFile></PropertyGroup></Project>"
+    (project / file).write_text(text.format(""), encoding="utf-8")
+    Run(tmp_path, *argv.split())
+    assert ("sets RestoreConfigFile, so this command" in _said(capsys)) is warned
+
+    # The environment counts more than a default.
+    condition = " Condition=\"'$(RestoreConfigFile)' == ''\""
+    (project / file).write_text(text.format(condition), encoding="utf-8")
+    folder = tmp_path / "second"
+    folder.mkdir()
+    Run(folder, *argv.split())
+    assert "RestoreConfigFile" not in _said(capsys)
 
 
 def test_a_project_file_that_is_no_xml_is_left_to_the_tool(tmp_path, project, capsys) -> None:

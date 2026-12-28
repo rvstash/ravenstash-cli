@@ -23,12 +23,14 @@ from ..runtime import tools
 from ..subprocesses import child_environment
 from .adapter import NativeAdapter
 from .common import (
+    append_native_options,
     arg_value,
     nearest_named_files,
     positionals,
     remove_value_options,
     separator_index,
 )
+from .pin import display_path
 
 
 if TYPE_CHECKING:
@@ -64,7 +66,12 @@ _TOOL_RUNS = frozenset({("dnx", ""), ("tool", "exec")})
 # Every other command may run the build of the project, its tests, or a program.
 _NO_CODE_GROUPS = frozenset({"new", "nuget", "package", "restore", "workload"})
 
-# Most commands read the file that RestoreConfigFile names. These have an option instead ...
+# Most commands read the file that this property of MSBuild names. The environment sets it, and a
+# project that sets it itself wins, but not over the `-p:` that these take ...
+_FILE_PROPERTY = "RestoreConfigFile"
+_BY_PROPERTY = frozenset({"build", "msbuild", "pack", "publish", "restore", "run", "test"})
+_GIVEN_FILE = re.compile(rf"(?:--?|/)p(?:roperty)?:(?:.*;)?{_FILE_PROPERTY}=([^;]+).*", re.I)
+# ... these have an option instead ...
 _BY_OPTION = frozenset(
     {("package", "download"), ("package", "search")}
     | {("workload", action) for action in ("install", "repair", "restore", "update")}
@@ -210,7 +217,7 @@ class Dotnet(NativeAdapter):
         address = route.publish_url if changes else route.read_url
         settings = _Settings()
         if not isolate:
-            own = _own_configuration(argv) or env.get("RestoreConfigFile")
+            own = _own_configuration(argv) or env.get(_FILE_PROPERTY)
             for path in [Path(own)] if own else _configuration_files(self.project_dir(argv), env):
                 settings.add(path.absolute())
             if not changes:
@@ -218,11 +225,29 @@ class Dotnet(NativeAdapter):
         file = temp_dir / "nuget.config"
         source = settings.write(file, address)
         cmd[native_arg_start:] = _arguments(argv, file, source)
-        env["RestoreConfigFile"] = str(file)
+        env[_FILE_PROPERTY] = str(file)
+        if other := self._other_configuration(argv):
+            output.warn(
+                f"{clean_display(display_path(other))} sets {_FILE_PROPERTY}, so this command takes "
+                "packages from the sources of that file, and not from the target. `restore`, "
+                "`build`, `run`, `test`, `pack`, and `publish` do use the target."
+            )
         for name in (source, *settings.names_of(route.read_url)):
             env[f"{_CREDENTIAL}{name}"] = f"Username=__token__;Password={route.package_token}"
         if changes:
             env["NUGET_API_KEY"] = route.package_token
+
+    def _other_configuration(self, argv: list[str]) -> Path | None:
+        """The file of the project whose RestoreConfigFile wins over the one of this run."""
+        command = _command(argv)
+        if _takes_properties(command) or command.name in _BY_OPTION | _BY_DIRECTORY:
+            return None
+        base = self.project_dir(argv)
+        files = [
+            *self.extra_source_files(argv, base),
+            *nearest_named_files(self.project_files, base),
+        ]
+        return next((path for path in files if _sets_configuration(path)), None)
 
     def project_dir(self, argv: list[str]) -> Path:
         if _command(argv).group not in {"dnx", "new", "nuget", "tool", "workload"}:
@@ -360,15 +385,37 @@ def _command(argv: list[str]) -> _Command:
     return _Command(first, "", position + 1)
 
 
+def _takes_properties(command: _Command) -> bool:
+    # `dotnet app.cs` is `dotnet run app.cs`.
+    return command.group in _BY_PROPERTY or command.group.endswith(".cs")
+
+
+def _sets_configuration(path: Path) -> bool:
+    """Whether a project file sets RestoreConfigFile also when the environment has it."""
+    try:
+        elements = list(ET.parse(path).iter())
+    except OSError, ET.ParseError:
+        return False
+    name = _FILE_PROPERTY.lower()
+    return any(
+        element.tag.rpartition("}")[2].lower() == name
+        # `Condition="'$(RestoreConfigFile)' == ''"` is only a default.
+        and f"$({name})" not in element.get("Condition", "").lower()
+        for element in elements
+    )
+
+
 def _has_option(argv: list[str], *names: str) -> bool:
     own = argv[: separator_index(argv, 0)]
     return any(re.split("[:=]", arg, maxsplit=1)[0] in names for arg in own)
 
 
 def _own_configuration(argv: list[str]) -> str | None:
+    own = argv[: separator_index(argv, 0)]
     # `package list` calls it `--config`, which is another option of other commands.
     short = "--config" if _command(argv).group == "package" else None
-    return arg_value(argv[: separator_index(argv, 0)], "--configfile", short)
+    given = [found[1] for arg in own if (found := _GIVEN_FILE.fullmatch(arg))]
+    return arg_value(own, "--configfile", short) or (given[-1] if given else None)
 
 
 def _arguments(argv: list[str], file: Path, source: str) -> list[str]:
@@ -394,6 +441,9 @@ def _arguments(argv: list[str], file: Path, source: str) -> list[str]:
     if name == _DELETE and "--non-interactive" not in result:
         # `rvs` has asked already.
         options.append("--non-interactive")
+    if _takes_properties(_command(argv)):
+        # The last one counts.
+        append_native_options(result, [f"-p:{_FILE_PROPERTY}={file}"], 0)
     end = _command(result).end
     behind = result[end:]
     if name in _BY_DIRECTORY:
