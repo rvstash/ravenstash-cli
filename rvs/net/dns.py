@@ -8,7 +8,8 @@ them. ``set`` reads the settings first and
 sends the version it read, so the server refuses the change
 (``DnsVersionConflict``) when someone changed them in between. With ``--https`` or
 ``--no-https`` it also checks that the server offers HTTPS certificates, says what
-the change means, and asks. ``labels`` lists free labels for the one label
+the change means, and asks a Network Admin; so does ``--disable`` while HTTPS
+certificates are on, which need Private Networks DNS. ``labels`` lists free labels for the one label
 change. ``status`` runs ``rvs-net dns status`` with every argument unchanged and
 needs no sign-in.
 """
@@ -35,6 +36,7 @@ from .context import (
     write,
 )
 from .errors import (
+    ADMIN_REQUIRED,
     FEATURE_NOT_ENABLED,
     HTTPS_CERTIFICATES_UNAVAILABLE,
     CodeError,
@@ -104,33 +106,54 @@ def require_https_certificates(net: Context) -> None:
         )
 
 
+def require_network_admin(net: Context, network: dict[str, Any]) -> None:
+    """Stop with ``AdminRequired``, as the server would, before a question that leads there."""
+    if "role" not in network:  # named by its nw_... reference
+        network = net.client.get(network_path(network["ref"])).json()
+    if network.get("role", "admin") != "admin":
+        raise CodeError("Only a Network Admin of the network can do this.", code=ADMIN_REQUIRED)
+
+
 def confirm_https_change(
-    settings: dict[str, Any], turn_on: bool, *, new_label: str | None, yes: bool
+    net: Context,
+    network: dict[str, Any],
+    settings: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    yes: bool,
 ) -> None:
-    """Say what turning HTTPS certificates on or off means, then ask; no change, no question.
+    """Say what *payload* does to the network's HTTPS certificates, then ask; no change, no question.
 
     A server that gives out no certificates yet refuses to turn them on, so
     nobody is asked about names that would not become public.
     """
-    if turn_on == bool(settings.get("https_certificates")):
+    stored = bool(settings.get("https_certificates"))
+    chosen = payload.get("https_certificates", stored)
+    dns_off = stored and settings.get("enabled") is True and payload.get("enabled") is False
+    if chosen == stored and not dns_off:
         return
-    if not turn_on:
+    if stored:
+        require_network_admin(net, network)
+        what = "HTTPS certificates" if not chosen else "Private Networks DNS"
         output.note(
-            "Everything served over HTTPS in this network stops at once. Certificates are not "
-            "taken back. They end by themselves, after four months at the latest."
+            ("HTTPS certificates need Private Networks DNS. " if chosen else "")
+            + f"What `{COMMAND} net serve` shows over HTTPS in this network stops at once. "
+            "Certificates are not taken back: programs that use certificate files go on until the "
+            "certificate ends, after four months at the latest, and cannot renew it."
         )
-        confirm("Turn off HTTPS certificates?", yes=yes, what="Turning off HTTPS certificates")
+        confirm(f"Turn off {what}?", yes=yes, what=f"Turning off {what}")
         return
     if settings.get("https_certificates_available") is False:
         raise CodeError(
             "HTTPS certificates are not available on this server yet.",
             code=HTTPS_CERTIFICATES_UNAVAILABLE,
         )
+    require_network_admin(net, network)
     label_now, _, parent = str(settings.get("domain")).partition(".")
     output.note(
         "Names become public. Every HTTPS certificate is listed in public logs, for good. The "
         "list shows the device's name and this network's name, such as "
-        f"laptop.{new_label or label_now}.{parent}. It shows no address. Rename a device first if "
+        f"laptop.{payload.get('label') or label_now}.{parent}. It shows no address. Rename a device first if "
         "its name says too much. Turning this off later does not remove a name from the logs."
     )
     confirm("Turn on HTTPS certificates?", yes=yes, what="Turning on HTTPS certificates")
@@ -188,7 +211,7 @@ def dns_set(
         "--enable/--disable",
         help=(
             "Turn Private Networks DNS on or off. Off, devices get no Private Networks DNS "
-            "settings; the others are kept."
+            "settings and no HTTPS certificates; the settings are kept."
         ),
         show_default=False,
     ),
@@ -252,7 +275,7 @@ def dns_set(
         ),
         show_default=False,
     ),
-    yes: bool = yes_option("Skip the question of --https and --no-https."),
+    yes: bool = yes_option("Skip the question of --https, --no-https, and --disable."),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
     json_output: bool = json_option(),
@@ -299,8 +322,7 @@ def dns_set(
     if not isinstance(version, int) or isinstance(version, bool):
         raise ValueError("the Private Networks DNS settings have no version")
     payload["expected_version"] = version
-    if https is not None:
-        confirm_https_change(current, https, new_label=new_label, yes=yes)
+    confirm_https_change(net, target, current, payload, yes=yes)
     changed = write(net, "PATCH", dns_path(target["ref"]), payload)
     if as_json:
         render.print_json(changed)

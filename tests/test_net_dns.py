@@ -301,9 +301,17 @@ def test_set_usage_errors_send_nothing(net_env, arguments, message) -> None:
 # ── set --https ──────────────────────────────────────────────────────────────
 
 
-def _https(net_env, *, on: bool, available: bool = True, **fields) -> None:
-    """A server that offers HTTPS certificates, and the network's stored choice."""
-    net_env.add("GET", META, json={"features": ["networks", "https_certificates"]})
+def _https(
+    net_env, *, on: bool, available: bool = True, meta=True, role: str | None = "admin", **fields
+) -> None:
+    """A server that offers HTTPS certificates, and the network's stored choice.
+
+    Without *meta* its features are not read, without *role* not the caller's role.
+    """
+    if meta:
+        net_env.add("GET", META, json={"features": ["networks", "https_certificates"]})
+    if role is not None:
+        net_env.add("GET", f"{NETWORKS}/{NETWORK_REF}", json=network(role=role))
     net_env.add(
         "GET",
         DNS,
@@ -311,11 +319,13 @@ def _https(net_env, *, on: bool, available: bool = True, **fields) -> None:
     )
 
 
-def _https_changed(net_env, *, on: bool) -> None:
+def _https_changed(net_env, *, on: bool, **fields) -> None:
     net_env.add(
         "PATCH",
         DNS,
-        json=dns_settings(https_certificates=on, https_certificates_available=True, version=5),
+        json=dns_settings(
+            https_certificates=on, https_certificates_available=True, version=5, **fields
+        ),
     )
 
 
@@ -325,6 +335,12 @@ PUBLIC_NAMES = (
     "laptop.amber-falcon.net.example",
     "Rename a device first",
     "does not remove a name from the logs",
+)
+
+
+STOPS = (
+    "What `rvs net serve` shows over HTTPS in this network stops at once.",
+    "programs that use certificate files go on until the certificate ends",
 )
 
 
@@ -380,7 +396,8 @@ def test_set_no_https_says_what_stops_and_asks(net_env) -> None:
     result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--no-https", input="y\n")
 
     assert result.exit_code == 0, result.output
-    assert "Everything served over HTTPS in this network stops at once." in _said(result)
+    for text in STOPS:
+        assert text in _said(result), text
     assert "Turn off HTTPS certificates?" in result.stderr
     assert "Names become public" not in result.stderr
     assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "https_certificates": False}
@@ -413,7 +430,7 @@ def test_https_without_a_terminal_needs_yes(net_env, option, stored) -> None:
 
 @pytest.mark.parametrize(("option", "stored"), [("--https", True), ("--no-https", False)])
 def test_https_that_is_already_so_asks_nothing(net_env, option, stored) -> None:
-    _https(net_env, on=stored)
+    _https(net_env, on=stored, role=None)
     _https_changed(net_env, on=stored)
 
     result = net_env.invoke("dns", "set", "--network", NETWORK_REF, option)
@@ -450,9 +467,72 @@ def test_other_changes_do_not_ask_the_server_for_its_features(net_env) -> None:
     assert "https_certificates" not in net_env.write_json("PATCH", DNS)
 
 
+@pytest.mark.parametrize(("typed", "written"), [("y\n", 1), ("n\n", 0)])
+def test_turning_dns_off_asks_too_while_https_certificates_are_on(net_env, typed, written) -> None:
+    net_env.interactive()
+    _https(net_env, on=True, meta=False)
+    if written:
+        _https_changed(net_env, on=True, enabled=False)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", input=typed)
+
+    assert "HTTPS certificates need Private Networks DNS." in _said(result)
+    for text in STOPS:
+        assert text in _said(result), text
+    assert "Turn off Private Networks DNS?" in result.stderr
+    assert len(net_env.requests("PATCH")) == written
+    if written:
+        assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "enabled": False}
+
+
+def test_turning_dns_and_https_off_together_asks_once(net_env) -> None:
+    net_env.interactive()
+    _https(net_env, on=True)
+    _https_changed(net_env, on=False, enabled=False)
+
+    result = net_env.invoke(
+        "dns", "set", "--network", NETWORK_REF, "--disable", "--no-https", input="y\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Turn off HTTPS certificates?" in result.stderr
+    assert "Turn off Private Networks DNS?" not in result.stderr
+
+
+@pytest.mark.parametrize("fields", [{"on": False}, {"on": True, "enabled": False}])
+def test_turning_dns_off_asks_nothing_when_nothing_is_served_over_https(net_env, fields) -> None:
+    _https(net_env, **fields, meta=False, role=None)
+    _https_changed(net_env, on=fields["on"], enabled=False)
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable")
+
+    assert result.exit_code == 0, result.output
+    assert "stops at once" not in result.stderr
+
+
+@pytest.mark.parametrize("named", [NETWORK_REF, "corp"])
+@pytest.mark.parametrize(
+    ("option", "stored"), [("--https", False), ("--no-https", True), ("--disable", True)]
+)
+def test_only_a_network_admin_is_asked(net_env, option, stored, named) -> None:
+    net_env.interactive()
+    by_ref = named == NETWORK_REF
+    _https(net_env, on=stored, meta=option != "--disable", role="user" if by_ref else None)
+    if not by_ref:
+        net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network(role="user")]))
+
+    result = net_env.invoke("dns", "set", "--network", named, option, input="y\n")
+
+    assert result.exit_code == 1
+    assert "Only a Network Admin of the network can do this." in _said(result)
+    assert "Names become public" not in result.stderr
+    assert "stops at once" not in result.stderr
+    assert not net_env.requests("PATCH")
+
+
 def test_https_that_the_server_does_not_give_out_yet_is_not_asked_about(net_env) -> None:
     net_env.interactive()
-    _https(net_env, on=False, available=False)
+    _https(net_env, on=False, available=False, role=None)
 
     result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--https", input="y\n")
 
