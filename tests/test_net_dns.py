@@ -4,7 +4,7 @@ import json
 import os
 
 import pytest
-from net_support import NETWORK_REF, error, network, page
+from net_support import DEVICE_REF, NETWORK_REF, device, error, network, page
 from rvs.net.dns import parse_record, parse_route
 
 
@@ -52,6 +52,10 @@ def test_routes_and_records_parse() -> None:
     ]
     assert parse_record("db=100.64.0.9") == {"name": "db", "type": "A", "value": "100.64.0.9"}
     assert parse_record("db = fd00::9") == {"name": "db", "type": "AAAA", "value": "fd00::9"}
+    # Not a device's name: the server says what is wrong with it.
+    assert parse_record("db=100.64.0") == {"name": "db", "type": "A", "value": "100.64.0"}
+    assert parse_record("wiki = laptop") == {"name": "wiki", "device": "laptop"}
+    assert parse_record("wiki=42") == {"name": "wiki", "device": "42"}
 
 
 # ── get ──────────────────────────────────────────────────────────────────────
@@ -244,6 +248,48 @@ def test_set_sends_only_what_changes(net_env) -> None:
         ],
     }
     assert f"Changed the Private Networks DNS settings of {NETWORK_REF}" in result.stdout
+
+
+def test_set_a_record_that_follows_a_device(net_env) -> None:
+    follows = {"type": "A", "device_ref": DEVICE_REF}
+    changed = dns_settings(
+        version=5,
+        extra_records=[
+            {"name": "wiki", "value": "100.64.0.2", "device_name": "laptop", **follows},
+            {"name": "old", "value": "", "device_name": None, **follows},
+        ],
+    )
+    net_env.add("GET", META, json={"features": ["networks", "device_records"]})
+    net_env.add(
+        "GET", f"{NETWORKS}/{NETWORK_REF}/devices", params={"limit": 100}, json=page([device()])
+    )
+    net_env.add("GET", DNS, json=dns_settings())
+    net_env.add("PATCH", DNS, json=changed)
+
+    result = net_env.invoke(
+        "dns", "set", "--network", NETWORK_REF,
+        "--record", "wiki=laptop", "--record", "db=100.64.0.9", "--record", "shop=laptop",
+    )  # fmt: skip
+
+    assert result.exit_code == 0, result.output
+    assert net_env.write_json("PATCH", DNS)["extra_records"] == [
+        {"name": "wiki", "device_ref": DEVICE_REF},
+        {"name": "db", "type": "A", "value": "100.64.0.9"},
+        {"name": "shop", "device_ref": DEVICE_REF},
+    ]
+    assert len(net_env.requests("GET", f"{NETWORKS}/{NETWORK_REF}/devices")) == 1
+    assert "100.64.0.2 (laptop)" in result.stdout
+    assert "its device was removed" in result.stdout
+
+
+def test_a_record_of_a_device_needs_a_server_that_offers_it(net_env) -> None:
+    net_env.add("GET", META, json={"features": ["networks"]})
+
+    result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--record", "wiki=laptop")
+
+    assert result.exit_code == 1
+    assert "DNS records that follow a device" in " ".join((result.stdout + result.stderr).split())
+    assert not net_env.requests("PATCH")
 
 
 def test_set_clears_lists_and_turns_net_dns_off(net_env) -> None:

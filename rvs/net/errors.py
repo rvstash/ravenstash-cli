@@ -144,7 +144,8 @@ _RULE_HINTS = {
     ),
     "dns_reserved_domain": _RESERVED_DOMAIN_HINT,
     "dns_record_name": "A record name is one or more DNS labels inside the network's domain.",
-    "dns_record_value": "Pass --record NAME=ADDRESS with an IPv4 or IPv6 address.",
+    "dns_record_value": "Pass --record NAME=ADDRESS with an IPv4 or IPv6 address, or a device's name.",
+    "dns_record_device": f"Run `{COMMAND} net device list` to see the network's devices.",
     "dns_duplicate": "Pass each value once.",
     "dns_label": f"Pick a label from `{COMMAND} net dns labels`.",
     "route": (

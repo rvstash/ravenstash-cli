@@ -10,11 +10,13 @@ sends the version it read, so the server refuses the change
 ``--no-https`` it also checks that the server offers HTTPS certificates, says what
 the change means, and asks a Network Admin; so does ``--disable`` while HTTPS
 certificates are on, which need Private Networks DNS, and ``--label``, which is part of
-every certificate's name. ``labels`` lists free labels for the one label
+every certificate's name. A ``--record`` leads to an address or follows a device.
+``labels`` lists free labels for the one label
 change. ``status`` runs ``rvs-net dns status`` with every argument unchanged and
 needs no sign-in.
 """
 
+import re
 from typing import Any
 
 import typer
@@ -33,6 +35,7 @@ from .context import (
     network_option,
     network_path,
     profile_option,
+    resolve_device,
     resolve_network,
     write,
 )
@@ -48,6 +51,11 @@ from .errors import (
 
 # The feature of Private Networks (``GET /v0/net/meta``) behind --https and --no-https.
 HTTPS_CERTIFICATES = "https_certificates"
+# The feature behind a --record that follows a device.
+DEVICE_RECORDS = "device_records"
+
+# What cannot be a device's name or nd_... ID, and is an address, valid or not.
+_ADDRESS_RE = re.compile(r".*:.*|[0-9.]*\.[0-9.]*")
 
 app = CodeTyper(
     name="dns",
@@ -72,15 +80,41 @@ def parse_route(value: str) -> dict[str, Any]:
 
 
 def parse_record(value: str) -> dict[str, str]:
-    """``NAME=ADDRESS`` as an extra record: A for an IPv4 address, AAAA for IPv6."""
-    name, separator, address = value.partition("=")
-    name, address = name.strip(), address.strip()
-    if not separator or not name or not address:
+    """``NAME=ADDRESS`` as an extra record: A for an IPv4 address, AAAA for IPv6.
+
+    ``NAME=DEVICE`` gives ``{"name": ..., "device": ...}``: ``resolve_records`` finds
+    that device.
+    """
+    name, separator, target = value.partition("=")
+    name, target = name.strip(), target.strip()
+    if not separator or not name or not target:
         raise UsageError(
-            f"--record takes NAME=ADDRESS, not {value!r}.",
-            hint="For example: --record db=100.112.0.9",
+            f"--record takes NAME=ADDRESS or NAME=DEVICE, not {value!r}.",
+            hint="For example: --record db=100.112.0.9, or --record wiki=homeserver",
         )
-    return {"name": name, "type": "AAAA" if ":" in address else "A", "value": address}
+    if not _ADDRESS_RE.fullmatch(target):
+        return {"name": name, "device": target}
+    return {"name": name, "type": "AAAA" if ":" in target else "A", "value": target}
+
+
+def resolve_records(
+    net: Context, network_ref: str, records: list[dict[str, str]]
+) -> list[dict[str, str]]:
+    """The records with the devices they follow, by their ``nd_...`` IDs."""
+    if not any("device" in record for record in records):
+        return records
+    require_feature(net, DEVICE_RECORDS, "DNS records that follow a device")
+    found: dict[str, str] = {}
+    for record in records:
+        device = record.get("device")
+        if device is not None and device not in found:
+            found[device] = resolve_device(net, network_ref, device, fetch=False)["ref"]
+    return [
+        {"name": record["name"], "device_ref": found[record["device"]]}
+        if "device" in record
+        else record
+        for record in records
+    ]
 
 
 def _list_change(
@@ -94,17 +128,21 @@ def _list_change(
         payload[key] = values
 
 
-def require_https_certificates(net: Context) -> None:
-    """Stop with ``FeatureNotEnabled`` when the server does not know HTTPS certificates."""
+def require_feature(net: Context, feature: str, what: str) -> None:
+    """Stop with ``FeatureNotEnabled`` when the server does not know *feature*."""
     meta = net.client.get(net_path("meta")).json()
     features = meta.get("features") if isinstance(meta, dict) else None
-    if not isinstance(features, list) or HTTPS_CERTIFICATES not in features:
+    if not isinstance(features, list) or feature not in features:
         raise CodeError(
-            "This Ravenstash server does not offer HTTPS certificates for private networks. "
+            f"This Ravenstash server does not offer {what} for private networks. "
             "Nothing was changed.",
             code=FEATURE_NOT_ENABLED,
-            details={"feature": HTTPS_CERTIFICATES},
+            details={"feature": feature},
         )
+
+
+def require_https_certificates(net: Context) -> None:
+    require_feature(net, HTTPS_CERTIFICATES, "HTTPS certificates")
 
 
 def require_network_admin(net: Context, network: dict[str, Any]) -> None:
@@ -269,10 +307,10 @@ def dns_set(
     records: list[str] | None = typer.Option(
         None,
         "--record",
-        metavar="NAME=ADDRESS",
+        metavar="NAME=ADDRESS|DEVICE",
         help=(
-            "Extra record NAME.LABEL.<network domain>: A for an IPv4 address, AAAA for IPv6. "
-            "Repeat; replaces the list."
+            "Extra record NAME.LABEL.<network domain>, for an IPv4 or IPv6 address, or for a "
+            "device, which it then follows. Repeat; replaces the list."
         ),
     ),
     clear_records: bool = typer.Option(False, "--clear-records", help="Remove every record."),
@@ -333,6 +371,8 @@ def dns_set(
     target = resolve_network(net, network, fetch=False)
     if https is not None:
         require_https_certificates(net)
+    if records:
+        payload["extra_records"] = resolve_records(net, target["ref"], payload["extra_records"])
     current = net.client.get(dns_path(target["ref"])).json()
     version = current.get("version") if isinstance(current, dict) else None
     if not isinstance(version, int) or isinstance(version, bool):

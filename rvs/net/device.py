@@ -1,4 +1,4 @@
-"""`rvs net device`: list, show, rename, approve, expire, and remove devices.
+"""`rvs net device`: list, show, rename, set, approve, expire, and remove devices.
 
 Network Admins see and manage every device of a network; other people see and
 manage their own. Approving a device needs a Network Admin.
@@ -26,9 +26,12 @@ from .context import (
     resolve_network,
     write,
 )
-from .dns import require_https_certificates
-from .errors import net_command
+from .dns import require_feature, require_https_certificates
+from .errors import UsageError, net_command
 
+
+# The feature of Private Networks (``GET /v0/net/meta``) behind --subdomains.
+DEVICE_SUBDOMAINS = "device_subdomains"
 
 app = CodeTyper(name="device", help="Manage the devices of a private network.")
 
@@ -168,6 +171,38 @@ def device_rename(
         changed,
         f"Renamed device {found.get('given_name')} to {changed.get('given_name')} "
         f"({changed.get('ref')}).",
+        as_json=as_json,
+    )
+
+
+@app.command("set")
+@net_command
+def device_set(
+    device: str = device_argument(),
+    subdomains: bool | None = typer.Option(
+        None,
+        "--subdomains/--no-subdomains",
+        help="Whether every name below the device's, such as app.DEVICE, leads to it too.",
+        show_default=False,
+    ),
+    network: str | None = network_option(),
+    account: str | None = account_option(),
+    profile: str | None = profile_option(),
+    json_output: bool = json_option(),
+) -> None:
+    """Change a device's settings."""
+    if subdomains is None:
+        raise UsageError("Nothing to change: pass --subdomains or --no-subdomains.")
+    as_json = render.use_json(json_output)
+    net, network_ref, found = _target(network, device, account, profile, fetch=False)
+    require_feature(net, DEVICE_SUBDOMAINS, "subdomains of a device")
+    changed = write(
+        net, "PATCH", network_path(network_ref, "devices", found["ref"]), {"subdomains": subdomains}
+    )
+    state = "lead" if changed.get("subdomains") else "no longer lead"
+    _done(
+        changed,
+        f"Names below {changed.get('dns_name')} {state} to {label(changed)}.",
         as_json=as_json,
     )
 

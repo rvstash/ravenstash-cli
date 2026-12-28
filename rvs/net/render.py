@@ -174,6 +174,7 @@ def device_view(device: dict[str, Any]) -> None:
             "Network": _text(device.get("network_ref")),
             "DNS name": _text(device.get("dns_name")),
             **_https_name(device),
+            **({"Subdomains": _on_off(device["subdomains"])} if "subdomains" in device else {}),
             "Host name": _text(device.get("host_name")),
             "Owner": device_owner(device),
             "OS": _text(device.get("os")),
@@ -371,11 +372,20 @@ def dns_view(settings: dict[str, Any]) -> None:
                 [
                     f"{_text(record.get('name'))}.{domain}",
                     _text(record.get("type")),
-                    _text(record.get("value")),
+                    _record_value(record),
                 ]
                 for record in records
             ],
         )
+
+
+def _record_value(record: dict[str, Any]) -> str:
+    """A record's address, and the device it follows."""
+    value = _text(record.get("value"))
+    if not record.get("device_ref"):
+        return value
+    device = record.get("device_name")
+    return f"{value} ({_text(device)})" if device else "none (its device was removed)"
 
 
 def label_list(labels: list[Any]) -> None:

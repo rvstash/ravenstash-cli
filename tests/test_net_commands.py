@@ -897,6 +897,43 @@ def test_device_get_shows_the_https_name(net_env) -> None:
     assert "calm-otter.corp-23456789.net.example" in result.stdout
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_device_set_subdomains(net_env, on) -> None:
+    net_env.add("GET", META, json={"features": ["networks", "device_subdomains"]})
+    net_env.add("PATCH", f"{DEVICES}/{DEVICE_REF}", json={**device(), "subdomains": on})
+
+    option = "--subdomains" if on else "--no-subdomains"
+    result = net_env.invoke("device", "set", DEVICE_REF, option, "--network", NETWORK_REF)
+
+    assert result.exit_code == 0, result.output
+    assert net_env.write_json("PATCH", f"{DEVICES}/{DEVICE_REF}") == {"subdomains": on}
+    said = " ".join(result.stdout.split())
+    assert (" no longer lead to laptop" in said) is not on
+    assert " lead to laptop" in said
+
+
+def test_device_set_needs_an_option_and_a_server_that_offers_it(net_env) -> None:
+    result = net_env.invoke("device", "set", DEVICE_REF, "--network", NETWORK_REF)
+    assert result.exit_code == 2
+    assert "Nothing to change" in result.output + result.stderr
+
+    net_env.add("GET", META, json={"features": ["networks"]})
+    result = net_env.invoke("device", "set", DEVICE_REF, "--subdomains", "--network", NETWORK_REF)
+    assert result.exit_code == 1
+    assert not net_env.requests("PATCH")
+
+
+def test_device_get_shows_whether_names_below_its_own_lead_to_it(net_env) -> None:
+    net_env.add("GET", f"{DEVICES}/{DEVICE_REF}", json={**device(), "subdomains": True})
+
+    result = net_env.invoke("device", "get", DEVICE_REF, "--network", NETWORK_REF)
+
+    assert any(
+        line.split() == ["Subdomains", "on"]
+        for line in result.stdout.replace(":", " ").splitlines()
+    )
+
+
 def test_device_approve(net_env) -> None:
     net_env.add("POST", f"{DEVICES}/{DEVICE_REF}/approve", json=device())
 
