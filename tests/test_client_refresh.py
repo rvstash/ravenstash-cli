@@ -940,6 +940,65 @@ def test_api_client_put_with_idempotency_key_is_retried(monkeypatch) -> None:
     assert sleeps == [2.0]
 
 
+def _outcome_unknown() -> httpx.Response:
+    return httpx.Response(500, json={"error": {"code": "OutcomeUnknown", "message": "Unsure."}})
+
+
+@pytest.mark.parametrize("method", ["post", "put", "patch"])
+@pytest.mark.parametrize(
+    "path", [net_path("networks/nw_23456789"), ci_path("repositories/cr_7kq2m9xd/runs")]
+)
+def test_a_change_of_unknown_outcome_is_resent_with_its_key(
+    monkeypatch, method: str, path: str
+) -> None:
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [
+        _outcome_unknown(),
+        httpx.Response(503, headers={"Retry-After": "2"}, json={"error": {"code": "ServiceBusy"}}),
+        httpx.Response(200, json={"replayed": True}),
+    ]
+    sleeps: list[float] = []
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    monkeypatch.setattr("rvs.client.time.sleep", sleeps.append)
+    body = {"name": "corp", "idempotency_key": "k" * 16}
+
+    response = getattr(ApiClient("https://api.example", "token"), method)(
+        path, json=body, idempotent=True
+    )
+
+    assert response.json() == {"replayed": True}
+    assert [request[3].get("json") for request in _FakeHttpClient.requests] == [body] * 3
+    assert len({request[2]["X-Request-Id"] for request in _FakeHttpClient.requests}) == 1
+    assert 0.5 <= sleeps[0] <= 0.6 and sleeps[1] == 2.0
+
+
+@pytest.mark.parametrize(
+    ("code", "body", "idempotent"),
+    [
+        # A write without a key, also one that rvs repeats after a lost connection.
+        ("OutcomeUnknown", {"name": "corp"}, False),
+        ("OutcomeUnknown", {"value": "x"}, True),
+        # Another 500 says nothing about the change.
+        ("InternalServerError", {"idempotency_key": "k" * 16}, True),
+    ],
+)
+def test_other_changes_are_not_resent_after_a_500(
+    monkeypatch, code: str, body: dict, idempotent: bool
+) -> None:
+    _FakeHttpClient.requests = []
+    _FakeHttpClient.responses = [httpx.Response(500, json={"error": {"code": code}})]
+    monkeypatch.setattr(httpx, "Client", _FakeHttpClient)
+    monkeypatch.setattr("rvs.client.time.sleep", lambda _seconds: None)
+
+    with pytest.raises(ApiError) as failure:
+        ApiClient("https://api.example", "token").put(
+            ci_path("repositories/cr_7kq2m9xd/secrets/KEY"), json=body, idempotent=idempotent
+        )
+
+    assert failure.value.code == code
+    assert len(_FakeHttpClient.requests) == 1
+
+
 def test_retry_after_accepts_seconds_and_http_dates() -> None:
     assert retry_after_seconds({"Retry-After": "7"}) == 7.0
     assert retry_after_seconds({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}) == 0.0

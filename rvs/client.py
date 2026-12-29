@@ -83,8 +83,11 @@ MAX_RETRY_AFTER_SECONDS = 30.0
 
 # Secrets routes follow their own client retry contract: reads, and writes that
 # carry an idempotency key, are resent on these statuses and on connection
-# errors, at most three times within fifteen seconds. 500 and other 4xx never.
+# errors, at most three times within fifteen seconds. Of the 500s only
+# `OutcomeUnknown`: the change may have been made, and its key makes the repeat
+# answer with the first result. Other 4xx never.
 SECRETS_RETRY_STATUSES = frozenset({429, 502, 503, 504})
+OUTCOME_UNKNOWN = "OutcomeUnknown"
 SECRETS_MAX_RETRIES = 3
 SECRETS_RETRY_BUDGET_SECONDS = 15.0
 SECRETS_MAX_RETRY_AFTER_SECONDS = 10.0
@@ -383,17 +386,24 @@ def check_route_lifecycle(response: Any) -> None:
 
 
 def retry_rate_limited(
-    resp: httpx.Response, send: Any, refresh: Any = lambda _response: False
+    resp: httpx.Response,
+    send: Any,
+    refresh: Any = lambda _response: False,
+    *,
+    has_key: bool = False,
 ) -> httpx.Response:
     """Resend a rate-limited or unavailable request, honoring ``Retry-After``.
 
     The session can expire while waiting, so a resent request that gets 401
     refreshes once and is sent again. *refresh* receives that 401 response.
     Only requests that are safe to repeat, such as reads or requests carrying
-    an idempotency key, may use this.
+    an idempotency key, may use this. A change of unknown outcome is resent
+    only when it carries such a key (*has_key*).
     """
     for attempt in range(_READ_STATUS_ATTEMPTS - 1):
-        if resp.status_code not in _RETRYABLE_READ_STATUSES:
+        if resp.status_code not in _RETRYABLE_READ_STATUSES and not (
+            has_key and outcome_unknown(resp)
+        ):
             break
         delay = retry_after_seconds(resp.headers)
         if delay is None:
@@ -431,6 +441,15 @@ def projection_pending_wait(resp: httpx.Response, *, legacy_conflict: bool = Tru
     if wait is None:
         wait = _PROJECTION_PENDING_DEFAULT_WAIT_SECONDS
     return min(wait, _PROJECTION_PENDING_MAX_WAIT_SECONDS)
+
+
+def outcome_unknown(resp: httpx.Response) -> bool:
+    """Whether the API could not learn if the change it passed on was made."""
+    if resp.status_code != 500:
+        return False
+    from .auth.control import response_error_code
+
+    return response_error_code(resp) == OUTCOME_UNKNOWN
 
 
 class ApiClient:
@@ -659,9 +678,10 @@ class ApiClient:
     ) -> httpx.Response:
         """Send one logical request and return the response, whatever its status.
 
-        A read, or a write that carries an idempotency key (*idempotent*), is
-        retried on connection errors and rate limits; the same body then replays
-        the first answer. A 401 refreshes the session once; a workload session
+        A read, or a write that is safe to repeat (*idempotent*), is retried on
+        connection errors and rate limits. With an idempotency key in its body,
+        a write is also resent when the API answers that its outcome is unknown:
+        the same body then replays the first answer. A 401 refreshes the session once; a workload session
         is exchanged again at most once per logical request. Any request is
         resent once while the account is still being set up
         (:func:`projection_pending_wait`), unless *repeat* is false. *headers*
@@ -710,7 +730,9 @@ class ApiClient:
         if resp.status_code == 401 and refresh(resp):
             resp = send()
         if idempotent_read:
-            resp = retry_rate_limited(resp, send, refresh)
+            body = kwargs.get("json")
+            has_key = isinstance(body, dict) and bool(body.get("idempotency_key"))
+            resp = retry_rate_limited(resp, send, refresh, has_key=has_key)
         if repeat and (wait := projection_pending_wait(resp)) is not None:
             time.sleep(wait)
             resp = send()
@@ -733,8 +755,8 @@ class ApiClient:
         """Send one logical Secrets request under the Secrets client retry contract.
 
         A *repeatable* request (a read, or a write that carries an idempotency
-        key) is resent on 429, 502, 503, 504 and connection errors, at most
-        three times within fifteen seconds, honouring a ``Retry-After`` of up to
+        key) is resent on 429, 502, 503, 504, a 500 ``OutcomeUnknown``, and
+        connection errors, at most three times within fifteen seconds, honouring a ``Retry-After`` of up to
         ten seconds. Any request is resent once after a 503 whose reason is
         ``platform_projection_pending``, which the API answers before writing
         anything, and once after a session refresh or a CI workload re-exchange.
@@ -793,7 +815,7 @@ class ApiClient:
                     continue
             if (
                 repeatable
-                and resp.status_code in SECRETS_RETRY_STATUSES
+                and (resp.status_code in SECRETS_RETRY_STATUSES or outcome_unknown(resp))
                 and retries < SECRETS_MAX_RETRIES
             ):
                 delay = retry_after_seconds(resp.headers)

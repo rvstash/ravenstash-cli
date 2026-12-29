@@ -41,8 +41,9 @@ class _Client:
     def __init__(self) -> None:
         self.payload: dict[str, object] | None = None
 
-    def post(self, path: str, *, json: dict[str, object]) -> _Response:
+    def post(self, path: str, *, json: dict[str, object], idempotent: bool) -> _Response:
         assert path == "/v0/artifacts/package-evidence/intents"
+        assert idempotent and json["idempotency_key"]
         self.payload = json
         return _Response(
             {
@@ -415,7 +416,11 @@ def test_upload_resolves_release_artifacts_and_completes_uploads_by_ref(
                 }
             )
 
-        def post(self, path: str, *, json: dict[str, object]) -> _Response:
+        def post(
+            self, path: str, *, json: dict[str, object], idempotent: bool = False
+        ) -> _Response:
+            # Only the intent has a key; the steps after it are never sent twice.
+            assert idempotent == ("idempotency_key" in json)
             calls.append(("POST", path, json))
             intent = {
                 "ref": "pe_23456789abcdefghijkmn",

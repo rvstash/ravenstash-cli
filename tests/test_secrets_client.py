@@ -251,6 +251,34 @@ def test_a_write_with_an_idempotency_key_reuses_it_on_every_retry(
     assert len(set(_ids(token))) == 1
 
 
+def test_after_an_unknown_outcome_only_a_write_with_a_key_is_resent(
+    token: FakeSecretsApi, waits: list[float]
+) -> None:
+    api = SecretsApi(_client())
+    body = {"dry_run": False, "items": []}
+    token.replies = [
+        api_error(500, "OutcomeUnknown"),
+        httpx.Response(200, json={"change_set": "sc_23456789"}),
+    ]
+
+    api.change_set({**body, "idempotency_key": new_idempotency_key()})
+
+    first, second = token.bodies()
+    assert first == second
+    assert len(waits) == 1
+
+    for code, extra in (
+        ("OutcomeUnknown", {}),
+        ("InternalError", {"idempotency_key": new_idempotency_key()}),
+    ):
+        token.replies = [api_error(500, code)]
+        with pytest.raises(ApiError) as failure:
+            api.change_set({**body, **extra})
+        assert failure.value.status_code == 500
+    assert len(token.secrets_requests()) == 4
+    assert len(waits) == 1
+
+
 def _projection_pending(headers: dict[str, str] | None = None) -> httpx.Response:
     return api_error(
         503, "ServiceUnavailable", headers=headers, reason="platform_projection_pending"

@@ -407,7 +407,7 @@ def stage(
         idempotency_key=idempotency_key,
     )
     try:
-        intent = client.post(_evidence_path("intents"), json=payload).json()
+        intent = client.post(_evidence_path("intents"), json=payload, idempotent=True).json()
         intent = _upload_evidence(client, intent, evidence_files)
         if wait:
             intent = _wait(client, intent, wait_timeout)
@@ -480,7 +480,7 @@ def upload(
             evidence=[(evidence_type, evidence_digest)],
             idempotency_key=idempotency_key,
         )
-        intent = client.post(_evidence_path("intents"), json=payload).json()
+        intent = client.post(_evidence_path("intents"), json=payload, idempotent=True).json()
         intent = _upload_evidence(client, intent, [(evidence_type, evidence_digest)])
         if wait:
             intent = _wait(client, intent, wait_timeout)
