@@ -11,7 +11,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 from urllib.parse import urlsplit
 
 from .. import output
@@ -49,7 +49,8 @@ _LOCK_WORDS = frozenset({"lock", "mirrors", "nothing"})
 _HOME_FILES = ("auth.json", "keys.dev.pub", "keys.tags.pub")
 _HOME_PROJECT = ("composer.json", "composer.lock", "vendor")
 
-_PACKAGIST = frozenset({"packagist", "packagist.org"})
+# The names under which a project switches packagist.org off.
+PACKAGIST_NAMES = frozenset({"packagist", "packagist.org"})
 
 
 class Composer(NativeAdapter):
@@ -254,7 +255,7 @@ def _settings(
     target = {"type": "composer", "url": route.read_url}
     others = settings.get("repositories")
     if isinstance(others, dict):
-        kept = {name: item for name, item in others.items() if name not in _PACKAGIST}
+        kept = {name: item for name, item in others.items() if name not in PACKAGIST_NAMES}
         settings["repositories"] = {"target-of-this-run": target, **kept, "packagist.org": False}
     else:
         kept_list = others if isinstance(others, list) else []
@@ -343,10 +344,17 @@ def _composer_repositories(manifest: Path) -> list[str]:
     return [
         item["url"]
         for item in (repositories if isinstance(repositories, list) else [])
-        if isinstance(item, dict)
+        if is_registry(item)
+    ]
+
+
+def is_registry(item: object) -> TypeGuard[dict[str, Any]]:
+    """Whether an entry of `repositories` is a Composer repository, and not a folder or Git."""
+    return (
+        isinstance(item, dict)
         and item.get("type") == "composer"
         and isinstance(item.get("url"), str)
-    ]
+    )
 
 
 def _place(address: str) -> str:

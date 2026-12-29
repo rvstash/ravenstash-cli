@@ -89,3 +89,7 @@ leaves `CHANGELOG.md` exactly as `main` has it.
 - `rvs art` refuses a Git repository reference (`in/cr_...`, `gn/cr_...`, or `cr_...`) as a target and points to `rvs code`.
 - Every API request, not only Secrets requests, is sent once more when the API answers that the account is still being set up for a product (503 `ServiceUnavailable` with the reason `platform_projection_pending`, or the former 409 `PlatformProjectionPending` outside Secrets), which it answers before it changes anything; the wait follows `Retry-After`, at most two seconds. A change that carries an idempotency key is retried after a lost answer, a rate limit, a 502, 503, or 504, or a 500 that says its outcome is unknown (`OutcomeUnknown`), with the same key, so the server replays the first answer.
 - A CI workload session that the API reports stale (`CredentialStale`: the workload's access changed after the session was checked) is exchanged again, once per request, as an expired one is. When it is still stale, `rvs secrets` says to run the job again and then check the workload, its trust, and its grant, instead of pointing to `rvs auth login` and `RVS_TOKEN`.
+
+### Fixed
+
+- `rvs art native init` keeps the line endings of the files it changes. It rewrote a file with Windows line endings, such as `package-lock.json`, with Unix ones in every line.

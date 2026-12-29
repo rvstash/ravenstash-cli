@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape, quoteattr
 
-from .dotnet import NUGET_ORG_HOSTS
+from .composer import PACKAGIST_NAMES, is_registry
+from .dotnet import NUGET_ORG, NUGET_ORG_HOSTS
 from .pin import address_host
 from .pin_edit import (
     _HEADER_RE,
@@ -149,7 +150,6 @@ def _table(data: dict[str, Any], key: str) -> dict[str, Any]:
 
 # NuGet ----------------------------------------------------------------------
 
-_NUGET_ORG = "https://api.nuget.org/v3/index.json"
 # These name sources, so they would stay behind when the sources go.
 _OUR_COMMENT = re.compile(r"<!-- Ravenstash (?:(?!-->).)*-->", re.DOTALL)
 _ABOUT_SOURCES = ("disabledPackageSources", "packageSourceCredentials", "packageSourceMapping")
@@ -241,7 +241,7 @@ def _nuget_audit_sources() -> list[str]:
     return [
         "  <auditSources>",
         "    <clear />",
-        f'    <add key="nuget.org" value="{_NUGET_ORG}" />',
+        f'    <add key="nuget.org" value="{NUGET_ORG}" />',
         "  </auditSources>",
     ]
 
@@ -277,7 +277,7 @@ def _other_sections(root: ET.Element) -> list[str]:
 
 # Composer -------------------------------------------------------------------
 
-_PACKAGIST = ("packagist.org", "packagist")
+_PACKAGIST = "packagist.org"
 
 
 def edit_composer_json(
@@ -314,7 +314,7 @@ def edit_composer_json(
         ]
         changes.append(f"set the repository to {url}")
     else:
-        others = [item["url"] for _name, item in pairs if _is_registry(item)]
+        others = [item["url"] for _name, item in pairs if is_registry(item)]
         if others and any(_switches_packagist_off(name, item) for name, item in pairs):
             # Another registry is in the place of packagist.org.
             if not replace_foreign:
@@ -323,12 +323,12 @@ def edit_composer_json(
                     f"{path.name} already replaces packagist.org, with {hosts}. Pass --replace to "
                     "pin Ravenstash instead."
                 )
-            pairs = [(name, item) for name, item in pairs if not _is_registry(item)]
+            pairs = [(name, item) for name, item in pairs if not is_registry(item)]
             changes += [f"remove the repository on {address_host(value)}" for value in others]
         pairs.insert(0, (PIN_INDEX_NAME, {"type": "composer", "url": url}))
         changes.append(f"put the repository {url} in the place of packagist.org")
     if not any(_switches_packagist_off(name, item) for name, item in pairs):
-        pairs.append((_PACKAGIST[0], False))
+        pairs.append((_PACKAGIST, False))
     repositories: Any
     if isinstance(present, dict):
         repositories = dict(pairs)
@@ -339,8 +339,7 @@ def edit_composer_json(
             )
     else:
         repositories = [
-            {name: item} if name == _PACKAGIST[0] and item is False else item
-            for name, item in pairs
+            {name: item} if name == _PACKAGIST and item is False else item for name, item in pairs
         ]
     new_text = _with_json_value(text, "repositories", repositories)
     if json.loads(new_text) != {**data, "repositories": repositories}:
@@ -351,18 +350,10 @@ def edit_composer_json(
     return PinEdit(new_text, changes)
 
 
-def _is_registry(item: object) -> bool:
-    return (
-        isinstance(item, dict)
-        and item.get("type") == "composer"
-        and isinstance(item.get("url"), str)
-    )
-
-
 def _switches_packagist_off(name: str | None, item: object) -> bool:
-    if name in _PACKAGIST:
+    if name in PACKAGIST_NAMES:
         return item is False
-    return isinstance(item, dict) and any(item.get(key) is False for key in _PACKAGIST)
+    return isinstance(item, dict) and any(item.get(key) is False for key in PACKAGIST_NAMES)
 
 
 def _with_json_value(text: str, key: str, value: object) -> str:

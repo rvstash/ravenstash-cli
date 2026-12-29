@@ -45,7 +45,8 @@ class NpmLock:
 
 def read_npm_lock(path: Path) -> NpmLock:
     try:
-        text = path.read_text(encoding="utf-8")
+        # With its own line endings, which `dump_npm_lock` keeps.
+        text = path.read_text(encoding="utf-8", newline="")
         data = json.loads(text)
     except (OSError, UnicodeError, ValueError) as exc:
         raise LockfileError(f"Cannot read {path.name}: {exc}") from exc

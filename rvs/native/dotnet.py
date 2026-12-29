@@ -102,7 +102,7 @@ _WITHOUT_CREDENTIAL = 16 * 1024 * 1024
 
 # The credential of a source is in a variable with its name.
 _CREDENTIAL = "NuGetPackageSourceCredentials_"
-_NUGET_ORG = "https://api.nuget.org/v3/index.json"
+NUGET_ORG = "https://api.nuget.org/v3/index.json"
 NUGET_ORG_HOSTS = frozenset({"api.nuget.org", "nuget.org", "www.nuget.org"})
 CONFIG_NAMES = ("nuget.config", "NuGet.config", "NuGet.Config")
 # The sections about the sources that the target takes the place of.
@@ -388,7 +388,7 @@ class _Settings:
         # The target has no list of vulnerable packages.
         hosts = [_host(value) for value in self.sources().values()]
         if not audit and (not hosts or not NUGET_ORG_HOSTS.isdisjoint(hosts)):
-            audit.append(ET.Element("add", key="nuget.org", value=_NUGET_ORG))
+            audit.append(ET.Element("add", key="nuget.org", value=NUGET_ORG))
         # The credential goes to whatever has this name, in a file that `rvs` does not know too.
         source = f"ravenstash_{secrets.token_hex(4)}"
         add = ET.Element("add", key=source, value=address)

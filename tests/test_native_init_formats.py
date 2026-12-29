@@ -131,6 +131,23 @@ def test_cargo_moves_a_pin_and_keeps_everything_else(project, formats):
     assert data["registries"]["ravenstash"]["index"] == CARGO_OTHER
 
 
+@pytest.mark.parametrize(
+    ("crate", "shares"), [("crates/app", True), ("crates/old", False), ("dep", True)]
+)
+def test_cargo_pins_where_the_crate_has_its_lockfile(project, formats, monkeypatch, crate, shares):
+    (project / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/old"]\n'
+        '[package]\nname = "top"\n[dependencies]\ndep = { path = "dep" }\n'
+    )
+    for name in ("crates/app", "crates/old", "dep"):
+        (project / name).mkdir(parents=True)
+        (project / name / "Cargo.toml").write_text(f'[package]\nname = "{Path(name).name}"\n')
+    monkeypatch.chdir(project / crate)
+    _init("cargo", "--target", "staging/repo", "--yes")
+    assert (project / ".cargo" / "config.toml").is_file() is shares
+    assert (project / crate / ".cargo" / "config.toml").is_file() is not shares
+
+
 def test_cargo_pins_the_workspace_and_not_its_member(project, formats, monkeypatch):
     (project / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n')
     member = project / "crates" / "one"
@@ -509,3 +526,47 @@ def test_json_says_what_was_written(project, formats):
     assert data["written"] == [os.path.join(".cargo", "config.toml")]
     assert data["formats"][0]["format"] == "cargo"
     assert data["formats"][0]["address"] == CARGO
+
+
+LOCK = {
+    "lockfileVersion": 3,
+    "packages": {"node_modules/a": {"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}},
+}
+
+
+@pytest.mark.parametrize(
+    ("tool", "files"),
+    [
+        ("uv", {"pyproject.toml": '[project]\nname = "a"\nversion = "1"\n'}),
+        (
+            "npm",
+            {
+                "package.json": "{}\n",
+                ".npmrc": "save-exact=true\n",
+                "package-lock.json": json.dumps(LOCK, indent=2) + "\n",
+            },
+        ),
+        ("cargo", {"Cargo.toml": "[package]\n", ".cargo/config.toml": "[build]\njobs = 4\n"}),
+        ("dotnet", {"nuget.config": "<configuration>\n</configuration>\n"}),
+        ("composer", {"composer.json": '{\n  "name": "a/b"\n}\n'}),
+    ],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_every_file_keeps_its_line_endings(project, formats, tool, files, newline):
+    for name, text in files.items():
+        (project / name).parent.mkdir(exist_ok=True)
+        (project / name).write_text(text, newline=newline)
+    before = {name: (project / name).read_bytes() for name in files}
+    _init(tool, "--target", "staging/repo", "--yes")
+    after = {name: (project / name).read_bytes() for name in files}
+    assert after != before
+    for content in after.values():
+        assert content.count(b"\n") == content.count(newline.encode())
+
+
+def test_a_file_that_is_not_utf_8_is_left_alone(project, formats):
+    text = '<?xml version="1.0" encoding="utf-16"?>\n<configuration />\n'
+    (project / "nuget.config").write_bytes(text.encode("utf-16"))
+    said = _init("dotnet", "--target", "staging/repo", "--yes", code=1)
+    assert "nuget.config is not a UTF-8 file" in said
+    assert (project / "nuget.config").read_bytes() == text.encode("utf-16")

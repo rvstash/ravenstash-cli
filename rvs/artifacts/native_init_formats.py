@@ -14,7 +14,7 @@ from ..native.dotnet import CONFIG_NAMES, NUGET_ORG_HOSTS, file_package_sources
 from ..native.pin import address_host, display_path, ravenstash_root
 from ..native.pin_edit import PinEdit, PinEditError
 from ..native.pin_edit_formats import edit_cargo_config, edit_composer_json, edit_nuget_config
-from .audit.cargo import workspace_members
+from .audit.cargo import in_workspace
 
 
 if TYPE_CHECKING:
@@ -103,13 +103,7 @@ def _cargo(root: Path) -> ToolProject:
 
 def _cargo_workspace(root: Path) -> Path:
     """The folder of the workspace that the crate at *root* belongs to, or *root*."""
-    for directory in (root, *root.parents):
-        workspace = _toml(directory / "Cargo.toml").get("workspace")
-        if isinstance(workspace, dict) and (
-            directory == root or root in workspace_members(directory, workspace)
-        ):
-            return directory
-    return root
+    return next((top for top in (root, *root.parents) if in_workspace(top, root)), root)
 
 
 def _replacement_of_crates_io(text: str) -> str | None:

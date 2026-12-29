@@ -559,6 +559,18 @@ def choose(
 # Planning -------------------------------------------------------------------
 
 
+def _read_config(path: Path) -> str:
+    """The text of *path* with its own line endings, or nothing when it is not there."""
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", newline="")
+    except UnicodeDecodeError as exc:
+        raise InitError(
+            f"{display_path(path)} is not a UTF-8 file, so rvs cannot edit it."
+        ) from exc
+
+
 def plan_format(state: FormatState, found: Discovery, *, replace: bool) -> FormatPlan:
     kind = state.kind
     url = found.endpoint(kind, "read")
@@ -567,7 +579,7 @@ def plan_format(state: FormatState, found: Discovery, *, replace: bool) -> Forma
     new_config: str | None = None
     changes: list[str] = []
     if not keep:
-        text = state.config_path.read_text(encoding="utf-8") if state.config_path.is_file() else ""
+        text = _read_config(state.config_path)
         try:
             if kind == "pypi":
                 publish = (

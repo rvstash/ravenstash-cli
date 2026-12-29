@@ -101,7 +101,7 @@ def _own_crates(root: Path) -> dict[str, tuple[Path, frozenset[str]]]:
     found: dict[str, tuple[Path, frozenset[str]]] = {}
     workspace = _table(top, "workspace")
     shared = _table(workspace, "dependencies")
-    folders = [root, *workspace_members(root, workspace)]
+    folders = [root, *_workspace_members(root, workspace)]
     folders += [root / path for path in _paths(shared)]
     seen: set[Path] = set()
     while folders:
@@ -128,7 +128,34 @@ def _own_crates(root: Path) -> dict[str, tuple[Path, frozenset[str]]]:
     return found
 
 
-def workspace_members(root: Path, workspace: dict[str, Any]) -> Iterator[Path]:
+def in_workspace(root: Path, crate: Path) -> bool:
+    """Whether the crate in the folder *crate* shares the `Cargo.lock` of the workspace at *root*.
+
+    A crate is a member when the workspace names it, or when another member has it as a path.
+    """
+    try:
+        workspace = _load(root / MANIFEST).get("workspace")
+    except ReaderError:
+        return False
+    if not isinstance(workspace, dict):
+        return False
+    root, crate = root.resolve(), crate.resolve()
+    if crate == root:
+        return True
+
+    def named(key: str) -> bool:
+        paths = workspace.get(key)
+        return any(
+            crate.is_relative_to(root / str(path))
+            for path in (paths if isinstance(paths, list) else [])
+        )
+
+    if named("exclude") and not named("members"):
+        return False
+    return crate in {folder for folder, _only_dev in _own_crates(root).values()}
+
+
+def _workspace_members(root: Path, workspace: dict[str, Any]) -> Iterator[Path]:
     members = workspace.get("members")
     for pattern in members if isinstance(members, list) else []:
         try:
