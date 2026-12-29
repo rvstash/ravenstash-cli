@@ -101,7 +101,7 @@ def config(
                 click.echo(
                     f"# {snippet['kind']}: {snippet.get('filename', snippet.get('shell'))}\n{snippet['text']}\n"
                 )
-            if tool in {"uv", "npm", "pnpm"}:
+            if tool in {"cargo", "composer", "dotnet", "npm", "pnpm", "uv"}:
                 click.echo(
                     f"# `rvs art native init {tool}` writes the project part of this setup "
                     "(no credentials) after you confirm."
@@ -113,7 +113,9 @@ def config(
 @native_app.command("init")
 def init(
     tools: list[str] | None = typer.Argument(
-        None, help="uv, npm, or pnpm. Detected from the project files when omitted."
+        None,
+        help="uv, npm, pnpm, cargo, dotnet, or composer. Detected from the project files when "
+        "omitted.",
     ),
     target: str | None = typer.Option(
         None,
@@ -139,10 +141,12 @@ def init(
 ) -> None:
     """Pin this project to one Ravenstash repository or mirror, in its own config files.
 
-    Writes the uv index (pyproject.toml or uv.toml) or the npm registry (.npmrc)
-    with no credentials, and moves the lockfile's package addresses to the target
-    once. Commit the result: `rvs uv`, `rvs npm`, and `rvs pnpm` then use this
-    target for everyone, ahead of each person's own selection.
+    Writes the uv index (pyproject.toml or uv.toml), the npm registry (.npmrc),
+    the Cargo registry (.cargo/config.toml), the NuGet source (nuget.config), or
+    the Composer repository (composer.json) with no credentials, and moves the
+    lockfile's package addresses to the target once. Commit the result: `rvs uv`,
+    `rvs npm`, `rvs pnpm`, `rvs cargo`, `rvs dotnet`, and `rvs composer` then use
+    this target for everyone, ahead of each person's own selection.
     """
     from .native_init import InitError, run_init
 

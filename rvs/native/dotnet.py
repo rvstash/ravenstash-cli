@@ -13,6 +13,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -31,7 +32,7 @@ from .common import (
     remove_value_options,
     separator_index,
 )
-from .pin import display_path
+from .pin import PinSource, display_path, looks_like_target
 
 
 if TYPE_CHECKING:
@@ -102,8 +103,8 @@ _WITHOUT_CREDENTIAL = 16 * 1024 * 1024
 # The credential of a source is in a variable with its name.
 _CREDENTIAL = "NuGetPackageSourceCredentials_"
 _NUGET_ORG = "https://api.nuget.org/v3/index.json"
-_NUGET_ORG_HOSTS = frozenset({"api.nuget.org", "nuget.org", "www.nuget.org"})
-_CONFIG_NAMES = ("nuget.config", "NuGet.config", "NuGet.Config")
+NUGET_ORG_HOSTS = frozenset({"api.nuget.org", "nuget.org", "www.nuget.org"})
+CONFIG_NAMES = ("nuget.config", "NuGet.config", "NuGet.Config")
 # The sections about the sources that the target takes the place of.
 _SOURCE_SECTIONS = frozenset(
     {"activePackageSource", "apikeys", "clientCertificates", "disabledPackageSources"}
@@ -276,6 +277,18 @@ class Dotnet(NativeAdapter):
                     return path.parent
         return Path.cwd()
 
+    def pin_source(self, argv: list[str]) -> PinSource | None:
+        """The first address of a target in the nearest `nuget.config` that has one."""
+        own = _own_configuration(argv)
+        start = self.project_dir(argv)
+        for path in [Path(own)] if own else nearest_named_files(CONFIG_NAMES, start):
+            settings = _Settings()
+            settings.add(path)
+            for address in settings.sources().values():
+                if looks_like_target(address):
+                    return PinSource("nuget", path, address)
+        return None
+
     def extra_source_files(self, argv: list[str], base: Path) -> list[Path]:
         del argv
         return sorted(base.glob("*.*proj"))
@@ -286,6 +299,21 @@ class Dotnet(NativeAdapter):
             for element in ET.parse(path).iter()
             if element.tag.rpartition("}")[2] in self.env_prefixes
         ]
+
+
+@dataclass(frozen=True)
+class FileSources:
+    addresses: tuple[str, ...]
+    # Whether the sources of the files before this one do not count.
+    clears: bool
+
+
+def file_package_sources(path: Path) -> FileSources:
+    """The package sources that one configuration file names."""
+    settings = _Settings()
+    settings.add(path)
+    clears = ET.parse(path).getroot().find("packageSources/clear") is not None
+    return FileSources(tuple(settings.sources().values()), clears)
 
 
 class _Settings:
@@ -359,7 +387,7 @@ class _Settings:
         ]
         # The target has no list of vulnerable packages.
         hosts = [_host(value) for value in self.sources().values()]
-        if not audit and (not hosts or not _NUGET_ORG_HOSTS.isdisjoint(hosts)):
+        if not audit and (not hosts or not NUGET_ORG_HOSTS.isdisjoint(hosts)):
             audit.append(ET.Element("add", key="nuget.org", value=_NUGET_ORG))
         # The credential goes to whatever has this name, in a file that `rvs` does not know too.
         source = f"ravenstash_{secrets.token_hex(4)}"
@@ -578,7 +606,7 @@ def _configuration_files(start: Path, env: Mapping[str, str]) -> list[Path]:
         *sorted(machine.glob("*.[cC]onfig")),
         *sorted(more.glob("*.[cC]onfig")),
         user / "NuGet.Config",
-        *reversed(nearest_named_files(_CONFIG_NAMES, start)),
+        *reversed(nearest_named_files(CONFIG_NAMES, start)),
     ]
 
 
@@ -586,7 +614,7 @@ def _say_what_is_left_out(settings: _Settings, address: str) -> None:
     names = [
         name
         for name, value in settings.sources().items()
-        if value != address and _host(value) not in _NUGET_ORG_HOSTS
+        if value != address and _host(value) not in NUGET_ORG_HOSTS
     ]
     if names:
         output.note(

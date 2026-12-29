@@ -7,7 +7,9 @@ source, in the configuration file its package tool already reads:
   `uv.toml`, or of the nearest `pyproject.toml` that has a `[tool.uv]` table,
   searched from the workspace root as uv does;
 - npm and pnpm: the `registry=` line of the project `.npmrc`;
-- Composer: the first Ravenstash address among the `repositories` of `composer.json`.
+- Composer: the first Ravenstash address among the `repositories` of `composer.json`;
+- Cargo: the registry that takes the place of crates.io in `.cargo/config.toml`;
+- .NET: the first Ravenstash address among the package sources of `nuget.config`.
 
 The address alone identifies the target. Ravenstash serves three address
 shapes below the profile's own registry hosts, the same ones `rvs art endpoint`
@@ -24,6 +26,7 @@ the wrappers keep their usual selection and source warnings for it.
 
 import fnmatch
 import json
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,11 +40,15 @@ if TYPE_CHECKING:
     from ..config import PackageRegistryEndpoints
 
 
-PinFamily = Literal["uv", "npm", "composer"]
+PinFamily = Literal["uv", "npm", "composer", "cargo", "nuget"]
 PinTargetType = Literal["repository", "official_cache", "custom_cache"]
 
 # The last path segment of a format's read address below the target's root.
 _READ_ENDINGS = {"pypi": "simple", "nuget": "index.json"}
+
+_TARGET_ADDRESS = re.compile(
+    r"(?:sparse\+)?https?://.*/(?:in/ar_[^/]+|[co]/[^/]+)(?:/|/index\.json)?"
+)
 
 # npm's own public registry; lockfiles written against it name this host.
 NPMJS_HOST = "registry.npmjs.org"
@@ -76,6 +83,11 @@ class ProjectPin:
     # The target's root with a trailing slash (`BASE/in/ar_x/`), as lockfile
     # addresses on it start.
     root: str | None = None
+
+
+def looks_like_target(address: str) -> bool:
+    """Whether *address* has the shape of a target, on whatever server."""
+    return _TARGET_ADDRESS.fullmatch(address) is not None
 
 
 def display_path(path: Path) -> str:

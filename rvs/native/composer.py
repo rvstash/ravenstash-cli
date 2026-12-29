@@ -8,7 +8,6 @@ everything of the person's. For one run the target takes the place of packagist.
 
 import json
 import os
-import re
 import shutil
 import sys
 from pathlib import Path
@@ -19,7 +18,7 @@ from .. import output
 from ..runtime import tools
 from .adapter import NativeAdapter
 from .common import arg_value, positionals, remove_value_options
-from .pin import PinSource
+from .pin import PinSource, looks_like_target
 
 
 if TYPE_CHECKING:
@@ -51,7 +50,6 @@ _HOME_FILES = ("auth.json", "keys.dev.pub", "keys.tags.pub")
 _HOME_PROJECT = ("composer.json", "composer.lock", "vendor")
 
 _PACKAGIST = frozenset({"packagist", "packagist.org"})
-_TARGET_ADDRESS = re.compile(r"^https?://.*/(?:in/ar_[^/]+|[co]/[^/]+)/?$")
 
 
 class Composer(NativeAdapter):
@@ -139,8 +137,7 @@ class Composer(NativeAdapter):
         if command in _UPDATES and _LOCK_WORDS.issuperset(names[:-1]):
             # It writes every address of the lock file again.
             return [manifest]
-        lock = manifest.with_suffix(".lock") if manifest.suffix == ".json" else None
-        return [manifest, lock or manifest.with_name(f"{manifest.name}.lock")]
+        return [manifest, _lock_of(manifest)]
 
     def file_sources(self, path: Path) -> list[str] | None:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -156,7 +153,7 @@ class Composer(NativeAdapter):
     def pin_source(self, argv: list[str]) -> PinSource | None:
         manifest = self._manifest(argv, self.project_dir(argv))
         for address in _composer_repositories(manifest):
-            if _TARGET_ADDRESS.match(address):
+            if looks_like_target(address):
                 return PinSource("composer", manifest, address)
         return None
 
@@ -169,8 +166,19 @@ class Composer(NativeAdapter):
         }
 
     def _manifest(self, argv: list[str], base: Path) -> Path:
-        name = "" if _is_global(argv) else os.environ.get("COMPOSER", "").strip()
-        return base / (name or "composer.json")
+        return base / "composer.json" if _is_global(argv) else manifest_and_lock(base)[0]
+
+
+def manifest_and_lock(directory: Path) -> tuple[Path, Path]:
+    """The two files of the project in *directory*, which the variable `COMPOSER` can rename."""
+    manifest = directory / (os.environ.get("COMPOSER", "").strip() or "composer.json")
+    return manifest, _lock_of(manifest)
+
+
+def _lock_of(manifest: Path) -> Path:
+    if manifest.suffix == ".json":
+        return manifest.with_suffix(".lock")
+    return manifest.with_name(f"{manifest.name}.lock")
 
 
 # ── the arguments ─────────────────────────────────────────────────────────────

@@ -101,7 +101,7 @@ def _own_crates(root: Path) -> dict[str, tuple[Path, frozenset[str]]]:
     found: dict[str, tuple[Path, frozenset[str]]] = {}
     workspace = _table(top, "workspace")
     shared = _table(workspace, "dependencies")
-    folders = [root, *_members(root, workspace)]
+    folders = [root, *workspace_members(root, workspace)]
     folders += [root / path for path in _paths(shared)]
     seen: set[Path] = set()
     while folders:
@@ -128,7 +128,7 @@ def _own_crates(root: Path) -> dict[str, tuple[Path, frozenset[str]]]:
     return found
 
 
-def _members(root: Path, workspace: dict[str, Any]) -> Iterator[Path]:
+def workspace_members(root: Path, workspace: dict[str, Any]) -> Iterator[Path]:
     members = workspace.get("members")
     for pattern in members if isinstance(members, list) else []:
         try:

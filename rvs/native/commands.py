@@ -103,7 +103,7 @@ def _run(tool: runner.NativeTool, ctx: typer.Context, options: runner.NativeOpti
 
 
 _NATIVE_CONFIG_HELP = "Native config policy: respect, override, or isolate."
-# uv, npm, and pnpm read a project pin (`rvs art native init`).
+# These tools read a project pin (`rvs art native init`).
 _PINNED_NATIVE_CONFIG_HELP = (
     "Native config policy: respect (default; a project pin comes before your selection), "
     "override (your selection comes before the pin for installs), or isolate (also ignore "
@@ -324,6 +324,9 @@ _AccountRef = Annotated[
     ),
 ]
 _NativeConfig = Annotated[str, typer.Option("--rvs-native-config", help=_NATIVE_CONFIG_HELP)]
+_PinnedNativeConfig = Annotated[
+    str, typer.Option("--rvs-native-config", help=_PINNED_NATIVE_CONFIG_HELP)
+]
 
 
 def cargo(
@@ -333,7 +336,7 @@ def cargo(
     rvs_target: _Target = None,
     rvs_account: _Account = None,
     rvs_account_ref: _AccountRef = None,
-    rvs_native_config: _NativeConfig = _native_config_option(),
+    rvs_native_config: _PinnedNativeConfig = _native_config_option(),
 ) -> None:
     _run(
         "cargo",
@@ -349,7 +352,7 @@ def dotnet(
     rvs_target: _Target = None,
     rvs_account: _Account = None,
     rvs_account_ref: _AccountRef = None,
-    rvs_native_config: _NativeConfig = _native_config_option(),
+    rvs_native_config: _PinnedNativeConfig = _native_config_option(),
 ) -> None:
     _run(
         "dotnet",
@@ -380,7 +383,7 @@ def composer(
     rvs_target: _Target = None,
     rvs_account: _Account = None,
     rvs_account_ref: _AccountRef = None,
-    rvs_native_config: _NativeConfig = _native_config_option(),
+    rvs_native_config: _PinnedNativeConfig = _native_config_option(),
 ) -> None:
     _run(
         "composer",

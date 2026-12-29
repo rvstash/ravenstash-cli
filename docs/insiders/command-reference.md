@@ -768,6 +768,7 @@ A server names the addresses of these formats only when they are open there. For
 | `rvs composer ARGS…` | Runs your `composer` with the selected repository or mirror in the place of packagist.org. See [Composer](#composer). |
 | `rvs art endpoint --format FORMAT` | Prints the address as the tool reads it: `sparse+https://…/` for Cargo, `…/index.json` for NuGet, and the plain address for Go and Composer. |
 | `rvs art native config cargo\|dotnet\|go\|composer` | Prints how to set up the tool without the wrapper. |
+| `rvs art native init cargo\|dotnet\|composer` | Pins a project to one target, in its own files. See [Pin a project](#pin-a-cargo-net-or-composer-project). |
 | `rvs art package yank`, `unyank` | Also yank a Cargo version, and unlist or list a NuGet version. `--format` is needed only when the repository has several of `pypi`, `cargo`, and `nuget`; `--reason` is for `pypi` only. For Go and Composer, the command says what to publish instead: a `retract` line in `go.mod`, or `abandoned` in `composer.json`. |
 | `rvs art package publish PATH --version VERSION` | Publishes a Go module or a Composer package, whose own tools cannot. |
 | `rvs art audit` | Also reads Cargo, NuGet, Go, and Composer projects. See [Dependency audit](#dependency-audit-of-the-new-formats). |
@@ -849,6 +850,18 @@ The version is the tag without the directory of a nested module (`v0.1.0` for `n
 `rvs` warns below Composer 2.2.
 
 `rvs art package publish DIRECTORY --version 1.2.0` lets `composer archive` pack the package, so `archive.exclude` in `composer.json` and `export-ignore` in `.gitattributes` count. In a Git work tree, what Git does not track then stays out, such as `.env` and `vendor`, and the question says so. The files get the time of the commit, so a second run for the same commit gives the same archive. Without `--version`, the version comes from `composer.json`. `PATH` may also be a ZIP file with `composer.json` at its top or in its only directory. It is sent unchanged, and needs no `composer` on this computer.
+
+### Pin a Cargo, .NET, or Composer project
+
+`rvs art native init [cargo|dotnet|composer]` pins these projects too, by the rules of [Pin a project](../command-reference.md#pin-a-project): it shows the change, asks, writes no credential, and puts every file back when a step fails. Without a tool name, it finds a `Cargo.toml`, a project or solution of .NET, and a `composer.json` beside the uv, npm, and pnpm projects.
+
+- **Cargo:** init writes the registry `ravenstash` and `[source.crates-io] replace-with = "ravenstash"` to `.cargo/config.toml` at the top of the workspace. `Cargo.lock` keeps naming crates.io, and does not change. Crates that it takes from another Ravenstash repository stay there; init names that repository.
+- **.NET:** init makes the target the only package source in the `nuget.config` of the folder, and names nuget.org as the audit source when the file names none. It takes the place of nuget.org without a question. Any other source, also one in a `nuget.config` in a folder above, needs `--replace`. A file with `packageSourceMapping`, `packageSourceCredentials`, or `disabledPackageSources` is left alone, because these name its present sources.
+- **Composer:** init puts the target first among the `repositories` of `composer.json` and switches packagist.org off. Your other repositories stay behind it, unless another registry is there in the place of packagist.org: that one needs `--replace`. When `composer.lock` names download addresses elsewhere, init runs `rvs composer update --lock`, which keeps the versions, installs nothing, and runs no script or plugin.
+
+Afterwards `rvs cargo`, `rvs dotnet`, and `rvs composer` use this target in the project, ahead of your selection; `--rvs-target` still comes first. They do so for any project whose files name a Ravenstash target in this way, also when you wrote them by hand. Without `rvs`, the tool needs a credential of its own, as `rvs art native config` prints it.
+
+When init only found a project of one of these formats, and the target or your account does not have the format, init pins the others and says so. Name the tools to pin to leave one out. Go has no project file that names a module proxy, so `rvs art native init go` explains what to do instead: each person selects the target once and runs `rvs go`.
 
 ### Dependency audit of the new formats
 

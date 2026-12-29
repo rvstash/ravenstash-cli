@@ -5,6 +5,7 @@ crates.io, so they work without Ravenstash too.
 """
 
 import json
+import os
 import secrets
 import subprocess
 import tomllib
@@ -26,6 +27,7 @@ from .common import (
     remove_value_options,
     separator_index,
 )
+from .pin import PinSource
 
 
 if TYPE_CHECKING:
@@ -224,6 +226,19 @@ class Cargo(NativeAdapter):
         del argv
         return [_home(env) / name for name in _CONFIG_NAMES]
 
+    def pin_source(self, argv: list[str]) -> PinSource | None:
+        """The registry that a file of the project puts in the place of crates.io."""
+        names = tuple(f".cargo/{name}" for name in _CONFIG_NAMES)
+        own = {(_home(os.environ) / name).resolve() for name in _CONFIG_NAMES}
+        for path in nearest_named_files(names, self.project_dir(argv)):
+            if path.resolve() in own:
+                continue
+            for data in _read_configuration(path, set()):
+                address = _replaces_crates_io(data)
+                if address is not None:
+                    return PinSource("cargo", path, address)
+        return None
+
     def extra_source_files(self, argv: list[str], base: Path) -> list[Path]:
         manifest = arg_value(argv, "--manifest-path", "-m")
         return [base / manifest, (base / manifest).with_name("Cargo.lock")] if manifest else []
@@ -386,6 +401,20 @@ def _name_for(
         if addresses.get(_variable(name, "TOKEN"), {target}) == {target}:
             return name
     return f"{_OTHER_REGISTRY}-{secrets.token_hex(4)}"
+
+
+def _replaces_crates_io(data: dict) -> str | None:
+    """The address of the registry that a configuration puts in the place of crates.io."""
+    sources, registries = data.get("source"), data.get("registries")
+    crates_io = sources.get("crates-io") if isinstance(sources, dict) else None
+    name = crates_io.get("replace-with") if isinstance(crates_io, dict) else None
+    # A source of the name counts before a registry.
+    for tables, key in ((sources, "registry"), (registries, "index")):
+        table = tables.get(name) if isinstance(tables, dict) and isinstance(name, str) else None
+        address = table.get(key) if isinstance(table, dict) else None
+        if isinstance(address, str):
+            return address
+    return None
 
 
 def _names_a_source(name: str, argv: list[str], env: Mapping[str, str]) -> bool:

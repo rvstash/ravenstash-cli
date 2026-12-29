@@ -65,6 +65,7 @@ leaves `CHANGELOG.md` exactly as `main` has it.
 - `rvs composer` runs `composer` with the selected repository or mirror in the place of packagist.org, for that run only. `composer.json` stays as it is, your global configuration and plugins still count, and no file ever holds the credential.
 - `rvs art package publish DIRECTORY --version 1.2.0` publishes a Composer package: what `composer archive` packs, without the files that Git does not track. It also takes a ZIP file.
 - `rvs art audit` reads Cargo (`Cargo.lock`), NuGet (`packages.lock.json`, `packages.config`, or what `dotnet restore` chose), Go (`go.mod`), and Composer (`composer.lock`, or the installed packages) projects, and their components in an SBOM. `--recursive` skips the output folder of a build, such as Cargo's `target`.
+- `rvs art native init` pins Cargo, .NET, and Composer projects: a registry in `.cargo/config.toml`, a source in `nuget.config`, or a repository in `composer.json`, without a credential. `rvs cargo`, `rvs dotnet`, and `rvs composer` then use that target for everyone. For a Go project, it explains that Go has no project file for this.
 - The Claude Code hook reroutes `cargo`, `dotnet`, `go`, and `composer` commands that fetch packages, only where the format is in use.
 
 ### Changed

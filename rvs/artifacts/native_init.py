@@ -1,7 +1,7 @@
 """`rvs art native init`: pin a project to one Ravenstash target, once, in its own files.
 
 The pin is the package tool's own configuration (see `rvs/native/pin.py`), so
-plain uv, npm, and pnpm read it too. Init writes nothing until the person
+the plain tool reads it too. Init writes nothing until the person
 running it has chosen the target and confirmed the exact change, or passed
 `--yes` with `--target` or a saved selection. Every file it changes is restored
 if a later step fails.
@@ -21,6 +21,7 @@ from .. import output
 from ..account.commands import acting_account_ref, ensure_active_account, resolve_account
 from ..api import artifacts_path, collection_all
 from ..client import ApiClient, ApiError
+from ..native import composer as native_composer
 from ..native import lockfiles
 from ..native.pin import (
     PinSource,
@@ -30,6 +31,7 @@ from ..native.pin import (
     npm_pin_source,
     npm_project_root,
     npmrc_scoped_registries,
+    ravenstash_root,
     recognize,
     same_target,
     uv_config_file,
@@ -40,7 +42,16 @@ from ..native.pin import (
 )
 from ..native.pin_edit import PinEditError, edit_npmrc, edit_uv_config, pin_comment
 from ..publishing import clean_display, confirm_question
+from .audit import nuget
 from .discovery import Discovery, discover
+from .native_init_formats import (
+    FormatTool,
+    ToolProject,
+    composer_outside,
+    composer_packages,
+    edit_config,
+    read_project,
+)
 from .targets import (
     _remote_target,
     _repository_target,
@@ -51,13 +62,33 @@ from .targets import (
 
 
 if TYPE_CHECKING:
-    from ..config import PackageRegistryEndpoints
+    from ..config import PackageFormat, PackageRegistryEndpoints
+    from .audit.model import AuditFormat
 
 
-InitTool = Literal["uv", "npm", "pnpm"]
-TOOLS: dict[str, Literal["pypi", "npm"]] = {"uv": "pypi", "npm": "npm", "pnpm": "npm"}
+InitKind = Literal["pypi", "npm", "cargo", "nuget", "composer"]
+TOOLS: dict[str, InitKind] = {
+    "uv": "pypi",
+    "npm": "npm",
+    "pnpm": "npm",
+    "cargo": "cargo",
+    "dotnet": "nuget",
+    "composer": "composer",
+}
+TOOL_NAMES = "uv, npm, pnpm, cargo, dotnet, or composer"
+# An account may not have these formats, so a project file alone is no reason to fail.
+OPTIONAL_TOOLS: tuple[FormatTool, ...] = ("cargo", "dotnet", "composer")
+GO_MESSAGE = (
+    "Go has no project file that names a module proxy, so init cannot pin a Go project. Each "
+    "person selects the target once with `rvs art select NAMESPACE/REPOSITORY --format go` and "
+    "runs `rvs go`; `rvs art native config go` prints the setup without rvs."
+)
 # The longest target list init shows; `--target` names any other.
 MAX_CHOICES = 15
+
+
+class NoTargetError(ValueError):
+    """There is no target for a format; the message says why and what to do."""
 
 
 class InitError(ValueError):
@@ -74,7 +105,7 @@ class Candidate:
 class FormatState:
     """What one format's project files say now (npm and pnpm share one)."""
 
-    kind: Literal["pypi", "npm"]
+    kind: InitKind
     tools: list[str]
     config_path: Path
     source: PinSource | None
@@ -87,6 +118,8 @@ class FormatState:
     # their lockfile addresses as they are.
     npm_scopes: frozenset[str] = frozenset()
     uv_lock: Path | None = None
+    # The files of a Cargo, .NET, or Composer project.
+    project: ToolProject | None = None
 
 
 @dataclass
@@ -99,6 +132,7 @@ class FormatPlan:
     npm_rewrite: lockfiles.NpmRewrite | None = None
     uv_relock: bool = False
     uv_outside: int = 0
+    composer_relock: bool = False
     previous: str | None = None
 
     @property
@@ -107,6 +141,7 @@ class FormatPlan:
             self.new_config is not None
             or (self.npm_rewrite is not None and self.npm_rewrite.moved)
             or self.uv_relock
+            or self.composer_relock
         )
 
 
@@ -115,9 +150,11 @@ class FormatPlan:
 
 def detect_tools(root: Path, requested: list[str]) -> list[str]:
     if requested:
+        if "go" in requested:
+            raise InitError(GO_MESSAGE)
         unknown = [tool for tool in requested if tool not in TOOLS]
         if unknown:
-            raise InitError(f"Unknown tool '{unknown[0]}'. Choose uv, npm, or pnpm.")
+            raise InitError(f"Unknown tool '{unknown[0]}'. Choose {TOOL_NAMES}.")
         return list(dict.fromkeys(requested))
     tools: list[str] = []
     if _uv_project(root):
@@ -136,15 +173,26 @@ def detect_tools(root: Path, requested: list[str]) -> list[str]:
         tools.append("pnpm")
     if lockfiles.npm_lockfile(root) is not None or (package_json.is_file() and not pnpm):
         tools.append("npm")
+    if (root / "Cargo.toml").is_file():
+        tools.append("cargo")
+    if nuget.has_project(root):
+        tools.append("dotnet")
+    if native_composer.manifest_and_lock(root)[0].is_file():
+        tools.append("composer")
     if not tools:
+        if (root / "go.mod").is_file():
+            raise InitError(GO_MESSAGE)
         yarn = (
             " yarn.lock was found, but rvs does not wrap Yarn."
             if (root / "yarn.lock").is_file()
             else ""
         )
         raise InitError(
-            "No uv, npm, or pnpm project was found in this directory." + yarn + " Run init in "
-            "the project root, or name the tool: `rvs art native init uv|npm|pnpm`."
+            "No uv, npm, pnpm, Cargo, .NET, or Composer project was found in this directory."
+            + yarn
+            + " Run init in the project root, or name the tool: `rvs art native init "
+            + "|".join(TOOLS)
+            + "`."
         )
     return tools
 
@@ -173,7 +221,7 @@ def _uv_project(root: Path) -> bool:
 
 def _endpoints(profile_name: str, kind: str) -> PackageRegistryEndpoints:
     registries = cfg_mod.load().active_profile(profile_name).native_registries
-    return registries.package(cast("Literal['pypi', 'npm', 'maven']", kind))
+    return registries.package(cast("PackageFormat", kind))
 
 
 def _count(count: int, noun: str) -> str:
@@ -266,6 +314,37 @@ def _npm_state(root: Path, tools: list[str], profile_name: str) -> FormatState:
             target = classify_address(address, endpoints, "npm")
             if target is not None and target.target_type == "repository":
                 state.hints.setdefault(target.selector, f"the project .npmrc uses it for {scope}")
+    return state
+
+
+def _tool_state(root: Path, tool: FormatTool, profile_name: str) -> FormatState:
+    needed = {
+        "cargo": (root / "Cargo.toml").is_file(),
+        # A folder above the projects can hold the configuration of all of them.
+        "dotnet": True,
+        "composer": native_composer.manifest_and_lock(root)[0].is_file(),
+    }
+    if not needed[tool]:
+        name = {"cargo": "Cargo.toml", "composer": "composer.json"}[tool]
+        raise InitError(f"{tool} needs a {name} here; create the project first (`{tool} init`).")
+    kind = TOOLS[tool]
+    endpoints = _endpoints(profile_name, kind)
+    try:
+        project = read_project(tool, root)
+    except PinEditError as exc:
+        raise InitError(str(exc)) from exc
+    pin = recognize(project.source, endpoints, kind)
+    state = FormatState(kind, [tool], project.config_path, project.source, pin, endpoints)
+    state.project = project
+    uses: Counter[str] = Counter()
+    for address, count in project.addresses.items():
+        target_root = ravenstash_root(address, endpoints)
+        if target_root is not None:
+            uses[target_root] += count
+    for target_root, count in uses.most_common():
+        target = classify_address(f"{target_root}/", endpoints, kind)
+        if target is not None and target.target_type == "repository" and project.lock is not None:
+            state.hints.setdefault(target.selector, _used_by(count, project.lock.name))
     return state
 
 
@@ -435,11 +514,11 @@ def choose(
         except ValueError as exc:
             if parse_target(target).target_type == "repository":
                 raise
-            raise InitError(
+            raise NoTargetError(
                 f"{target} is not a {kind} mirror of this account. {other_tools}"
             ) from exc
         if kind not in found.formats:
-            raise InitError(
+            raise NoTargetError(
                 f"{found.target.display_selector} has no {kind} format for "
                 f"{' and '.join(state.tools)}. {other_tools}"
             )
@@ -450,7 +529,7 @@ def choose(
     if interactive or dry_run:
         candidates = _candidates(state, profile_name, account)
         if not candidates:
-            raise InitError(
+            raise NoTargetError(
                 f"This account has no repository or mirror with the {kind} format. Create one, "
                 "then run init again."
             )
@@ -463,7 +542,7 @@ def choose(
     try:
         found = discover(None, profile_name, account, kind)
     except ValueError as exc:
-        raise InitError(
+        raise NoTargetError(
             f"Choose the {kind} target: pass --target, or select one with `rvs art select` "
             "first. Run init in a terminal without --yes to choose from a list."
         ) from exc
@@ -507,6 +586,16 @@ def plan_format(state: FormatState, found: Discovery, *, replace: bool) -> Forma
                     # A pin in the legacy `index-url` is the project's own: replace it.
                     replace_foreign=replace or (state.pin is not None and ours is None),
                 )
+            elif state.project is not None:
+                edit = edit_config(
+                    cast("FormatTool", state.tools[0]),
+                    state.project,
+                    text,
+                    pinned=state.source.address if state.pin and state.source else None,
+                    url=url,
+                    comment=_comment(found),
+                    replace=replace,
+                )
             else:
                 edit = edit_npmrc(
                     state.config_path,
@@ -538,6 +627,8 @@ def plan_format(state: FormatState, found: Discovery, *, replace: bool) -> Forma
             if not any(lockfiles.same_index(source, kept) for kept in stays)
         )
         plan.uv_relock = new_config is not None or plan.uv_outside > 0
+    if kind == "composer" and state.project is not None and state.project.lock is not None:
+        plan.composer_relock = composer_outside(state.project.lock, url, state.endpoints) > 0
     return plan
 
 
@@ -606,6 +697,23 @@ def describe_plan(plan: FormatPlan) -> list[str]:
             lines.append(f"  {lock}: addresses on {host} stay as they are ({count})")
     if plan.uv_relock and state.uv_lock is not None:
         lines.append(f"  {display_path(state.uv_lock)}: relocked through this target (`uv lock`)")
+    if state.project is not None and state.project.lock is not None:
+        lock = display_path(state.project.lock)
+        if plan.composer_relock:
+            lines.append(
+                f"  {lock}: download addresses replaced with those of this target "
+                "(`composer update --lock`)"
+            )
+        if state.kind == "cargo":
+            lines.append(f"  {lock}: keeps naming crates.io, as Cargo writes it; unchanged")
+            others = [
+                target
+                for target in state.hints
+                if target != plan.found.native_path and target.startswith("in/")
+            ]
+            lines.extend(
+                f"  {lock}: crates of {target} stay on their own registry" for target in others
+            )
     lines.append(f"  {_access_line(plan.found)}")
     return lines
 
@@ -639,10 +747,15 @@ class _Backups:
 
     def __init__(self) -> None:
         self.saved: dict[Path, bytes | None] = {}
+        self.folders: list[Path] = []
 
     def keep(self, path: Path) -> None:
         if path not in self.saved:
             self.saved[path] = path.read_bytes() if path.exists() else None
+            if not path.parent.exists():
+                # Cargo's configuration has a folder of its own.
+                path.parent.mkdir()
+                self.folders.append(path.parent)
 
     def restore(self) -> None:
         for path, content in self.saved.items():
@@ -650,6 +763,8 @@ class _Backups:
                 path.unlink(missing_ok=True)
             else:
                 path.write_bytes(content)
+        for folder in self.folders:
+            folder.rmdir()
 
 
 def apply_plans(plans: list[FormatPlan], *, profile_name: str, account: str | None) -> list[str]:
@@ -696,6 +811,11 @@ def apply_plans(plans: list[FormatPlan], *, profile_name: str, account: str | No
             if changes:
                 report.append(f"uv lock changed {_count(len(changes), 'locked version')}:")
                 report.extend(f"  {line}" for line in changes)
+        for plan in plans:
+            lock = plan.state.project.lock if plan.state.project is not None else None
+            if plan.composer_relock and lock is not None:
+                backups.keep(lock)
+                report.extend(_relock_composer(plan, lock, profile_name, account))
     except OSError as exc:
         backups.restore()
         raise InitError(
@@ -708,12 +828,45 @@ def apply_plans(plans: list[FormatPlan], *, profile_name: str, account: str | No
     return report
 
 
+def _relock_composer(
+    plan: FormatPlan, lock: Path, profile_name: str, account: str | None
+) -> list[str]:
+    from ..native.runner import NativeOptions, run_status
+
+    before = lockfiles.uv_versions(composer_packages(lock))
+    # `--lock` keeps every version, and the others keep it from running code or installing.
+    status = run_status(
+        "composer",
+        ["update", "--lock", "--no-install", "--no-scripts", "--no-plugins"],
+        NativeOptions(profile=profile_name, account=account, announce=False),
+    )
+    if not status.succeeded:
+        raise InitError(
+            f"`composer update --lock` through {_describe(plan.found).split('  ', 1)[0]} failed, "
+            "for example because it does not serve a locked package. The project files are "
+            "unchanged."
+        )
+    changes = lockfiles.version_changes(before, lockfiles.uv_versions(composer_packages(lock)))
+    if not changes:
+        return []
+    count = _count(len(changes), "locked version")
+    return [f"composer update --lock changed {count}:", *(f"  {line}" for line in changes)]
+
+
 def _done(message: str) -> None:
     """Report the outcome; with --json, stdout carries only the result document."""
     if output.is_json():
         output.note(message)
     else:
         output.success(message)
+
+
+def _account_has(kind: str, profile_name: str, account: str | None) -> bool:
+    from .audit.service import has_format
+
+    context = _account(profile_name, account)
+    client = ApiClient.from_profile(profile_name)
+    return has_format(client, context.account_ref, cast("AuditFormat", kind))
 
 
 def run_init(
@@ -740,18 +893,56 @@ def run_init(
     npm_tools = [tool for tool in tools if TOOLS[tool] == "npm"]
     if npm_tools:
         states.append(_npm_state(root, npm_tools, profile_name))
+    named = bool(requested)
+    skipped: list[ValueError] = []
+    for tool in OPTIONAL_TOOLS:
+        if tool not in tools:
+            continue
+        try:
+            states.append(_tool_state(root, tool, profile_name))
+        except ValueError as exc:
+            # The profile has no address of a format that its server does not have.
+            if named or isinstance(exc, InitError):
+                raise
+            skipped.append(exc)
     plans = []
     for state in states:
-        found = choose(
-            state,
-            target=target,
-            profile_name=profile_name,
-            account=account,
-            interactive=interactive,
-            dry_run=dry_run and not yes,
-            yes=yes,
-        )
-        plans.append(plan_format(state, found, replace=replace))
+        # A project file of an optional format does not stop the pins of the others.
+        optional = not named and state.project is not None
+        try:
+            found = choose(
+                state,
+                target=target,
+                profile_name=profile_name,
+                account=account,
+                interactive=interactive,
+                dry_run=dry_run and not yes,
+                yes=yes,
+            )
+        except NoTargetError as exc:
+            if not optional:
+                raise InitError(str(exc)) from exc
+            skipped.append(exc)
+            if _account_has(state.kind, profile_name, account):
+                output.note(f"{state.tools[0]} is not pinned. {exc}")
+            continue
+        except ApiError as exc:
+            # A server without the format refuses its name.
+            if not optional or exc.status_code not in {400, 422}:
+                raise
+            skipped.append(ValueError(str(exc)))
+            continue
+        try:
+            plans.append(plan_format(state, found, replace=replace))
+        except InitError as exc:
+            if not optional or len(states) == 1:
+                raise
+            raise InitError(
+                f"{exc} To leave {state.tools[0]} as it is, name the tools to pin: "
+                "`rvs art native init TOOL`."
+            ) from exc
+    if not plans:
+        raise InitError(str(skipped[0]))
     result = {
         "dry_run": dry_run,
         "formats": [
@@ -763,7 +954,7 @@ def run_init(
                 "config": str(plan.state.config_path),
                 "config_changes": plan.config_changes,
                 "lockfile_moves": plan.npm_rewrite.moved if plan.npm_rewrite else 0,
-                "relock": plan.uv_relock,
+                "relock": plan.uv_relock or plan.composer_relock,
             }
             for plan in plans
         ],
@@ -805,6 +996,8 @@ def run_init(
             written[display_path(plan.state.npm_lock.path)] += 1
         if plan.uv_relock and plan.state.uv_lock is not None:
             written[display_path(plan.state.uv_lock)] += 1
+        if plan.composer_relock and plan.state.project and plan.state.project.lock:
+            written[display_path(plan.state.project.lock)] += 1
     for line in report:
         output.note(line)
     result["written"] = list(written)
