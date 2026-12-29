@@ -520,11 +520,16 @@ def test_npmrc_pin_rewritten_in_place_and_unchanged_when_equal(tmp_path):
 
 
 def _lock(
-    tmp_path: Path, packages: dict, *, version: int = 3, indent: str = "  "
+    tmp_path: Path,
+    packages: dict,
+    *,
+    version: int = 3,
+    indent: str = "  ",
+    newline: str = "\n",
 ) -> lockfiles.NpmLock:
     path = tmp_path / "package-lock.json"
     data = {"name": "demo", "lockfileVersion": version, "requires": True, "packages": packages}
-    path.write_text(json.dumps(data, indent=indent) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=indent) + "\n", encoding="utf-8", newline=newline)
     return lockfiles.read_npm_lock(path)
 
 
@@ -634,8 +639,8 @@ def test_npm_lockfile_keeps_indentation_and_line_endings(tmp_path):
         tmp_path,
         {"node_modules/é": {"resolved": "https://registry.npmjs.org/x/-/x-1.tgz"}},
         indent="\t",
+        newline="\r\n",
     )
-    lock.text = lock.text.replace("\n", "\r\n")
     text = lockfiles.dump_npm_lock(lock)
     assert text.startswith('{\r\n\t"name"')
     assert text.endswith("}\r\n")
