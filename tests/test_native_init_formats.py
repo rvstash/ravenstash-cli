@@ -180,6 +180,54 @@ def test_a_pin_in_the_home_of_cargo_is_not_one_of_the_project(project, formats, 
     assert CARGO_OTHER in (home / "config.toml").read_text()
 
 
+def test_a_home_of_cargo_in_the_project_has_the_pin_of_the_project(project, formats, monkeypatch):
+    _cargo_project(project)
+    monkeypatch.setenv("CARGO_HOME", str(project / ".cargo"))
+    _init("--target", "staging/repo", "--yes")
+    pin = adapter_for("cargo", None).pin_source([])
+    assert pin is not None
+    assert pin.address == CARGO
+    assert "already pinned" in _init("--yes")
+
+
+@pytest.mark.parametrize("nearer", ['directory = "vendor"', None])
+def test_the_nearest_replacement_of_crates_io_counts(project, nearer, monkeypatch):
+    (project / ".cargo").mkdir()
+    (project / ".cargo" / "config.toml").write_text(edit_cargo_text("", url=CARGO))
+    below = project / "app"
+    (below / ".cargo").mkdir(parents=True)
+    # The nearer file may also name a registry of the one above.
+    name, table = ("vendored", f"[source.vendored]\n{nearer}\n") if nearer else ("ravenstash", "")
+    (below / ".cargo" / "config.toml").write_text(
+        f'[source.crates-io]\nreplace-with = "{name}"\n{table}'
+    )
+    monkeypatch.chdir(below)
+    pin = adapter_for("cargo", None).pin_source([])
+    assert (pin and pin.address) == (None if nearer else CARGO)
+
+
+def test_cargo_leaves_the_pin_of_a_folder_above_to_the_others(project, formats, monkeypatch):
+    _cargo_project(project)
+    _init("--target", "staging/repo", "--yes")
+    above = (project / ".cargo" / "config.toml").read_bytes()
+    app = project / "app"
+    app.mkdir()
+    _cargo_project(app)
+    monkeypatch.chdir(app)
+    assert "already pinned" in _init("--yes")
+    assert not (app / ".cargo").exists()
+    _init("--target", "staging/other", "--yes")
+    assert (project / ".cargo" / "config.toml").read_bytes() == above
+    assert CARGO_OTHER in (app / ".cargo" / "config.toml").read_text()
+
+
+def test_cargo_keeps_a_comment_behind_the_address():
+    text = edit_cargo_text("", url=CARGO_OTHER).replace(
+        f'"{CARGO_OTHER}"', f'"{CARGO_OTHER}" # ask Kim'
+    )
+    assert f'index = "{CARGO}" # ask Kim' in edit_cargo_text(text, url=CARGO, ours="ravenstash")
+
+
 def edit_cargo_text(
     text: str, *, ours: str | None = None, url: str = CARGO, replace: bool = False
 ) -> str:
@@ -331,6 +379,98 @@ def test_dotnet_names_the_sources_of_a_file_above(project, formats, monkeypatch)
     assert _sources(below / "nuget.config") == [NUGET]
 
 
+def _nuget(*sources: str, clear: bool = True, more: str = "") -> str:
+    adds = "".join(f'<add key="s{at}" value="{url}" />' for at, url in enumerate(sources))
+    return (
+        f"<configuration><packageSources>{'<clear />' if clear else ''}{adds}</packageSources>"
+        f"{more}</configuration>\n"
+    )
+
+
+def test_dotnet_stops_at_a_file_that_clears_the_sources(project, formats, monkeypatch):
+    (project / "nuget.config").write_text(_nuget(NUGET))
+    below = project / "src"
+    below.mkdir()
+    _dotnet_project(below)
+    monkeypatch.chdir(below)
+    pin = adapter_for("dotnet", None).pin_source(["restore"])
+    assert pin is not None
+    assert "already pinned" in _init("--yes")
+
+    (below / "nuget.config").write_text(_nuget(NUGET_ORG))
+    assert adapter_for("dotnet", None).pin_source(["restore"]) is None
+    _init("--target", "staging/other", "--yes")
+    assert _sources(project / "nuget.config") == [NUGET]
+    assert _sources(below / "nuget.config") == [NUGET_OTHER]
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        (_nuget(NUGET_ORG, NUGET), [NUGET]),
+        (_nuget(NUGET, clear=False), [NUGET]),
+        # Somebody chose these by hand.
+        (_nuget("https://feed.example.org/v3", NUGET), ["https://feed.example.org/v3", NUGET]),
+        (
+            _nuget(NUGET_ORG, NUGET, more="<packageSourceMapping><clear /></packageSourceMapping>"),
+            [NUGET_ORG, NUGET],
+        ),
+    ],
+)
+def test_dotnet_finishes_a_pin_that_is_not_alone(project, formats, text, left):
+    config = project / "nuget.config"
+    config.write_text(text)
+    _init("dotnet", "--yes", "--target", "staging/repo")
+    assert _sources(config) == left
+    assert (config.read_text() == text) is (len(left) == 2)
+    assert "already pinned" in _init("dotnet", "--yes")
+
+
+def test_dotnet_switches_off_the_mapping_of_a_file_above(project, formats, monkeypatch):
+    (project / "nuget.config").write_text(
+        _nuget(
+            NUGET_ORG,
+            more='<packageSourceMapping><packageSource key="s0"><package pattern="*" />'
+            "</packageSource></packageSourceMapping>",
+        )
+    )
+    for name, text in (("new", None), ("old", _nuget(NUGET_ORG))):
+        below = project / name
+        below.mkdir()
+        if text:
+            (below / "nuget.config").write_text(text)
+        monkeypatch.chdir(below)
+        _init("dotnet", "--target", "staging/repo", "--yes")
+        root = ET.parse(below / "nuget.config").getroot()
+        assert root.find("packageSourceMapping/clear") is not None
+        assert _sources(below / "nuget.config") == [NUGET]
+
+
+def test_dotnet_keeps_a_comment_of_another_person():
+    said = "<!-- Ravenstash token: ask Kim -->"
+    text = f"<configuration>\n  {said}\n  <config />\n  <packageSources />\n</configuration>\n"
+    assert said in edit_nuget_text(text)
+
+
+@pytest.mark.parametrize("tool", ["cargo", "dotnet"])
+def test_a_project_may_be_the_home_directory(project, formats, monkeypatch, tool):
+    _cargo_project(project)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: project))
+    _init(tool, "--target", "staging/repo", "--yes")
+    assert "already pinned" in _init(tool, "--yes")
+
+
+@pytest.mark.parametrize("tool", ["dotnet", "composer"])
+def test_the_target_of_another_server_does_not_hide_the_pin(project, formats, tool):
+    foreign = "https://feeds.example.org/c/main"
+    if tool == "dotnet":
+        (project / "nuget.config").write_text(_nuget(f"{foreign}/index.json", NUGET))
+    else:
+        repositories = [{"type": "composer", "url": url} for url in (foreign, COMPOSER)]
+        _composer_project(project, repositories=[*repositories, {"packagist.org": False}])
+    assert "already pinned" in _init(tool, "--yes")
+
+
 # Composer ---------------------------------------------------------------------
 
 
@@ -445,6 +585,46 @@ def test_composer_replaces_another_registry_only_when_told():
     ]
 
 
+PACKAGIST = {"type": "composer", "url": "https://repo.packagist.org"}
+
+
+@pytest.mark.parametrize("repositories", [[PACKAGIST], {"packagist": PACKAGIST}])
+def test_composer_replaces_packagist_where_the_file_names_it(repositories):
+    data = json.loads(edit_composer(json.dumps({"repositories": repositories})))
+    found = data["repositories"]
+    urls = [
+        item["url"]
+        for item in (found.values() if isinstance(found, dict) else found)
+        if item and "url" in item
+    ]
+    assert urls == [COMPOSER]
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_composer_asks_before_it_replaces_a_mirror_of_packagist(named):
+    mirror = {"type": "composer", "url": "https://mirror.example.org"}
+    repositories = {"packagist.org": mirror} if named else [{"name": "packagist.org", **mirror}]
+    text = json.dumps({"repositories": repositories})
+    with pytest.raises(PinEditError, match=r"with mirror\.example\.org\. Pass --replace"):
+        edit_composer(text)
+    assert "mirror.example.org" not in edit_composer(text, replace=True)
+
+
+def test_composer_switches_packagist_off_beside_a_pin(project, formats, monkeypatch):
+    _composer_project(project, repositories=[{"type": "composer", "url": COMPOSER}])
+    assert "switch packagist.org off" in _init("--yes", "--target", "staging/repo")
+    data = json.loads((project / "composer.json").read_text())
+    assert data["repositories"][-1] == {"packagist.org": False}
+    assert "already pinned" in _init("--yes")
+
+
+def test_composer_writes_the_checksum_of_the_lock_file_again(project, formats, monkeypatch):
+    _composer_project(project, _package("psr/log", f"{COMPOSER}/dist/x.zip", public=True))
+    runs = _fake_composer(monkeypatch, project)
+    _init("--target", "staging/repo", "--yes")
+    assert len(runs) == 1
+
+
 @pytest.mark.parametrize("text", ["[]", "{", '{"repositories": 3}'])
 def test_composer_leaves_a_file_it_cannot_read(text):
     with pytest.raises(PinEditError):
@@ -509,6 +689,14 @@ def test_a_configuration_in_the_way_says_how_to_leave_the_tool_out(project, form
     said = _init("--target", "staging/repo", "--yes", code=1)
     assert "To leave dotnet as it is, name the tools to pin" in said
     assert not (project / ".cargo").exists()
+
+
+def test_a_broken_file_says_how_to_leave_the_tool_out(project, formats):
+    _cargo_project(project)
+    _composer_project(project)
+    (project / "composer.lock").write_text("<<<<<<< ours\n")
+    said = _init("--target", "staging/repo", "--yes", code=1)
+    assert "To leave composer as it is, name the tools to pin" in said
 
 
 @pytest.mark.parametrize("tool", ["cargo", "composer"])

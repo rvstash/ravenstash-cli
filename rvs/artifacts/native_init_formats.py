@@ -36,6 +36,13 @@ class ToolProject:
     addresses: Counter[str] = field(default_factory=Counter)
     # The sources of other files above the project, which a pin switches off.
     sources_above: dict[Path, list[str]] = field(default_factory=dict)
+    # Whether a file above says which packages come from which source.
+    mapped_above: bool = False
+
+    @property
+    def pins_itself(self) -> bool:
+        """Whether the pin is in the project's own file, and not in one of a folder above."""
+        return self.source is not None and self.source.path.resolve() == self.config_path.resolve()
 
 
 def read_project(tool: FormatTool, root: Path) -> ToolProject:
@@ -53,9 +60,14 @@ def edit_config(
     comment: str,
     replace: bool,
 ) -> PinEdit:
-    """The configuration *text* with *url* as its pin; *pinned* is the address of the present one."""
+    """The configuration *text* with *url* as its pin; *pinned* is the address of the present one.
+
+    With the address that is there already, only what keeps the pin from counting alone changes.
+    """
     path = project.config_path
     if tool == "cargo":
+        if pinned == url:
+            return PinEdit(text)
         ours = _replacement_of_crates_io(text) if pinned is not None else None
         return edit_cargo_config(
             path, text, ours=ours, url=url, comment=comment, replace_foreign=replace
@@ -70,7 +82,13 @@ def edit_config(
             "--replace to make Ravenstash the only source of this project instead."
         )
     return edit_nuget_config(
-        path, text, ours=pinned, url=url, comment=comment, replace_foreign=replace
+        path,
+        text,
+        ours=pinned,
+        url=url,
+        comment=comment,
+        replace_foreign=replace,
+        clear_mapping=project.mapped_above,
     )
 
 
@@ -80,14 +98,10 @@ def edit_config(
 def _cargo(root: Path) -> ToolProject:
     top = _cargo_workspace(root)
     source = adapter_for("cargo", None).pin_source([])
-    if source is not None and not _is_ours_to_edit(source.path.parent):
+    if source is not None and not _is_of_a_project(source.path.parent.parent, top):
         source = None
     present = (top / ".cargo" / name for name in ("config", "config.toml"))
-    config = (
-        source.path
-        if source is not None
-        else next((path for path in present if path.is_file()), top / ".cargo" / "config.toml")
-    )
+    config = next((path for path in present if path.is_file()), top / ".cargo" / "config.toml")
     lock = top / "Cargo.lock"
     project = ToolProject(config, source)
     if lock.is_file():
@@ -123,35 +137,40 @@ def _toml(path: Path) -> dict[str, Any]:
 
 def _dotnet(root: Path) -> ToolProject:
     source = adapter_for("dotnet", None).pin_source([])
-    if source is not None and not _is_ours_to_edit(source.path):
+    if source is not None and not _is_of_a_project(source.path.parent, root):
         source = None
-    config = source.path if source is not None else None
-    if config is None:
-        present = (root / name for name in CONFIG_NAMES)
-        config = next((path for path in present if path.is_file()), root / "nuget.config")
+    present = (root / name for name in CONFIG_NAMES)
+    config = next((path for path in present if path.is_file()), root / "nuget.config")
     project = ToolProject(config, source)
-    if source is None and not (config.is_file() and file_package_sources(config).clears):
-        for path in nearest_named_files(CONFIG_NAMES, root.parent):
-            if not _is_ours_to_edit(path):
-                break
-            found = file_package_sources(path)
-            others = [
-                address
-                for address in found.addresses
-                if address_host(address).lower() not in NUGET_ORG_HOSTS
-            ]
-            if others:
-                project.sources_above[path] = others
-            if found.clears:
-                break
+    above = [
+        (path, file_package_sources(path))
+        for path in nearest_named_files(CONFIG_NAMES, root.parent)
+        if _is_of_a_project(path.parent, root)
+    ]
+    project.mapped_above = any(found.maps for _path, found in above)
+    cleared = file_package_sources(config).clears
+    for path, found in above:
+        if cleared:
+            break
+        others = [
+            address
+            for address in found.addresses
+            if address_host(address).lower() not in NUGET_ORG_HOSTS
+            and (source is None or address != source.address)
+        ]
+        if others:
+            project.sources_above[path] = others
+        cleared = found.clears
     return project
 
 
-def _is_ours_to_edit(path: Path) -> bool:
-    """Whether *path* belongs to a project: a file in the home directory or above it does not."""
-    home = Path.home().resolve()
-    folder = path.resolve().parent
-    return folder != home and folder not in home.parents
+def _is_of_a_project(folder: Path, root: Path) -> bool:
+    """Whether a file in *folder* belongs to a project: one in the home directory does not.
+
+    Unless the home directory is the project at *root* itself, as in some containers.
+    """
+    home, folder = Path.home().resolve(), folder.resolve()
+    return folder == root.resolve() or (folder != home and folder not in home.parents)
 
 
 # Composer -------------------------------------------------------------------

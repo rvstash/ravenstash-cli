@@ -119,6 +119,28 @@ def test_a_cargo_lock_has_the_crates_of_the_workspace(tmp_path) -> None:
     ]
 
 
+def test_what_a_crate_from_git_needs_is_not_for_development(tmp_path) -> None:
+    # Cargo names the commit in the package alone, and the sources only where a name is ambiguous.
+    git = "git+https://git.test/forked"
+    _write(
+        tmp_path / "Cargo.toml",
+        '[package]\nname = "app"\n[dependencies]\nforked = "1"\n[dev-dependencies]\ntool = "1"\n',
+    )
+    lock = "".join(
+        [
+            _crate("app", "0.1.0", f"forked 1.0.0 ({git})", "tool", source=""),
+            _crate("forked", "1.0.0", "openssl", source=f"{git}#1a2b"),
+            _crate("tool", "1.0.0", "openssl"),
+            _crate("openssl", "0.10.0"),
+        ]
+    )
+    result = cargo.read_lock(_write(tmp_path / "Cargo.lock", lock))
+    assert _found(result.packages) == {
+        ("tool", "1.0.0"): (True, True),
+        ("openssl", "0.10.0"): (False, False),
+    }
+
+
 def test_a_cargo_lock_alone_hides_nothing_as_development(tmp_path) -> None:
     result = cargo.read_lock(_write(tmp_path / "Cargo.lock", _CARGO_LOCK))
     assert len(result.packages) == 7
@@ -448,3 +470,19 @@ def test_a_folder_with_nothing_to_audit_names_the_format_of_the_project(
     result = _invoke("art", "audit")
     assert result.exit_code == 2
     assert f"no npm, pypi, or {kind} lockfile" in _flat(result.stderr)
+
+
+def test_the_test_data_of_a_go_module_is_left_out(tmp_path) -> None:
+    _write(tmp_path / "go.mod", "module a.test/x\n\ngo 1.24\n")
+    _write(tmp_path / "testdata" / "broken" / "go.mod", "nothing\n")
+    found = inputs.collect([tmp_path], [], inputs.Options(formats=("go",), recursive=True))["go"]
+    assert (len(found.results), found.errors) == (1, [])
+    asked = inputs.collect([tmp_path / "testdata" / "broken"], [], inputs.Options(formats=("go",)))
+    assert asked["go"].errors
+
+
+def test_a_native_addon_is_no_dotnet_project(tmp_path) -> None:
+    _write(tmp_path / "addon.vcxproj", "<Project />")
+    assert not nuget.has_project(tmp_path)
+    _write(tmp_path / "App.fsproj", "<Project />")
+    assert nuget.has_project(tmp_path)

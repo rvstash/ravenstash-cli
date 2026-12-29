@@ -311,6 +311,9 @@ def _read_go(directory: Path, inputs: FormatInputs, options: Options, *, top: bo
                 "(without --env)."
             )
     elif mod.is_file():
+        if not top and "testdata" in directory.parts:
+            # Go itself leaves these folders out.
+            return
         _read_into(inputs, lambda: go.read_mod(mod))
     elif top and options.explicit_formats:
         inputs.errors.append(

@@ -32,13 +32,14 @@ from .common import (
     remove_value_options,
     separator_index,
 )
-from .pin import PinSource, display_path, looks_like_target
+from .pin import display_path, source_of_targets
 
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from .common import PackageOperation, RegistryRoute
+    from .pin import PinSource
 
 
 # Commands whose second word says what they do.
@@ -282,11 +283,10 @@ class Dotnet(NativeAdapter):
         own = _own_configuration(argv)
         start = self.project_dir(argv)
         for path in [Path(own)] if own else nearest_named_files(CONFIG_NAMES, start):
-            settings = _Settings()
-            settings.add(path)
-            for address in settings.sources().values():
-                if looks_like_target(address):
-                    return PinSource("nuget", path, address)
+            found = file_package_sources(path)
+            source = source_of_targets("nuget", path, found.addresses)
+            if source is not None or found.clears:
+                return source
         return None
 
     def extra_source_files(self, argv: list[str], base: Path) -> list[Path]:
@@ -306,14 +306,20 @@ class FileSources:
     addresses: tuple[str, ...]
     # Whether the sources of the files before this one do not count.
     clears: bool
+    # Whether it says which packages come from which source.
+    maps: bool
 
 
 def file_package_sources(path: Path) -> FileSources:
     """The package sources that one configuration file names."""
     settings = _Settings()
     settings.add(path)
-    clears = ET.parse(path).getroot().find("packageSources/clear") is not None
-    return FileSources(tuple(settings.sources().values()), clears)
+    root = ET.parse(path).getroot() if path.is_file() else ET.Element("configuration")
+    return FileSources(
+        tuple(settings.sources().values()),
+        clears=root.find("packageSources/clear") is not None,
+        maps=root.find("packageSourceMapping/packageSource") is not None,
+    )
 
 
 class _Settings:

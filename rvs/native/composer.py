@@ -18,13 +18,14 @@ from .. import output
 from ..runtime import tools
 from .adapter import NativeAdapter
 from .common import arg_value, positionals, remove_value_options
-from .pin import PinSource, looks_like_target
+from .pin import source_of_targets
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
     from .common import RegistryRoute
+    from .pin import PinSource
 
 
 _DIRECTORY_OPTIONS = frozenset({"--working-dir", "-d"})
@@ -153,10 +154,7 @@ class Composer(NativeAdapter):
 
     def pin_source(self, argv: list[str]) -> PinSource | None:
         manifest = self._manifest(argv, self.project_dir(argv))
-        for address in _composer_repositories(manifest):
-            if looks_like_target(address):
-                return PinSource("composer", manifest, address)
-        return None
+        return source_of_targets("composer", manifest, _composer_repositories(manifest))
 
     def named_registries(self, argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
         del env

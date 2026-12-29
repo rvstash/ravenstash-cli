@@ -229,14 +229,20 @@ class Cargo(NativeAdapter):
     def pin_source(self, argv: list[str]) -> PinSource | None:
         """The registry that a file of the project puts in the place of crates.io."""
         names = tuple(f".cargo/{name}" for name in _CONFIG_NAMES)
-        own = {(_home(os.environ) / name).resolve() for name in _CONFIG_NAMES}
-        for path in nearest_named_files(names, self.project_dir(argv)):
-            if path.resolve() in own:
-                continue
-            for data in _read_configuration(path, set()):
-                address = _replaces_crates_io(data)
-                if address is not None:
-                    return PinSource("cargo", path, address)
+        home = _home(os.environ).resolve()
+        found = [
+            (path, data)
+            for path in nearest_named_files(names, self.project_dir(argv))
+            # A CI job may have Cargo's home in the project, where it is the project's file too.
+            if path.resolve().parent != home or (home.parent / "Cargo.toml").is_file()
+            for data in _read_configuration(path, set())
+        ]
+        for path, data in found:
+            name = _replacement(data)
+            if name is not None:
+                # Cargo reads the files together, so another one can have the address.
+                address = _address_of([data for _path, data in found], name)
+                return PinSource("cargo", path, address) if address is not None else None
         return None
 
     def extra_source_files(self, argv: list[str], base: Path) -> list[Path]:
@@ -403,17 +409,24 @@ def _name_for(
     return f"{_OTHER_REGISTRY}-{secrets.token_hex(4)}"
 
 
-def _replaces_crates_io(data: dict) -> str | None:
-    """The address of the registry that a configuration puts in the place of crates.io."""
-    sources, registries = data.get("source"), data.get("registries")
+def _replacement(data: dict) -> str | None:
+    """The name of the source that a configuration puts in the place of crates.io."""
+    sources = data.get("source")
     crates_io = sources.get("crates-io") if isinstance(sources, dict) else None
     name = crates_io.get("replace-with") if isinstance(crates_io, dict) else None
+    return name if isinstance(name, str) else None
+
+
+def _address_of(configurations: list[dict], name: str) -> str | None:
+    """The address of the source or registry *name*; none for a folder or a Git server."""
     # A source of the name counts before a registry.
-    for tables, key in ((sources, "registry"), (registries, "index")):
-        table = tables.get(name) if isinstance(tables, dict) and isinstance(name, str) else None
-        address = table.get(key) if isinstance(table, dict) else None
-        if isinstance(address, str):
-            return address
+    for section, key in (("source", "registry"), ("registries", "index")):
+        for data in configurations:
+            tables = data.get(section)
+            table = tables.get(name) if isinstance(tables, dict) else None
+            if isinstance(table, dict):
+                address = table.get(key)
+                return address if isinstance(address, str) else None
     return None
 
 

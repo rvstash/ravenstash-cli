@@ -58,8 +58,12 @@ def edit_cargo_config(
             number = next((at for at in block if re.match(r"\s*index\s*=", lines[at])), None)
         if header is None or number is None:
             raise PinEditError(f"rvs cannot find the registry '{ours}' in {path.name}. {by_hand}")
-        indent = lines[number][: len(lines[number]) - len(lines[number].lstrip())]
-        edits = [(number, number + 1, [f"{indent}index = {_toml_string(url)}{newline}"])]
+        line = re.sub(
+            r"""^(\s*index\s*=\s*)("[^"]*"|'[^']*')""",
+            lambda found: found[1] + _toml_string(url),
+            lines[number],
+        )
+        edits = [(number, number + 1, [line])]
         start = _comment_start(lines, header)
         if start < header:
             edits.append((start, header, [comment + newline]))
@@ -150,80 +154,105 @@ def _table(data: dict[str, Any], key: str) -> dict[str, Any]:
 
 # NuGet ----------------------------------------------------------------------
 
+# The comment of init, in front of the sources.
+_OUR_COMMENT = re.compile(r"<!-- Ravenstash (?:(?!-->).)*-->\s*\Z", re.DOTALL)
 # These name sources, so they would stay behind when the sources go.
-_OUR_COMMENT = re.compile(r"<!-- Ravenstash (?:(?!-->).)*-->", re.DOTALL)
 _ABOUT_SOURCES = ("disabledPackageSources", "packageSourceCredentials", "packageSourceMapping")
 
 
 def edit_nuget_config(
-    path: Path, text: str, *, ours: str | None, url: str, comment: str, replace_foreign: bool
+    path: Path,
+    text: str,
+    *,
+    ours: str | None,
+    url: str,
+    comment: str,
+    replace_foreign: bool,
+    clear_mapping: bool = False,
 ) -> PinEdit:
-    """Make *url* the only package source of a `nuget.config`; *ours* is the pin to move."""
+    """Make *url* the only package source of a `nuget.config`; *ours* is the pin to move.
+
+    Beside a pin, a source that is not nuget.org stays, and so does nuget.org when the file has
+    settings about its sources: then somebody has chosen them by hand. *clear_mapping* switches
+    off the `packageSourceMapping` of a file above, which does not name the source of the pin.
+    """
     by_hand = "Write the sources that `rvs art native config dotnet` prints by hand."
     newline = _newline(text)
     if not text.strip():
         lines = [
             '<?xml version="1.0" encoding="utf-8"?>',
             "<configuration>",
-            *_nuget_sources(url, comment),
+            f"  {_nuget_comment(comment)}",
+            *_nuget_sources(url),
             *_nuget_audit_sources(),
+            *(_NO_MAPPING if clear_mapping else ()),
             "</configuration>",
         ]
         return PinEdit("".join(line + newline for line in lines), [f"add the only source {url}"])
     root = _xml(path, text)
     sources = root.find("packageSources")
     named = [] if sources is None else [item.get("value") or "" for item in sources.iter("add")]
-    if ours is not None:
+    others = [value for value in named if value != ours]
+    foreign = {address_host(value).lower() for value in others} - NUGET_ORG_HOSTS
+    behind = [tag for tag in _ABOUT_SOURCES if root.find(tag) is not None]
+    alone = not others and sources is not None and sources.find("clear") is not None
+    start = end = 0
+    if sources is not None:
         start, end = _section(path, text, "packageSources")
-        block = text[start:end]
-        new_block = block.replace(escape(ours), escape(url))
-        if (said := _OUR_COMMENT.search(text, 0, start)) is not None:
-            new_block = _nuget_comment(comment) + text[said.end() : start] + new_block
-            start = said.start()
+    if ours is not None and (alone or foreign or behind):
+        if ours == url:
+            return PinEdit(text)
+        new_block = text[start:end].replace(escape(ours), escape(url))
         changes = [f"set the source to {url}"]
         wanted = [url if value == ours else value for value in named]
     else:
-        foreign = {address_host(value) for value in named} - NUGET_ORG_HOSTS
         if foreign and not replace_foreign:
             hosts = ", ".join(sorted(foreign))
             raise PinEditError(
                 f"{path.name} already names package sources, on {hosts}. Pass --replace to make "
                 "Ravenstash the only source instead."
             )
-        behind = [tag for tag in _ABOUT_SOURCES if root.find(tag) is not None]
         if behind:
             raise PinEditError(
                 f"{path.name} has settings about its present sources ({', '.join(behind)}). "
                 "Remove them, then run init again."
             )
-        lines = _nuget_sources(url, comment)
+        lines = _nuget_sources(url)
         if root.find("auditSources") is None:
             # The target has no list of vulnerable packages, and NuGet would warn about it.
             lines += _nuget_audit_sources()
-        new_block = newline.join(lines)
-        if sources is None:
-            opening = re.search(r"<configuration(\s[^>]*)?>", text)
-            if opening is None:
-                raise PinEditError(f"rvs cannot edit {path.name}. {by_hand}")
-            start = end = opening.end()
-            new_block = newline + new_block
-        else:
-            start, end = _section(path, text, "packageSources")
-            new_block = new_block.lstrip()
-        changes = [f"remove the source on {address_host(value)}" for value in named]
-        changes.append(f"add the only source {url}")
+        if clear_mapping:
+            lines += _NO_MAPPING
+        new_block = newline.join(lines).lstrip()
+        changes = [f"remove the source on {address_host(value)}" for value in others]
+        changes.append(
+            f"make {url} the only source" if ours == url else f"add the only source {url}"
+        )
         wanted = [url]
-    new_text = text[:start] + new_block + text[end:]
+    said = f"{_nuget_comment(comment)}{newline}  "
+    if sources is None:
+        opening = re.search(r"<configuration(\s[^>]*)?>", text)
+        if opening is None or opening[0].endswith("/>"):
+            raise PinEditError(f"rvs cannot edit {path.name}. {by_hand}")
+        start = end = opening.end()
+        said = f"{newline}  {said}"
+    elif (present := _OUR_COMMENT.search(text, 0, start)) is not None:
+        start = present.start()
+    new_text = text[:start] + said + new_block + text[end:]
     after = _xml(path, new_text)
     found = [item.get("value") for item in after.iterfind("packageSources/add")]
-    if found != wanted or _other_sections(after) != _other_sections(root):
+    added = _ABOUT_SOURCES if clear_mapping and not behind else ()
+    if found != wanted or _other_sections(after, *added) != _other_sections(root):
         raise PinEditError(f"rvs could not edit {path.name} without other changes. {by_hand}")
     return PinEdit(new_text, changes)
 
 
-def _nuget_sources(url: str, comment: str) -> list[str]:
+# Without an entry, also one of a file above, every package may come from every source.
+_NO_MAPPING = ["  <packageSourceMapping>", "    <clear />", "  </packageSourceMapping>"]
+
+
+def _nuget_sources(url: str) -> list[str]:
     return [
-        f"  {_nuget_comment(comment)}",
         "  <packageSources>",
         "    <clear />",
         f"    <add key={quoteattr(PIN_INDEX_NAME)} value={quoteattr(url)} />",
@@ -267,11 +296,11 @@ def _xml(path: Path, text: str) -> ET.Element:
     return root
 
 
-def _other_sections(root: ET.Element) -> list[str]:
+def _other_sections(root: ET.Element, *without: str) -> list[str]:
     return [
         ET.canonicalize(ET.tostring(item, encoding="unicode"), strip_text=True)
         for item in root
-        if item.tag not in {"auditSources", "packageSources"}
+        if item.tag not in {"auditSources", "packageSources", *without}
     ]
 
 
@@ -302,20 +331,18 @@ def edit_composer_json(
         else [(None, item) for item in present or []]
     )
     changes: list[str] = []
+    # An entry for packagist.org itself would stay behind the target, whatever its name.
+    pairs = [(name, item) for name, item in pairs if not _is_packagist(item)]
     if ours is not None:
-        pairs = [
-            (
-                name,
-                {**item, "url": url}
-                if isinstance(item, dict) and item.get("url") == ours
-                else item,
-            )
-            for name, item in pairs
-        ]
-        changes.append(f"set the repository to {url}")
+        if ours != url:
+            pairs = [
+                (name, {**item, "url": url} if is_registry(item) and item["url"] == ours else item)
+                for name, item in pairs
+            ]
+            changes.append(f"set the repository to {url}")
     else:
         others = [item["url"] for _name, item in pairs if is_registry(item)]
-        if others and any(_switches_packagist_off(name, item) for name, item in pairs):
+        if others and any(_takes_its_place(name, item) for name, item in pairs):
             # Another registry is in the place of packagist.org.
             if not replace_foreign:
                 hosts = ", ".join(sorted({address_host(address) for address in others}))
@@ -329,6 +356,10 @@ def edit_composer_json(
         changes.append(f"put the repository {url} in the place of packagist.org")
     if not any(_switches_packagist_off(name, item) for name, item in pairs):
         pairs.append((_PACKAGIST, False))
+        if ours is not None:
+            changes.append("switch packagist.org off")
+    if not changes:
+        return PinEdit(text)
     repositories: Any
     if isinstance(present, dict):
         repositories = dict(pairs)
@@ -348,6 +379,20 @@ def edit_composer_json(
             "`rvs art native config composer` prints by hand."
         )
     return PinEdit(new_text, changes)
+
+
+def _is_packagist(item: object) -> bool:
+    if not is_registry(item):
+        return False
+    host = address_host(item["url"]).lower()
+    return host == _PACKAGIST or host.endswith(f".{_PACKAGIST}")
+
+
+def _takes_its_place(name: str | None, item: object) -> bool:
+    if is_registry(item):
+        # A list has the name in the entry.
+        return (name or item.get("name")) in PACKAGIST_NAMES
+    return _switches_packagist_off(name, item)
 
 
 def _switches_packagist_off(name: str | None, item: object) -> bool:

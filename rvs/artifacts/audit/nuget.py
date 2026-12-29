@@ -16,7 +16,8 @@ NUGET_LOCKFILE = "packages.lock.json"
 PACKAGES_CONFIG = "packages.config"
 ASSETS = "project.assets.json"
 _LOCKFILE = re.compile(r"packages(\..+)?\.lock\.json", re.IGNORECASE)
-_PROJECT = re.compile(r".+\.(\w+proj|slnx?)", re.IGNORECASE)
+# Not a C++ project, which may be the native part of an npm package.
+_PROJECT = re.compile(r".+\.((?!vcxproj)\w+proj|slnx?)", re.IGNORECASE)
 
 
 def is_lockfile_name(name: str) -> bool:

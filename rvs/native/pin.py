@@ -28,7 +28,7 @@ import fnmatch
 import json
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
@@ -37,6 +37,8 @@ from ..artifacts.routing import CARGO_SPARSE_PREFIX
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from ..config import PackageRegistryEndpoints
 
 
@@ -62,6 +64,8 @@ class PinSource:
     path: Path
     # The address exactly as the file writes it.
     address: str
+    # Later addresses of the file with the shape of a target, for when *address* is none here.
+    others: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -85,9 +89,10 @@ class ProjectPin:
     root: str | None = None
 
 
-def looks_like_target(address: str) -> bool:
-    """Whether *address* has the shape of a target, on whatever server."""
-    return _TARGET_ADDRESS.fullmatch(address) is not None
+def source_of_targets(family: PinFamily, path: Path, addresses: Iterable[str]) -> PinSource | None:
+    """The *addresses* of a file with the shape of a target, on whatever server."""
+    found = [address for address in addresses if _TARGET_ADDRESS.fullmatch(address)]
+    return PinSource(family, path, found[0], tuple(found[1:])) if found else None
 
 
 def display_path(path: Path) -> str:
@@ -413,11 +418,16 @@ def recognize(
 ) -> ProjectPin | None:
     if source is None:
         return None
-    target = classify_address(source.address, endpoints, kind)
-    if target is None:
-        return None
-    root = ravenstash_root(source.address, endpoints)
-    return ProjectPin(source, target, f"{root}/" if root is not None else None)
+    for address in (source.address, *source.others):
+        target = classify_address(address, endpoints, kind)
+        if target is not None:
+            root = ravenstash_root(address, endpoints)
+            return ProjectPin(
+                replace(source, address=address, others=()),
+                target,
+                f"{root}/" if root is not None else None,
+            )
+    return None
 
 
 def same_target(pin: ProjectPin, native_path: str) -> bool:

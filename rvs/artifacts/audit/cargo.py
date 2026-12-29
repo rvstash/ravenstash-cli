@@ -38,7 +38,9 @@ def read_lock(path: Path) -> ReadResult:
             found.extend(
                 node
                 for node in by_name.get(name, [])
-                if version in ("", node[1]) and source.strip("()") in ("", node[2])
+                if version in ("", node[1])
+                # Only the package itself has the commit of a Git source behind `#`.
+                and source.strip("()") in ("", node[2].partition("#")[0])
             )
         return found
 

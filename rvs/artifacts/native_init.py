@@ -334,6 +334,8 @@ def _tool_state(root: Path, tool: FormatTool, profile_name: str) -> FormatState:
     except PinEditError as exc:
         raise InitError(str(exc)) from exc
     pin = recognize(project.source, endpoints, kind)
+    if pin is not None:
+        project.source = pin.source
     state = FormatState(kind, [tool], project.config_path, project.source, pin, endpoints)
     state.project = project
     uses: Counter[str] = Counter()
@@ -578,7 +580,13 @@ def plan_format(state: FormatState, found: Discovery, *, replace: bool) -> Forma
     keep = state.pin is not None and not switching
     new_config: str | None = None
     changes: list[str] = []
-    if not keep:
+    # The present address, when the project's own file has it; a pin of a folder above stays there.
+    pinned = (
+        state.pin.source.address
+        if state.pin is not None and state.project is not None and state.project.pins_itself
+        else None
+    )
+    if not keep or pinned is not None:
         text = _read_config(state.config_path)
         try:
             if kind == "pypi":
@@ -603,8 +611,8 @@ def plan_format(state: FormatState, found: Discovery, *, replace: bool) -> Forma
                     cast("FormatTool", state.tools[0]),
                     state.project,
                     text,
-                    pinned=state.source.address if state.pin and state.source else None,
-                    url=url,
+                    pinned=pinned,
+                    url=pinned if keep and pinned is not None else url,
                     comment=_comment(found),
                     replace=replace,
                 )
@@ -640,7 +648,10 @@ def plan_format(state: FormatState, found: Discovery, *, replace: bool) -> Forma
         )
         plan.uv_relock = new_config is not None or plan.uv_outside > 0
     if kind == "composer" and state.project is not None and state.project.lock is not None:
-        plan.composer_relock = composer_outside(state.project.lock, url, state.endpoints) > 0
+        # The lock file has a checksum of the repositories in `composer.json`.
+        plan.composer_relock = (
+            new_config is not None or composer_outside(state.project.lock, url, state.endpoints) > 0
+        )
     return plan
 
 
@@ -689,7 +700,8 @@ def describe_plan(plan: FormatPlan) -> list[str]:
     if plan.new_config is not None:
         lines.extend(f"  {config}: {change}" for change in plan.config_changes)
     elif state.pin is not None:
-        lines.append(f"  {config}: already pinned to this target; unchanged")
+        where = display_path(state.pin.source.path)
+        lines.append(f"  {where}: already pinned to this target; unchanged")
     rewrite = plan.npm_rewrite
     if rewrite is not None and state.npm_lock is not None:
         lock = display_path(state.npm_lock.path)
@@ -713,7 +725,7 @@ def describe_plan(plan: FormatPlan) -> list[str]:
         lock = display_path(state.project.lock)
         if plan.composer_relock:
             lines.append(
-                f"  {lock}: download addresses replaced with those of this target "
+                f"  {lock}: relocked through this target, with the same versions "
                 "(`composer update --lock`)"
             )
         if state.kind == "cargo":
@@ -881,6 +893,12 @@ def _account_has(kind: str, profile_name: str, account: str | None) -> bool:
     return has_format(client, context.account_ref, cast("AuditFormat", kind))
 
 
+def _names_the_way_around(exc: InitError, tool: str) -> InitError:
+    return InitError(
+        f"{exc} To leave {tool} as it is, name the tools to pin: `rvs art native init TOOL`."
+    )
+
+
 def run_init(
     requested: list[str],
     *,
@@ -912,9 +930,13 @@ def run_init(
             continue
         try:
             states.append(_tool_state(root, tool, profile_name))
+        except InitError as exc:
+            if named or len(tools) == 1:
+                raise
+            raise _names_the_way_around(exc, tool) from exc
         except ValueError as exc:
             # The profile has no address of a format that its server does not have.
-            if named or isinstance(exc, InitError):
+            if named:
                 raise
             skipped.append(exc)
     plans = []
@@ -949,10 +971,7 @@ def run_init(
         except InitError as exc:
             if not optional or len(states) == 1:
                 raise
-            raise InitError(
-                f"{exc} To leave {state.tools[0]} as it is, name the tools to pin: "
-                "`rvs art native init TOOL`."
-            ) from exc
+            raise _names_the_way_around(exc, state.tools[0]) from exc
     if not plans:
         raise InitError(str(skipped[0]))
     result = {
