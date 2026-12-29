@@ -10,16 +10,15 @@ pass through unchanged. Some get more than the server's message:
   the account, as ``CodeBetaAccessRequired`` is for Git hosting, its access was
   turned off, or the account cannot use Private Networks for another reason,
   such as a hold on the whole account, which the hint names;
-- ``LimitExceeded``: names the limit and its maximum;
+- ``LimitReached``: names the limit and its number;
 - ``ValidationFailed``: names the fields the server refused, and what to pass
   when the server needs an account or a DNS value or route is not valid;
 - ``AddressInvalid``: what to pass when a new IPv4 pool leaves out a device.
 
-Policy refusals (``PolicyVersionConflict``, ``PolicyInvalid``), the version
-conflicts of DNS settings, networks, and devices, ``IdempotencyConflict``,
-``TagNotOwned``, and ``PersonRequired`` get a hint that says what to do, as do
-a write still running (``ServiceBusy``) and an account still being set up for
-Private Networks. ``NameConflict`` and ``DnsLabelAlreadyChanged`` keep the
+``PolicyInvalid``, ``RevisionConflict`` (someone saved another policy version or
+changed the DNS settings meanwhile), ``IdempotencyConflict``, ``TagNotOwned``,
+and ``PersonRequired`` get a hint that says what to do, as do a write still
+running (``ServiceBusy``) and an account still being set up for Private Networks. ``NameConflict`` and ``DnsLabelAlreadyChanged`` keep the
 server's message and get a hint for the network's DNS label and record names,
 and ``RouteNotAllowed`` one for a route that overlaps the network's own
 addresses. ``PrivateNetworksUnavailable``, ``PlatformUnavailable``, and any other
@@ -57,7 +56,8 @@ AMBIGUOUS_DEVICE = "AmbiguousDevice"
 NOT_FOUND = code_errors.NOT_FOUND
 FEATURE_NOT_ENABLED = code_errors.FEATURE_NOT_ENABLED
 HTTPS_CERTIFICATES_UNAVAILABLE = "HttpsCertificatesUnavailable"
-LIMIT_EXCEEDED = "LimitExceeded"
+LIMIT_REACHED = "LimitReached"
+REVISION_CONFLICT = "RevisionConflict"
 VALIDATION_FAILED = "ValidationFailed"
 ADDRESS_INVALID = "AddressInvalid"
 ADMIN_REQUIRED = "AdminRequired"
@@ -83,14 +83,7 @@ _UNAVAILABLE_HINT = "Try again in a few minutes."
 
 # Private Networks' refusals whose fix the server's message does not name.
 _CODE_HINTS = {
-    "PolicyVersionConflict": (
-        "Someone saved another policy version since; run the command again to compare with it."
-    ),
     "PolicyInvalid": f"Run `{COMMAND} net policy test FILE` to see what is wrong.",
-    "DnsVersionConflict": (
-        "Someone changed the network's DNS settings meanwhile; check them with "
-        f"`{COMMAND} net dns get`, then run the command again."
-    ),
     "IdempotencyConflict": "Run the command again; each run sends a new idempotency key.",
     "TagNotOwned": (
         "The network's policy (tagOwners) names who may apply these tags; a token that "
@@ -104,6 +97,15 @@ _CODE_HINTS = {
         "workload, create a key with --tag."
     ),
 }
+# RevisionConflict: a policy save names a ``version`` and gets ``current_version`` back;
+# of the other changes, only `net dns set` names the revision it was made from.
+_POLICY_CONFLICT_HINT = (
+    "Someone saved another policy version since; run the command again to compare with it."
+)
+_DNS_CONFLICT_HINT = (
+    "Someone changed the network's DNS settings meanwhile; check them with "
+    f"`{COMMAND} net dns get`, then run the command again."
+)
 _PROJECTION_PENDING_HINT = (
     "The account is still being set up for Private Networks; try again in a minute."
 )
@@ -246,15 +248,23 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
     reason = (details or {}).get("reason")
     if exc.code == NET_BETA_ACCESS_REQUIRED:
         return _beta_access(exc, reason, common)
-    if exc.code == LIMIT_EXCEEDED:
+    if exc.code == LIMIT_REACHED:
+        name = (details or {}).get("name")
         limit = (details or {}).get("limit")
-        maximum = (details or {}).get("maximum")
         suffix = ""
-        if isinstance(limit, str) and limit:
-            words = limit.replace("_", " ")
-            suffix = f" ({words}: at most {maximum})" if isinstance(maximum, int) else f" ({words})"
+        if isinstance(name, str) and name:
+            words = name.replace("_", " ")
+            suffix = f" ({words}: at most {limit})" if isinstance(limit, int) else f" ({words})"
         message = _message(exc, "A Private Networks limit was reached.").rstrip(".") + suffix + "."
-        return CodeError(message, code=LIMIT_EXCEEDED, **common)
+        return CodeError(message, code=LIMIT_REACHED, **common)
+    if exc.code == REVISION_CONFLICT:
+        policy = "current_version" in (details or {})
+        return CodeError(
+            _message(exc, "This changed since it was read."),
+            code=REVISION_CONFLICT,
+            hint=_POLICY_CONFLICT_HINT if policy else _DNS_CONFLICT_HINT,
+            **common,
+        )
     if exc.code == VALIDATION_FAILED:
         fields = _refused_fields(details)
         if fields:
@@ -404,7 +414,7 @@ __all__ = [
     "AMBIGUOUS_DEVICE",
     "AMBIGUOUS_NETWORK",
     "DNS_LABEL_ALREADY_CHANGED",
-    "LIMIT_EXCEEDED",
+    "LIMIT_REACHED",
     "NAME_CONFLICT",
     "NET_BETA_ACCESS_REQUIRED",
     "NET_CLIENT_NOT_FOUND",
@@ -414,6 +424,7 @@ __all__ = [
     "NET_UNAVAILABLE",
     "NOT_FOUND",
     "PLATFORM_UNAVAILABLE",
+    "REVISION_CONFLICT",
     "ROUTE_NOT_ALLOWED",
     "VALIDATION_FAILED",
     "CodeError",

@@ -18,7 +18,7 @@ def dns_settings(**overrides):
     """A network's Private Networks DNS settings as Private Networks answers them."""
     item = {
         "network_ref": NETWORK_REF,
-        "version": 4,
+        "revision": 4,
         "label": "amber-falcon",
         "domain": "amber-falcon.net.example",
         "label_changeable": True,
@@ -206,7 +206,7 @@ def test_labels_as_json_and_when_none_are_free(net_env) -> None:
 
 
 def test_set_sends_only_what_changes(net_env) -> None:
-    changed = dns_settings(override_local_dns=True, resolvers=["9.9.9.9", "1.1.1.1"], version=5)
+    changed = dns_settings(override_local_dns=True, resolvers=["9.9.9.9", "1.1.1.1"], revision=5)
     net_env.add("GET", DNS, json=dns_settings())
     net_env.add("PATCH", DNS, json=changed)
 
@@ -235,7 +235,7 @@ def test_set_sends_only_what_changes(net_env) -> None:
 
     assert result.exit_code == 0, result.output
     assert net_env.write_json("PATCH", DNS) == {
-        "expected_version": 4,
+        "expected_revision": 4,
         "label": "quiet-harbor",
         "enabled": True,
         "override_local_dns": True,
@@ -253,7 +253,7 @@ def test_set_sends_only_what_changes(net_env) -> None:
 def test_set_a_record_that_follows_a_device(net_env) -> None:
     follows = {"type": "A", "device_ref": DEVICE_REF}
     changed = dns_settings(
-        version=5,
+        revision=5,
         extra_records=[
             {"name": "wiki", "value": "100.64.0.2", "device_name": "laptop", **follows},
             {"name": "old", "value": "", "device_name": None, **follows},
@@ -293,8 +293,8 @@ def test_a_record_of_a_device_needs_a_server_that_offers_it(net_env) -> None:
 
 
 def test_set_clears_lists_and_turns_net_dns_off(net_env) -> None:
-    net_env.add("GET", DNS, json=dns_settings(version=9))
-    net_env.add("PATCH", DNS, json=dns_settings(enabled=False, version=10))
+    net_env.add("GET", DNS, json=dns_settings(revision=9))
+    net_env.add("PATCH", DNS, json=dns_settings(enabled=False, revision=10))
 
     result = net_env.invoke(
         "dns",
@@ -312,7 +312,7 @@ def test_set_clears_lists_and_turns_net_dns_off(net_env) -> None:
 
     assert result.exit_code == 0, result.output
     assert net_env.write_json("PATCH", DNS) == {
-        "expected_version": 9,
+        "expected_revision": 9,
         "enabled": False,
         "override_local_dns": False,
         "resolvers": [],
@@ -370,7 +370,7 @@ def _https_changed(net_env, *, on: bool, **fields) -> None:
         "PATCH",
         DNS,
         json=dns_settings(
-            https_certificates=on, https_certificates_available=True, version=5, **fields
+            https_certificates=on, https_certificates_available=True, revision=5, **fields
         ),
     )
 
@@ -407,7 +407,7 @@ def test_set_https_says_that_names_become_public_and_asks(net_env) -> None:
         assert text in _said(result), text
     assert "Turn on HTTPS certificates?" in result.stderr
     # Only the choice itself: every other setting stays as it is.
-    assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "https_certificates": True}
+    assert net_env.write_json("PATCH", DNS) == {"expected_revision": 4, "https_certificates": True}
 
 
 def test_set_https_with_yes_still_says_that_names_become_public(net_env) -> None:
@@ -420,7 +420,7 @@ def test_set_https_with_yes_still_says_that_names_become_public(net_env) -> None
     for text in PUBLIC_NAMES:
         assert text in _said(result), text
     assert "Turn on HTTPS certificates?" not in result.stderr
-    assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "https_certificates": True}
+    assert net_env.write_json("PATCH", DNS) == {"expected_revision": 4, "https_certificates": True}
 
 
 def test_set_https_names_the_label_that_the_same_command_sets(net_env) -> None:
@@ -447,7 +447,7 @@ def test_set_no_https_says_what_stops_and_asks(net_env) -> None:
         assert text in _said(result), text
     assert "Turn off HTTPS certificates?" in result.stderr
     assert "Names become public" not in result.stderr
-    assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "https_certificates": False}
+    assert net_env.write_json("PATCH", DNS) == {"expected_revision": 4, "https_certificates": False}
 
 
 @pytest.mark.parametrize(("option", "stored"), [("--https", False), ("--no-https", True)])
@@ -533,7 +533,7 @@ def test_a_server_without_https_certificates_is_sent_nothing(net_env, option, me
 
 def test_other_changes_do_not_ask_the_server_for_its_features(net_env) -> None:
     net_env.add("GET", DNS, json=dns_settings())
-    net_env.add("PATCH", DNS, json=dns_settings(enabled=False, version=5))
+    net_env.add("PATCH", DNS, json=dns_settings(enabled=False, revision=5))
 
     result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable")
 
@@ -557,7 +557,7 @@ def test_turning_dns_off_asks_too_while_https_certificates_are_on(net_env, typed
     assert "Turn off Private Networks DNS?" in result.stderr
     assert len(net_env.requests("PATCH")) == written
     if written:
-        assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "enabled": False}
+        assert net_env.write_json("PATCH", DNS) == {"expected_revision": 4, "enabled": False}
 
 
 def test_turning_dns_and_https_off_together_asks_once(net_env) -> None:
@@ -624,7 +624,7 @@ def test_https_turns_off_on_a_server_that_gives_out_none_any_more(net_env) -> No
     result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--no-https", "--yes")
 
     assert result.exit_code == 0, result.output
-    assert net_env.write_json("PATCH", DNS) == {"expected_version": 4, "https_certificates": False}
+    assert net_env.write_json("PATCH", DNS) == {"expected_revision": 4, "https_certificates": False}
 
 
 # ── Refusals ─────────────────────────────────────────────────────────────────
@@ -708,26 +708,26 @@ def test_other_name_conflicts_keep_the_server_answer(net_env) -> None:
 
 
 def test_a_change_made_meanwhile_is_refused_with_a_hint(net_env) -> None:
-    net_env.add("GET", DNS, json=dns_settings(version=7))
+    net_env.add("GET", DNS, json=dns_settings(revision=7))
     net_env.add(
         "PATCH",
         DNS,
         status=409,
-        json=error("DnsVersionConflict", "The DNS settings changed since you read them."),
+        json=error("RevisionConflict", "This changed since you read it.", {"current_revision": 8}),
     )
 
     result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", root_json=True)
 
     assert result.exit_code == 1
-    assert net_env.write_json("PATCH", DNS) == {"expected_version": 7, "enabled": False}
+    assert net_env.write_json("PATCH", DNS) == {"expected_revision": 7, "enabled": False}
     envelope = _envelope(result)
-    assert envelope["code"] == "DnsVersionConflict"
+    assert envelope["code"] == "RevisionConflict"
     assert "rvs net dns get" in envelope["hint"]
 
 
-def test_settings_without_a_version_are_an_invalid_response(net_env) -> None:
+def test_settings_without_a_revision_are_an_invalid_response(net_env) -> None:
     settings = dns_settings()
-    del settings["version"]
+    del settings["revision"]
     net_env.add("GET", DNS, json=settings)
 
     result = net_env.invoke("dns", "set", "--network", NETWORK_REF, "--disable", root_json=True)

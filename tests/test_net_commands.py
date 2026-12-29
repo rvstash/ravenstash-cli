@@ -585,9 +585,9 @@ def test_limit_refusal_names_the_limit(net_env) -> None:
         any_params=True,
         status=409,
         json=error(
-            "LimitExceeded",
+            "LimitReached",
             "A Private Networks limit was reached.",
-            {"limit": "networks_per_customer", "maximum": 3},
+            {"name": "networks_per_customer", "limit": 3, "used": 3},
         ),
     )
 
@@ -595,7 +595,7 @@ def test_limit_refusal_names_the_limit(net_env) -> None:
 
     assert result.exit_code == 1
     envelope = _envelope(result)
-    assert envelope["code"] == "LimitExceeded"
+    assert envelope["code"] == "LimitReached"
     assert (
         envelope["message"]
         == "A Private Networks limit was reached (networks per customer: at most 3)."

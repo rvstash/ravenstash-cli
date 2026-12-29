@@ -88,8 +88,8 @@ def network(name: str = "corp", *, ref: str = NETWORK_REF, **overrides: Any) -> 
         "ipv6_prefix": "fd7a:115c:a1e0:ab12::/64",
         "device_count": 2,
         "policy_version": 1,
-        "revision": 7,
-        "version": 3,
+        "revision": 3,
+        "snapshot_revision": 7,
         "registrations_open": True,
         "created_at": "2026-12-01T10:00:00Z",
         "updated_at": "2026-12-02T10:00:00Z",
@@ -125,7 +125,7 @@ def device(
         "approved": True,
         "ephemeral": False,
         "state": "active",
-        "version": 2,
+        "revision": 2,
         "registration_key_ref": None,
     }
     item.update(overrides)

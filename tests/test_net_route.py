@@ -447,11 +447,11 @@ def test_revoke_needs_something_to_revoke(net_env) -> None:
         (
             409,
             error(
-                "LimitExceeded",
+                "LimitReached",
                 "A Private Networks limit was reached.",
-                {"limit": "routes_per_device", "maximum": 256},
+                {"name": "routes_per_device", "limit": 256, "used": 250},
             ),
-            "LimitExceeded",
+            "LimitReached",
             "routes per device: at most 256",
         ),
         (

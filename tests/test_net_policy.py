@@ -325,7 +325,7 @@ def test_apply_reports_a_version_saved_meanwhile(net_env, tmp_path) -> None:
         "PUT",
         POLICY,
         status=409,
-        json=error("PolicyVersionConflict", "Another policy version was saved since."),
+        json=error("RevisionConflict", "This changed since you read it.", {"current_version": 4}),
     )
 
     result = net_env.invoke(
@@ -334,8 +334,8 @@ def test_apply_reports_a_version_saved_meanwhile(net_env, tmp_path) -> None:
 
     assert result.exit_code == 1
     envelope = json.loads(result.stderr.strip().splitlines()[-1])
-    assert envelope["code"] == "PolicyVersionConflict"
-    assert "again" in envelope["hint"]
+    assert envelope["code"] == "RevisionConflict"
+    assert "another policy version" in envelope["hint"]
 
 
 def test_apply_of_the_policy_in_force_changes_nothing(net_env, tmp_path) -> None:

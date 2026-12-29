@@ -5,8 +5,8 @@ network's label is two random words that a Network Admin may change once. ``get`
 shows a network's Private Networks DNS settings and ``set`` changes them through
 the Ravenstash API: any role in the network reads them, Network Admins change
 them. ``set`` reads the settings first and
-sends the version it read, so the server refuses the change
-(``DnsVersionConflict``) when someone changed them in between. With ``--https`` or
+sends the revision it read, so the server refuses the change
+(``RevisionConflict``) when someone changed them in between. With ``--https`` or
 ``--no-https`` it also checks that the server offers HTTPS certificates, says what
 the change means, and asks a Network Admin; so does ``--disable`` while HTTPS
 certificates are on, which need Private Networks DNS, and ``--label``, which is part of
@@ -374,10 +374,10 @@ def dns_set(
     if records:
         payload["extra_records"] = resolve_records(net, target["ref"], payload["extra_records"])
     current = net.client.get(dns_path(target["ref"])).json()
-    version = current.get("version") if isinstance(current, dict) else None
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise ValueError("the Private Networks DNS settings have no version")
-    payload["expected_version"] = version
+    revision = current.get("revision") if isinstance(current, dict) else None
+    if not isinstance(revision, int) or isinstance(revision, bool):
+        raise ValueError("the Private Networks DNS settings have no revision")
+    payload["expected_revision"] = revision
     confirm_https_change(net, target, current, payload, yes=yes)
     changed = write(net, "PATCH", dns_path(target["ref"]), payload)
     if as_json:

@@ -456,7 +456,7 @@ def test_unknown_fields_and_values_are_shown_as_they_are(net_env) -> None:
         f"{DEVICES}/{DEVICE_REF}",
         json=device(
             state="quarantined",
-            version=3,
+            revision=3,
             registration_key_ref=KEY_REF,
             future_field={"nested": True},
         ),
@@ -464,7 +464,7 @@ def test_unknown_fields_and_values_are_shown_as_they_are(net_env) -> None:
     net_env.add(
         "GET",
         NETWORK,
-        json=network(state="archived", role="auditor", version=9, future_field=1),
+        json=network(state="archived", role="auditor", revision=9, future_field=1),
         reusable=True,
     )
 

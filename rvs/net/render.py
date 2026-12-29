@@ -348,7 +348,7 @@ def dns_view(settings: dict[str, Any]) -> None:
             "Resolvers": resolver_text,
             "Search domains": ", ".join(str(item) for item in settings.get("search_domains") or []),
             "Updated": _when(settings.get("updated_at")),
-            "Version": _text(settings.get("version")),
+            "Revision": _text(settings.get("revision")),
         }
     )
     routes = settings.get("routes") or []
