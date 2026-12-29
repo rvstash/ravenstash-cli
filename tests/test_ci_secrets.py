@@ -161,6 +161,7 @@ def test_no_store_says_what_rvs_does_not_have(ci_env):
     [
         ("GITHUB_TOKEN", "starts with GITHUB_"),
         ("github_x", "starts with GITHUB_"),
+        ("ravenstash_job_token", "is the token of the job itself"),
         ("1TOKEN", "is not valid"),
         ("MY-TOKEN", "is not valid"),
         ("A" * 256, "is not valid"),

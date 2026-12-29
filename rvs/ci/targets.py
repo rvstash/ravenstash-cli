@@ -47,6 +47,7 @@ VARIABLES = "variables"
 MAX_VALUE_BYTES = 48 * 1024
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,254}", re.ASCII)
 _RESERVED_PREFIX = "GITHUB_"
+_JOB_TOKEN = "RAVENSTASH_JOB_TOKEN"
 
 ALL = "all"
 PRIVATE = "private"
@@ -250,6 +251,8 @@ def check_name(value: str, *, where: str = "The name") -> str:
     name = value.upper()
     if name.startswith(_RESERVED_PREFIX):
         raise UsageError(f"{where} starts with {_RESERVED_PREFIX}, which CI keeps for itself.")
+    if name == _JOB_TOKEN:
+        raise UsageError(f"{where} is {_JOB_TOKEN}, which is the token of the job itself.")
     return name
 
 
