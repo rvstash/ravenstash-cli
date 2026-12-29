@@ -70,6 +70,10 @@ def test_root_help_groups_commands_by_ecosystem() -> None:
         ("Python tools", ("pip", "python", "twine", "uv")),
         ("Node.js tools", ("npm", "pnpm")),
         ("JVM tools", ("mvn",)),
+        ("Rust tools", ("cargo",)),
+        (".NET tools", ("dotnet",)),
+        ("Go tools", ("go",)),
+        ("PHP tools", ("composer",)),
         ("Container tools", ("docker", "oras")),
         ("Helm tools", ("helm",)),
         ("Artifact management", ("art",)),
@@ -365,7 +369,7 @@ def test_help_completion_and_typos_load_no_lazy_command(monkeypatch) -> None:
             assert " ".join(lazy.help.split()[:3]) in help_output
 
     assert complete("rvs a") == ["art", "account", "auth"]
-    assert complete("rvs co") == ["code"]
+    assert complete("rvs cod") == ["code"]
     typo = runner.invoke(app, ["cod"])
     assert typo.exit_code == 2
     assert "Did you mean 'code'?" in typo.stderr

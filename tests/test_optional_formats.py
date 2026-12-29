@@ -249,18 +249,18 @@ def test_recipe_files_parse(found) -> None:
 # ── commands ──────────────────────────────────────────────────────────────────
 
 
-def test_the_new_commands_are_not_listed_and_have_help() -> None:
+def test_the_new_commands_are_listed_and_have_help() -> None:
     listed = {
         line.split()[1]
         for line in runner.invoke(app, ["--help"]).output.splitlines()
         if line.startswith("│ ") and len(line.split()) > 1
     }
     assert "mvn" in listed
-    assert not set(TOOLS.values()).intersection(listed)
+    assert set(TOOLS.values()) <= listed
     for tool in TOOLS.values():
         assert adapter_for(tool).kind in NEW
         assert "--rvs-target" in runner.invoke(app, [tool, "--help"]).output
-    assert "publish " not in runner.invoke(app, ["art", "package", "--help"]).output
+    assert "publish " in runner.invoke(app, ["art", "package", "--help"]).output
     assert runner.invoke(app, ["art", "package", "publish", "--help"]).exit_code == 0
 
 
