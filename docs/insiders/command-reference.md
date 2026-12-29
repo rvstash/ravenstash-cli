@@ -401,6 +401,8 @@ A command that changes something refuses an empty `-R`, `--account`, or `--profi
 
 Each error is one line, `PATH:LINE:COLUMN: MESSAGE (CODE)`, and a note starts with `note:`. The exit status is 1 when a file is not valid, so the command fits a git `pre-commit` hook.
 
+An action can name its source: `github+owner/name@v1` for github.com, `global+namespace/repo@v1` for a global namespace of Ravenstash, `internal+namespace/repo@v1` for an internal one of the account, or the stable reference of a Git repository (`gn/cr_...@v1`, `in/cr_...@v1`). A source that does not exist is an error. In `.ravenstash/workflows/`, a name without a source is an action of the Ravenstash catalog, and one that the catalog does not have is an error with the line to write instead. `check` does not ask whether an action of any other source exists: the job finds that out.
+
 ### Runs (`rvs ci run`)
 
 A run is named by its number, which is also `github.run_id` in its jobs, or by its `wr_...` reference; a job by its number or `wj_...`. The `#18` of `CI #18 (4711)` only counts the runs of one workflow: the run is 4711.
@@ -454,7 +456,7 @@ printf '%s' "$NPM_TOKEN" | rvs ci secret set NPM_TOKEN
 rvs ci secret set SIGNING_KEY --file key.pem --env production
 ```
 
-Names have up to 255 letters, digits, and `_`, start with no digit or `GITHUB_`, and are stored in capitals. A value has at most 48 KiB. Only a variable may be empty, with `--body ''`, an empty `--file`, or `NAME=` in a dotenv file; empty standard input is refused, because a failed command in front of the pipe looks the same. With `--org`, `-v/--visibility all|private|selected` and `-r/--repos NAMESPACE/REPO` say which repositories get it, and `--no-repos-selected` lets none get it for now. A new one is `private`, and a new value of an existing one changes nothing about who gets it. An empty `--org` or `--repos` is refused.
+Names have up to 255 letters, digits, and `_`, start with no digit or `GITHUB_`, and are stored in capitals. `RAVENSTASH_JOB_TOKEN` is refused too, for secrets and for variables: every job has its own token under this name (`${{ secrets.RAVENSTASH_JOB_TOKEN }}`, the same as `${{ secrets.GITHUB_TOKEN }}`). Other names that start with `RAVENSTASH_` are allowed. A value has at most 48 KiB. Only a variable may be empty, with `--body ''`, an empty `--file`, or `NAME=` in a dotenv file; empty standard input is refused, because a failed command in front of the pipe looks the same. With `--org`, `-v/--visibility all|private|selected` and `-r/--repos NAMESPACE/REPO` say which repositories get it, and `--no-repos-selected` lets none get it for now. A new one is `private`, and a new value of an existing one changes nothing about who gets it. An empty `--org` or `--repos` is refused.
 
 The secrets and variables of an environment with protection rules change only in the browser: `set` and `delete` stop with `BrowserRequired` and the address of the page, before they ask for a value.
 
