@@ -45,7 +45,9 @@ class FormatReport:
     def package_results(self) -> list[dict[str, Any]]:
         if self.result is None:
             return []
-        local = {(item.name, item.version): item for item in self.packages}
+        local = {
+            (normalized_name(self.format, item.name), item.version): item for item in self.packages
+        }
         merged: list[dict[str, Any]] = []
         for entry in self.result.get("packages") or []:
             version = str(entry.get("version") or "")

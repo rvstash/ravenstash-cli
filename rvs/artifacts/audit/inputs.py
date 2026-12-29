@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ...native.lockfiles import NPM_LOCKFILES
-from . import composer, npm, pypi
+from ..formats import OPTIONAL_FORMATS
+from . import cargo, composer, go, npm, nuget, pypi
 from .model import AUDIT_FORMATS, AuditFormat, ReaderError, ReadResult
 
 
@@ -30,12 +31,15 @@ _MAX_HINT_DEPTH = 3
 _MAX_HINTS = 10
 
 NPM_LOCKFILE_NAMES = (*NPM_LOCKFILES, npm.PNPM_LOCKFILE, npm.YARN_LOCKFILE)
-LOCKFILE_NAMES = (
-    *NPM_LOCKFILE_NAMES,
-    *pypi.PYPI_LOCKFILES,
-    pypi.REQUIREMENTS_FILE,
-    composer.COMPOSER_LOCKFILE,
-)
+_LOCKFILE_NAMES: dict[str, AuditFormat] = {
+    **dict.fromkeys(NPM_LOCKFILE_NAMES, "npm"),
+    **dict.fromkeys((*pypi.PYPI_LOCKFILES, pypi.REQUIREMENTS_FILE), "pypi"),
+    cargo.CARGO_LOCKFILE: "cargo",
+    go.GO_MOD: "go",
+    nuget.ASSETS: "nuget",
+    nuget.PACKAGES_CONFIG: "nuget",
+    composer.COMPOSER_LOCKFILE: "composer",
+}
 
 
 @dataclass
@@ -85,6 +89,12 @@ def lockfile_reader(path: Path) -> tuple[AuditFormat, Callable[[], ReadResult]]:
         return "pypi", lambda: pypi.read_poetry_lock(path)
     if pypi.is_pylock_name(name):
         return "pypi", lambda: pypi.read_pylock(path)
+    if name == cargo.CARGO_LOCKFILE:
+        return "cargo", lambda: cargo.read_lock(path)
+    if _lockfile_format(name) == "nuget":
+        return "nuget", lambda: nuget.read(path)
+    if name == go.GO_MOD:
+        return "go", lambda: go.read_mod(path)
     if name == composer.COMPOSER_LOCKFILE:
         return "composer", lambda: composer.read_lock(path)
     if name == "installed.json" and path.parent.name == "composer":
@@ -92,10 +102,17 @@ def lockfile_reader(path: Path) -> tuple[AuditFormat, Callable[[], ReadResult]]:
     if path.suffix.lower() in _REQUIREMENTS_SUFFIXES:
         return "pypi", lambda: pypi.read_requirements(path)
     raise ReaderError(
-        f"Cannot tell what {path} is. Pass an npm, Python, or Composer lockfile "
-        "(package-lock.json, pnpm-lock.yaml, yarn.lock, uv.lock, poetry.lock, pylock.toml, "
+        f"Cannot tell what {path} is. Pass a lockfile (package-lock.json, pnpm-lock.yaml, "
+        "yarn.lock, uv.lock, poetry.lock, pylock.toml, Cargo.lock, packages.lock.json, go.mod, "
         "composer.lock) or a pip requirements file ending in .txt or .in."
     )
+
+
+def _lockfile_format(name: str) -> AuditFormat | None:
+    """The format of the lockfiles with this name; none for `--lockfile`-only names."""
+    if name.lower() == nuget.PACKAGES_CONFIG or nuget.is_lockfile_name(name):
+        return "nuget"
+    return _LOCKFILE_NAMES.get(name)
 
 
 def collect(
@@ -134,10 +151,10 @@ def collect(
             for kind in remaining:
                 if kind == "npm":
                     _read_npm(directory, found["npm"], options, top=top)
-                elif kind == "composer":
-                    _read_composer(directory, found["composer"], options, top=top)
-                else:
+                elif kind == "pypi":
                     _read_pypi(directory, found["pypi"], options, read_environments, top=top)
+                else:
+                    _READERS[kind](directory, found[kind], options, top=top)
     return found
 
 
@@ -174,6 +191,8 @@ def _skipped(folder: Path) -> bool:
         or folder.name in SKIPPED_FOLDERS
         or folder.is_symlink()
         or (folder / "pyvenv.cfg").is_file()
+        # The output of a build, such as Cargo's, with copies of packages.
+        or (folder / "CACHEDIR.TAG").is_file()
     )
 
 
@@ -234,6 +253,72 @@ def _read_npm(directory: Path, inputs: FormatInputs, options: Options, *, top: b
         )
 
 
+# ── Cargo ──
+
+
+def _read_cargo(directory: Path, inputs: FormatInputs, options: Options, *, top: bool) -> None:
+    lock = directory / cargo.CARGO_LOCKFILE
+    if options.env:
+        if top and options.explicit_formats:
+            inputs.errors.append(
+                "--env: Cargo installs no packages into a project. Audit its Cargo.lock instead "
+                "(without --env)."
+            )
+    elif lock.is_file():
+        if top or not cargo.is_vendored(directory):
+            _read_into(inputs, lambda: cargo.read_lock(lock))
+    elif top and options.explicit_formats:
+        inputs.errors.append(
+            f"{directory} has no Cargo.lock. Lock the project (cargo generate-lockfile), then run "
+            "the audit again. In a workspace, the file is in its first folder."
+        )
+
+
+# ── NuGet ──
+
+
+def _read_nuget(directory: Path, inputs: FormatInputs, options: Options, *, top: bool) -> None:
+    locks = [] if options.env else nuget.lockfiles(directory)
+    for lock in locks:
+        _read_into(inputs, lambda lock=lock: nuget.read(lock))
+    if locks:
+        return
+    # Few .NET projects have a lockfile. What the last restore chose is as exact, and it is in
+    # the project itself, so it counts in a subfolder too.
+    restored = nuget.restored_file(directory)
+    if restored is not None:
+        _read_into(inputs, lambda: nuget.read(restored))
+    elif top and options.explicit_formats:
+        inputs.errors.append(
+            f"{directory} has no restored NuGet packages. Restore the project (dotnet restore), "
+            "then run the audit again. For a solution, add --recursive."
+            if options.env
+            else f"{directory} has no packages.lock.json, no packages.config, and no restored "
+            "packages. Restore the project (dotnet restore), then run the audit again. For a "
+            "solution, add --recursive."
+        )
+
+
+# ── Go ──
+
+
+def _read_go(directory: Path, inputs: FormatInputs, options: Options, *, top: bool) -> None:
+    mod = directory / go.GO_MOD
+    if options.env:
+        if top and options.explicit_formats:
+            inputs.errors.append(
+                "--env: Go installs no modules into a project. Audit its go.mod instead "
+                "(without --env)."
+            )
+    elif mod.is_file():
+        _read_into(inputs, lambda: go.read_mod(mod))
+    elif top and options.explicit_formats:
+        inputs.errors.append(
+            f"{directory} has no go.mod. Run the audit in the folder of the module, or add "
+            "--recursive."
+        )
+
+
 # ── Composer ──
 
 
@@ -255,6 +340,14 @@ def _read_composer(directory: Path, inputs: FormatInputs, options: Options, *, t
             else f"{directory} has no composer.lock and no installed packages. Lock the project "
             "(composer update --no-install) or install it, then run the audit again."
         )
+
+
+_READERS: dict[AuditFormat, Callable[..., None]] = {
+    "cargo": _read_cargo,
+    "nuget": _read_nuget,
+    "go": _read_go,
+    "composer": _read_composer,
+}
 
 
 # ── PyPI ──
@@ -357,11 +450,13 @@ def _read_pypi_lock(path: Path) -> ReadResult:
 
 def lockfiles_below(root: Path, formats: tuple[AuditFormat, ...] = AUDIT_FORMATS) -> list[Path]:
     """Name lockfiles in subfolders, for the message when a folder has nothing to audit."""
-    names = set(LOCKFILE_NAMES)
-    if "composer" not in formats:
-        # Not every account has the format.
-        names.remove(composer.COMPOSER_LOCKFILE)
     found: list[Path] = []
+
+    def named(name: str) -> bool:
+        kind = _lockfile_format(name)
+        # Not every account has the optional formats.
+        return kind is not None and (kind in formats or kind not in OPTIONAL_FORMATS)
+
     for current, subfolders, files in os.walk(root):
         base = Path(current)
         depth = len(base.relative_to(root).parts)
@@ -371,14 +466,21 @@ def lockfiles_below(root: Path, formats: tuple[AuditFormat, ...] = AUDIT_FORMATS
             if depth < _MAX_HINT_DEPTH and not _skipped(base / name)
         ]
         if base != root:
-            found.extend(base / name for name in sorted(files) if name in names)
+            found.extend(base / name for name in sorted(files) if named(name))
         if len(found) >= _MAX_HINTS:
             break
     return found[:_MAX_HINTS]
 
 
-def has_composer_files(folders: list[Path], lockfiles: list[Path]) -> bool:
-    """Whether a folder without anything to audit, or one of the *lockfiles* below, is Composer's."""
-    return any((folder / composer.MANIFEST).is_file() for folder in folders) or any(
-        path.name == composer.COMPOSER_LOCKFILE for path in lockfiles
-    )
+def optional_formats_in(folders: list[Path], lockfiles: list[Path]) -> set[AuditFormat]:
+    """The optional formats of folders without anything to audit, and of the *lockfiles* below."""
+    manifests: dict[AuditFormat, str] = {"cargo": cargo.MANIFEST, "composer": composer.MANIFEST}
+    found: set[AuditFormat] = {
+        kind
+        for kind, name in manifests.items()
+        if any((folder / name).is_file() for folder in folders)
+    }
+    if any(nuget.has_project(folder) for folder in folders):
+        found.add("nuget")
+    found.update(kind for path in lockfiles if (kind := _lockfile_format(path.name)))
+    return found & OPTIONAL_FORMATS

@@ -770,7 +770,7 @@ A server names the addresses of these formats only when they are open there. For
 | `rvs art native config cargo\|dotnet\|go\|composer` | Prints how to set up the tool without the wrapper. |
 | `rvs art package yank`, `unyank` | Also yank a Cargo version, and unlist or list a NuGet version. `--format` is needed only when the repository has several of `pypi`, `cargo`, and `nuget`; `--reason` is for `pypi` only. For Go and Composer, the command says what to publish instead: a `retract` line in `go.mod`, or `abandoned` in `composer.json`. |
 | `rvs art package publish PATH --version VERSION` | Publishes a Go module or a Composer package, whose own tools cannot. |
-| `rvs art audit` | Also reads `composer.lock`, or the packages that Composer installed. See [Composer](#composer). |
+| `rvs art audit` | Also reads Cargo, NuGet, Go, and Composer projects. See [Dependency audit](#dependency-audit-of-the-new-formats). |
 
 `rvs art package publish` takes a directory or a ZIP file, and finds the format from `go.mod` or `composer.json`; `--format` decides when both are there. It checks the package first, then shows its name, version, target, size, and number of files, and asks; `--yes` skips the question. The upload carries the SHA-256 of the file, so repeating a command that was interrupted does no harm: a version that is already there with the same content counts as published. With `--json`, the result names the `target`, `format`, `package`, `version`, `sha256`, `size`, and `file_count`, and `result` is `published` or `already_published`.
 
@@ -850,7 +850,16 @@ The version is the tag without the directory of a nested module (`v0.1.0` for `n
 
 `rvs art package publish DIRECTORY --version 1.2.0` lets `composer archive` pack the package, so `archive.exclude` in `composer.json` and `export-ignore` in `.gitattributes` count. In a Git work tree, what Git does not track then stays out, such as `.env` and `vendor`, and the question says so. The files get the time of the commit, so a second run for the same commit gives the same archive. Without `--version`, the version comes from `composer.json`. `PATH` may also be a ZIP file with `composer.json` at its top or in its only directory. It is sent unchanged, and needs no `composer` on this computer.
 
-`rvs art audit` reads the exact versions in `composer.lock`, or in `vendor/composer/installed.json` without a lockfile or with `--env`, and the Composer components of an SBOM. Branches and local paths are listed and not sent. Composer files that were only found in the folder never change the exit status while the account has no Composer repository: their packages are counted as not audited, and a file that cannot be read gives a note. For an account without the Composer format, output and exit status are the same as without these files. `--format composer` or `--lockfile composer.lock` asks for them.
+### Dependency audit of the new formats
+
+`rvs art audit` also reads these files, and the components of the four formats in an SBOM:
+
+- **Cargo:** `Cargo.lock`, which has every crate of the workspace, also those that only an optional feature or another system needs. `Cargo.toml` says which ones are for development only (`--omit dev`); without it, none counts as one. Lockfiles that `cargo vendor` or a build put there are skipped.
+- **NuGet:** `packages.lock.json`, or `packages.PROJECT.lock.json` for several projects in one folder; else `packages.config`; else `obj/project.assets.json`, where `dotnet restore` writes the versions it chose. `--env` reads only the last one. A solution has its projects in subfolders: add `--recursive`.
+- **Go:** `go.mod`, with its `replace` lines. Since Go 1.17 it names every module of the build. An older one is completed with the newest versions in `go.sum`, and a note says so. In a workspace (`go.work`), `--recursive` audits each module by itself. The standard library is not audited.
+- **Composer:** `composer.lock`, or `vendor/composer/installed.json` without a lockfile or with `--env`. Branches are listed and not sent.
+
+Git dependencies and local paths are listed and not sent. Files of these formats that were only found in the folder never change the exit status while the account has no repository of the format: their packages are counted as not audited, and a file that cannot be read gives a note. For an account without the format, output and exit status are the same as without these files. `--format cargo`, or `--lockfile Cargo.lock`, asks for them.
 
 ## CI sign-in additions
 

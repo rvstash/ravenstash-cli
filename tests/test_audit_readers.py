@@ -1188,7 +1188,7 @@ def test_cyclonedx_reads_npm_and_pypi_and_counts_other_types(tmp_path):
             {"bom-ref": "d", "purl": "pkg:pypi/requests", "scope": "optional"},
             {"purl": "pkg:maven/org.example/lib@1.0"},
             {"purl": "pkg:maven/org.example/lib2@1.0"},
-            {"purl": "pkg:golang/example.test/mod@v1.0.0"},
+            {"purl": "pkg:gem/rails@8.0.0"},
             {"name": "no purl"},
         ],
         "dependencies": [{"ref": "root", "dependsOn": ["a", "c"]}],
@@ -1203,7 +1203,7 @@ def test_cyclonedx_reads_npm_and_pypi_and_counts_other_types(tmp_path):
     pypi_result = contents.results["pypi"]
     assert [(item.name, item.dev) for item in pypi_result.packages] == [("django", True)]
     assert [item.name for item in pypi_result.not_pinned] == ["requests"]
-    assert contents.not_audited == {"maven": 2, "golang": 1, "no package URL": 1}
+    assert contents.not_audited == {"maven": 2, "gem": 1, "no package URL": 1}
 
 
 def test_cyclonedx_rejects_other_documents(tmp_path):

@@ -64,7 +64,7 @@ def audit(
     sbom: Path | None = typer.Option(
         None,
         "--sbom",
-        help="Audit the npm, PyPI, and Composer components of a CycloneDX JSON SBOM instead.",
+        help="Audit the components of a CycloneDX JSON SBOM instead.",
     ),
     env: bool = typer.Option(
         False, "--env", help="Audit installed packages even when a lockfile exists."
@@ -94,7 +94,9 @@ def audit(
     ),
     profile: str | None = typer.Option(None, "--profile", "-p"),
 ) -> None:
-    """Audit a project's npm, PyPI, and Composer dependencies against the selected repositories.
+    """Audit the dependencies of a project against the selected repositories.
+
+    Reads npm, PyPI, Cargo, NuGet, Go, and Composer projects.
 
     Reads lockfiles, installed packages, or a CycloneDX SBOM and sends only package names and versions.
 
@@ -294,7 +296,12 @@ def _nothing_to_audit(
     source: Path | list[Path], formats: tuple[AuditFormat, ...], not_audited: Counter[str]
 ) -> NoReturn:
     """Say that an SBOM, or the project folders, have nothing of *formats*."""
+    # Not every account has the optional formats, so only their projects hear of them.
+    common: tuple[AuditFormat, ...] = tuple(
+        kind for kind in formats if kind not in OPTIONAL_FORMATS
+    )
     if isinstance(source, Path):
+        formats = common or formats
         others = ", ".join(f"{kind} {count}" for kind, count in sorted(not_audited.items()))
         output.fatal(
             f"Nothing to audit: {source} has no {joined(formats, 'or')} components"
@@ -303,9 +310,8 @@ def _nothing_to_audit(
         )
     folders = [root for root in source if root.is_dir()]
     below = [path for root in folders for path in inputs_mod.lockfiles_below(root, formats)]
-    if not inputs_mod.has_composer_files(folders, below):
-        # Not every account has the format, so only a project of Composer hears of it.
-        formats = tuple(kind for kind in formats if kind != "composer")
+    present = {*common, *inputs_mod.optional_formats_in(folders, below)}
+    formats = tuple(kind for kind in formats if kind in present)
     where = ", ".join(str(root) for root in source)
     message = (
         f"Nothing to audit: no {joined(formats, 'or')} lockfile or installed packages in {where}."

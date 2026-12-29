@@ -1,4 +1,4 @@
-"""Read npm, PyPI, and Composer components from a CycloneDX JSON SBOM by their package URLs."""
+"""Read the components of the audited formats from a CycloneDX JSON SBOM by their package URLs."""
 
 import json
 from collections import Counter
@@ -18,6 +18,12 @@ if TYPE_CHECKING:
 _DEVELOPMENT_PROPERTIES = frozenset(
     {"cdx:npm:package:development", "cdx:composer:package:isDevRequirement"}
 )
+
+
+# The types of package URLs that are not the name of the format.
+_FORMAT_OF_TYPE = {"golang": "go"}
+# What tools call the standard library of Go, which no registry has.
+_GO_STANDARD_LIBRARY = frozenset({"std", "stdlib"})
 
 
 @dataclass(frozen=True)
@@ -104,18 +110,25 @@ def read_cyclonedx(path: Path) -> SbomContents:
         if purl is None:
             contents.not_audited["no package URL"] += 1
             continue
-        if purl.type not in AUDIT_FORMATS:
+        kind = _FORMAT_OF_TYPE.get(purl.type, purl.type)
+        if kind not in AUDIT_FORMATS:
             contents.not_audited[purl.type] += 1
             continue
-        result = contents.results[purl.type]  # type: ignore[index]
+        result = contents.results[kind]  # type: ignore[index]
         name = f"{purl.namespace}/{purl.name}" if purl.namespace else purl.name
         if "vcs_url" in purl.qualifiers:
             result.not_from_registry.append(Skipped(name, "Git"))
             continue
+        if purl.qualifiers.get("download_url", "").startswith("file:"):
+            result.not_from_registry.append(Skipped(name, "local path"))
+            continue
+        if kind == "go" and name in _GO_STANDARD_LIBRARY:
+            result.not_from_registry.append(Skipped(name, "standard library"))
+            continue
         if not purl.version:
             result.not_pinned.append(Skipped(name, "no version"))
             continue
-        if purl.type == "composer" and is_branch(purl.version):
+        if kind == "composer" and is_branch(purl.version):
             result.not_from_registry.append(Skipped(name, f"branch {purl.version}"))
             continue
         result.packages.append(

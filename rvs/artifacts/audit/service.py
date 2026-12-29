@@ -72,7 +72,7 @@ def normalized_name(kind: AuditFormat, name: str) -> str:
     """Normalize a name per ecosystem; npm names are case-sensitive and kept."""
     if kind == "pypi":
         return canonicalize_name(name)
-    return name.strip().lower() if kind == "composer" else name.strip()
+    return name.strip().lower() if kind in {"composer", "nuget"} else name.strip()
 
 
 def merge_packages(kind: AuditFormat, packages: Iterable[Package]) -> list[Package]:
@@ -84,7 +84,8 @@ def merge_packages(kind: AuditFormat, packages: Iterable[Package]) -> list[Packa
         existing = merged.get(key)
         if existing is None:
             merged[key] = Package(
-                key[0],
+                # NuGet shows a name as its author writes it.
+                item.name.strip() if kind == "nuget" else key[0],
                 key[1],
                 direct=item.direct,
                 dev=item.dev,
