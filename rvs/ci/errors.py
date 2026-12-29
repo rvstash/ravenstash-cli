@@ -99,13 +99,6 @@ _REASONS: dict[str, tuple[str | None, str | None]] = {
         f"Turn it on with `{COMMAND} ci workflow enable`.",
     ),
 }
-# By ``limit``: what cannot grow any more; the number follows.
-_LIMITS = {
-    "secret_bytes": "The value is larger than CI takes, in bytes",
-    "secrets_per_level": "There are as many secrets as CI keeps in one place",
-    "variable_bytes": "The value is larger than CI takes, in bytes",
-    "variables_per_level": "There are as many variables as CI keeps in one place",
-}
 _INPUT_REASONS = {
     "boolean": "must be true or false",
     "choice": "must be one of the options that the workflow file lists",
@@ -170,9 +163,6 @@ def from_api_error(exc: ApiError) -> CodeError:
         ]
     elif details.get("reason") == "token_permission" and details.get("permission"):
         message = f"This token does not have the permission {details['permission']}."
-    elif limit := _LIMITS.get(str(details.get("limit"))):
-        maximum = details.get("maximum")
-        message = f"{limit}{f': {maximum:,}' if isinstance(maximum, int) else ''}."
     settings_url = details.get("settings_url")
     hint = base.hint or reason_hint or _HINTS.get(exc.code or base.code)
     if base.code == PERMISSION_DENIED and is_web_address(settings_url):

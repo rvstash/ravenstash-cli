@@ -92,7 +92,7 @@ def _api_error(status: int, code: str | None, message: str, **details: Any) -> A
         (403, None, "PermissionDenied", 1),
         (422, "ValidationFailed", "ValidationFailed", 1),
         (429, "RateLimited", "RateLimited", 1),
-        (429, "RunLimitReached", "RunLimitReached", 1),
+        (429, "A429OfItsOwn", "A429OfItsOwn", 1),
         (429, None, "RateLimited", 1),
         (409, "NameConflict", "NameConflict", 1),
         (403, "DeveloperSessionRequired", "DeveloperSessionRequired", 1),

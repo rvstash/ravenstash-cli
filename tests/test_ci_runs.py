@@ -768,14 +768,6 @@ def test_refusals_say_what_to_do(ci_env, code, status, hint):
         ("CiDisabled", {"reason": "archived"}, "is archived, so its CI cannot change.\nUnarchive"),
         ("WorkflowDisabled", {"reason": "waits_for_maintainer"}, "a Maintainer turns each new"),
         ("Conflict", {"reason": "visibility_not_selected"}, "Only a secret or variable with"),
-        ("LimitExceeded", {"limit": "secret_bytes", "maximum": 49152}, "in bytes: 49,152."),
-        (
-            "LimitExceeded",
-            {"limit": "variables_per_level", "maximum": 1234},
-            "in one place: 1,234.",
-        ),
-        ("LimitExceeded", {"limit": "secrets_per_level"}, "as many secrets as CI keeps"),
-        ("LimitExceeded", {"limit": "a_new_limit", "maximum": 3}, "No."),
     ],
 )
 def test_a_refusal_with_several_causes_says_which(ci_env, code, details, expected):
@@ -788,9 +780,39 @@ def test_a_refusal_with_several_causes_says_which(ci_env, code, details, expecte
     assert expected in result.stderr
 
 
-def test_a_limit_of_ci_keeps_its_code(ci_env):
+@pytest.mark.parametrize(
+    ("status", "code", "message", "details"),
+    [
+        (
+            409,
+            "LimitReached",
+            "This Git repository has 500 variables; it can have at most 500.",
+            {"name": "variables_per_level", "limit": 500, "used": 500},
+        ),
+        (
+            422,
+            "LimitExceeded",
+            "A value can have at most 48 KB.",
+            {"name": "secret_bytes", "limit": 49152, "used": 50000},
+        ),
+    ],
+)
+def test_a_limit_is_said_with_its_numbers(ci_env, status, code, message, details):
     ci_env.repository()
-    refused = error("RunLimitReached", "Too many runs were started.")
+    refused = error(code, message, details)
+    ci_env.add("POST", f"runs/{RUN_ID}/rerun", status=status, json=refused)
+
+    result = ci_env.on_widget("run", "rerun", str(RUN_ID), root_json=True)
+
+    assert result.exit_code == 1
+    refused = error_object(result)
+    assert (refused["code"], refused["message"]) == (code, message)
+    assert refused["details"] == details
+
+
+def test_too_many_runs_say_when_to_try_again(ci_env):
+    ci_env.repository()
+    refused = error("RateLimited", "Too many runs were started.", {"reason": "run_limit"})
     later = {"Retry-After": "90"}
     ci_env.add("POST", f"runs/{RUN_ID}/rerun", status=429, headers=later, json=refused)
 
@@ -798,7 +820,8 @@ def test_a_limit_of_ci_keeps_its_code(ci_env):
 
     assert result.exit_code == 1
     refused = error_object(result)
-    assert refused["code"] == "RunLimitReached"
+    assert refused["code"] == "RateLimited"
+    assert refused["details"] == {"reason": "run_limit"}
     assert refused["message"] == "Too many runs were started. Try again in 90 seconds."
 
 
