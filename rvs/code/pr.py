@@ -515,14 +515,6 @@ def _details(context: RepoContext, items: list[dict[str, Any]], names: tuple[str
     ]
 
 
-def _assigned(item: dict[str, Any], principal: str) -> bool:
-    """Whether the pull request summary *item* has *principal* among its assignees."""
-    return any(
-        isinstance(person, dict) and person.get("principal_id") == principal
-        for person in item.get("assignees") or []
-    )
-
-
 @app.command("list")
 @code_command
 def list_pulls(
@@ -560,27 +552,16 @@ def list_pulls(
         show_web(web_address(context.repository, "pulls"))
         return
     people = People(context)
-    assignee_id = people.principal(assignee) if assignee else None
     params = {
         "state": state,
         "base": base,
         "head": head,
         "author": people.principal(author) if author else None,
-        "assignee": assignee_id,
+        "assignee": people.principal(assignee) if assignee else None,
         "labels": ",".join(label_names) or None,
         "draft": "true" if draft else None,
     }
-    if assignee_id is None:
-        items = list_items(context.client, context.path("pulls"), params, limit=limit)
-    else:
-        # Older servers ignore the assignee filter; the summaries name the assignees.
-        items = filtered_items(
-            context.client,
-            context.path("pulls"),
-            params,
-            limit=limit,
-            keep=lambda item: _assigned(item, assignee_id),
-        )
+    items = list_items(context.client, context.path("pulls"), params, limit=limit)
     if selection.active:
         names = selection.fields or tuple(PULL_FIELDS.names())
         found = _details(context, items, names)
@@ -599,7 +580,7 @@ def list_pulls(
         [
             [
                 f"#{item.get('number')}",
-                _title(item) + (" (draft)" if item.get("is_draft") else ""),
+                _title(item) + (" (draft)" if item.get("draft") else ""),
                 str(item.get("head_ref") or ""),
                 time_cell(item.get("created_at"), output.utc_time),
             ]
@@ -609,7 +590,7 @@ def list_pulls(
                 str(item.get("number")),
                 _title(item),
                 str(item.get("head_ref") or ""),
-                "DRAFT" if item.get("is_draft") else str(fields.upper(item.get("state"))),
+                "DRAFT" if item.get("draft") else str(fields.upper(item.get("state"))),
                 time_cell(item.get("created_at")),
             ]
             for item in items
@@ -880,8 +861,8 @@ def diff(
     use_color = color == "always" or (
         color == "auto" and getattr(sys.stdout, "isatty", lambda: False)()
     )
-    base_oid = str(pull.get("merge_base_oid") or pull.get("base_oid") or "")
-    head_oid = str(pull.get("head_oid") or "")
+    base_oid = str(pull.get("merge_base_sha") or pull.get("base_sha") or "")
+    head_oid = str(pull.get("head_sha") or "")
     local = (
         gitlocal.checkout_root() is not None
         and bool(base_oid and head_oid)
@@ -989,7 +970,7 @@ def _expand_head(value: str, pull: dict[str, Any]) -> str:
     full = gitlocal.full_commit(candidate)
     if full:
         return full
-    head = str(pull.get("head_oid") or "")
+    head = str(pull.get("head_sha") or "")
     if gitlocal.is_hex_prefix(candidate) and head.startswith(candidate.lower()):
         return head
     raise UsageError(
@@ -1014,8 +995,8 @@ def _merge_failure(exc: ApiError, target: PullTarget) -> CodeError:
             hint += ", or as an admin with --admin --reason TEXT"
         failure.hint = hint + "."
     elif failure.code == "HeadChanged":
-        failure.hint = f"The head is now {details.get('head_oid')}; review it, then merge again."
-    elif failure.code == "CodeUnavailable":
+        failure.hint = f"The head is now {details.get('head_sha')}; review it, then merge again."
+    elif failure.code == errors.OUTCOME_UNKNOWN:
         failure.hint = (
             "The merge may still land. Check with "
             f"`{COMMAND} code pr view {target.number} -R {target.context.full_name}` before "
@@ -1129,7 +1110,7 @@ def merge(
     if message is not None:
         commit["commit_message"] = message
     if expected is not None:
-        commit["expected_head_oid"] = expected
+        commit["expected_head_sha"] = expected
     if auto:
         changed = client.put(target.path("auto-merge"), json=commit).json()
         _done(
@@ -1164,7 +1145,7 @@ def merge(
             )
             switched = pr_git.delete_local_branch(
                 head_ref,
-                str(target.pull.get("head_oid") or ""),
+                str(target.pull.get("head_sha") or ""),
                 str(target.pull.get("base_ref") or ""),
                 remote.name if remote else None,
             )
@@ -1207,7 +1188,7 @@ def _delete_closed_head(target: PullTarget) -> None:
     checkout = gitlocal.checkout_root()
     quiet = output.is_json()
     if checkout is not None and pr_git.delete_closed_head(
-        head_ref, str(pull.get("head_oid") or "")
+        head_ref, str(pull.get("head_sha") or "")
     ):
         if not quiet:
             output.success(f"Deleted local branch {head_ref}")
@@ -1324,7 +1305,7 @@ def ready(
             "draft state.",
             code="PullRequestClosed",
         )
-    draft = bool(pull.get("is_draft"))
+    draft = bool(pull.get("draft"))
     if undo and draft:
         _already(f'Pull request {target.label} is already "in draft"', pull, target.context)
     elif not undo and not draft:
@@ -1647,7 +1628,7 @@ def update_branch(
     written = client.post(
         target.path("update-branch"),
         json={
-            "expected_head_oid": target.pull["head_oid"],
+            "expected_head_sha": target.pull["head_sha"],
             "strategy": "rebase" if rebase else "merge",
         },
     ).json()
@@ -1757,7 +1738,7 @@ def _status_line(pull: dict[str, Any], conflicts: bool) -> str:
     elif state == "closed":
         parts = ["Closed"]
     else:
-        parts = ["Draft"] if pull.get("is_draft") else []
+        parts = ["Draft"] if pull.get("draft") else []
         parts += [
             part
             for part in (

@@ -439,7 +439,7 @@ def find_milestone(context: RepoContext, value: str) -> dict[str, Any]:
     raise CodeError(
         f'No milestone "{wanted}" in {context.full_name}.',
         code=errors.NOT_FOUND,
-        hint="Name an open or closed milestone by its title.",
+        hint="Name an open or closed milestone by its title or its number.",
     )
 
 
@@ -455,21 +455,18 @@ def needed_fields(selection: JsonSelection) -> set[str]:
     return set(selection.fields)
 
 
+_OWN_WORDS = {errors.NAME_CONFLICT, errors.LIMIT_REACHED}
+
+
 def with_hint(exc: ApiError, hint: str, *, statuses: tuple[int, ...] = (409,)) -> CodeError:
-    """The translated API error, with *hint* when its status is one of *statuses*."""
+    """The translated API error, with *hint* when its status is one of *statuses*.
+
+    A taken name and a reached limit say themselves what is wrong.
+    """
     translated = errors.from_api_error(exc)
-    if exc.status_code in statuses:
+    if exc.status_code in statuses and translated.code not in _OWN_WORDS:
         translated.hint = output.plain(hint)
     return translated
-
-
-def has_error_type(exc: ApiError, error_type: str) -> bool:
-    """Whether a ``ValidationFailed`` answer names *error_type* in ``errors[].type``."""
-    detail = exc.detail if isinstance(exc.detail, dict) else {}
-    problems = detail.get("errors")
-    return isinstance(problems, list) and any(
-        isinstance(item, dict) and item.get("type") == error_type for item in problems
-    )
 
 
 def print_line(text: str = "", *, style: str | None = None) -> None:

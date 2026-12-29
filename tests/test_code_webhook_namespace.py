@@ -176,11 +176,11 @@ def test_create_at_the_limit_explains_it(code_env: CodeEnv) -> None:
     code_env.add(
         "POST",
         f"{BASE}/webhooks",
-        status=422,
+        status=409,
         json=error(
-            "ValidationFailed",
+            "LimitReached",
             "Too many webhooks.",
-            details={"errors": [{"type": "webhook_limit", "loc": ["body"], "msg": "limit"}]},
+            details={"name": "webhooks", "limit": 20, "used": 20},
         ),
     )
 

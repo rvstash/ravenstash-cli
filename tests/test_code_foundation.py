@@ -94,7 +94,7 @@ def _api_error(status: int, code: str | None, message: str, **details: Any) -> A
         (429, "RateLimited", "RateLimited", 1),
         (429, "RunLimitReached", "RunLimitReached", 1),
         (429, None, "RateLimited", 1),
-        (409, "GitRepositoryNameTaken", "GitRepositoryNameTaken", 1),
+        (409, "NameConflict", "NameConflict", 1),
         (403, "DeveloperSessionRequired", "DeveloperSessionRequired", 1),
         (500, None, "HTTP500", 1),
     ],
@@ -149,6 +149,11 @@ def test_validation_problems_and_retry_after_are_shown() -> None:
 
 
 def test_retired_route_and_plain_errors_pass_through() -> None:
+    unknown = errors.from_api_error(_api_error(500, "OutcomeUnknown", "Nothing confirmed it."))
+    assert unknown.code == "OutcomeUnknown"
+    assert "may have been made" in unknown.message
+    assert unknown.hint == "Look whether it was made before you run the command again."
+
     retired = errors.from_api_error(ApiRouteRetiredError())
     plain = errors.from_api_error(ApiError(502, "Bad gateway"))
 

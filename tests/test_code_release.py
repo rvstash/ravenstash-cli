@@ -641,6 +641,23 @@ def test_edit_reports_a_release_changed_meanwhile(code_env: CodeEnv) -> None:
     assert envelope["hint"] == release_mod.CHANGED_HINT
 
 
+def test_edit_to_a_tag_with_a_release_only_says_so(code_env: CodeEnv) -> None:
+    resolved(code_env)
+    by_tag(code_env, release())
+    code_env.add(
+        "PATCH",
+        f"{BASE}/releases/rl_1",
+        status=409,
+        json=error("NameConflict", "A release for this tag already exists"),
+    )
+
+    result = code_env.invoke("release", "edit", "v1.0", "-R", "acme/widget", "--tag", "v2")
+
+    assert result.exit_code == 1
+    assert "A release for this tag already exists" in result.stderr
+    assert release_mod.CHANGED_HINT not in result.stderr
+
+
 def test_edit_needs_a_change(code_env: CodeEnv) -> None:
     result = code_env.invoke("release", "edit", "v1")
 
@@ -883,11 +900,28 @@ def test_upload_reservation_conflict_and_complete_mismatch(code_env: CodeEnv, tm
         "POST",
         f"{BASE}/releases/rl_1/assets",
         status=409,
-        json=error("Conflict", "The release already has a file with this name"),
+        json=error("NameConflict", "The release already has a file with this name"),
     )
     result = code_env.invoke("release", "upload", "v1.0", str(path), "-R", "acme/widget")
     assert result.exit_code == 1
     assert "--clobber" in result.stderr
+
+    resolved(code_env)
+    by_tag(code_env, release())
+    code_env.add(
+        "POST",
+        f"{BASE}/releases/rl_1/assets",
+        status=409,
+        json=error(
+            "LimitReached",
+            "A release can have at most 1000 files.",
+            {"name": "release_files", "limit": 1000, "used": 1000},
+        ),
+    )
+    result = code_env.invoke("release", "upload", "v1.0", str(path), "-R", "acme/widget")
+    assert result.exit_code == 1
+    assert "at most 1000 files" in result.stderr
+    assert "release delete-asset" in result.stderr and "--clobber" not in result.stderr
 
     resolved(code_env)
     by_tag(code_env, release())

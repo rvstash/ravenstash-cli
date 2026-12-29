@@ -34,6 +34,7 @@ import httpx2
 
 from .. import output
 from ..client import ApiError
+from ..identity import COMMAND
 from . import errors
 from .errors import CodeError, UsageError
 
@@ -186,10 +187,12 @@ def upload(context: RepoContext, release: dict[str, Any], local: LocalFile) -> d
         reservation = context.client.post(assets_path(context, release), json=payload).json()
     except ApiError as exc:
         translated = errors.from_api_error(exc)
-        if exc.status_code == 409:
+        if translated.code == errors.NAME_CONFLICT:
+            translated.hint = "Pass --clobber to replace it."
+        elif translated.code == errors.LIMIT_REACHED:
             translated.hint = (
-                "Pass --clobber to replace a file of the same name, or check that the "
-                "release can hold another file."
+                "Delete a file the release no longer needs first "
+                f"(`{COMMAND} code release delete-asset`)."
             )
         raise translated from exc
     asset = reservation["asset"]

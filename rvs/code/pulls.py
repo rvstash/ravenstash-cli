@@ -102,7 +102,7 @@ def review(value: dict[str, Any]) -> dict[str, Any]:
     return {
         "author": person(value.get("author")),
         "body": value.get("body") or "",
-        "commit": {"oid": value.get("commit_oid")},
+        "commit": {"oid": value.get("commit_sha")},
         "id": value.get("id"),
         "state": review_state(value),
         "submittedAt": moment(value.get("submitted_at")),
@@ -196,7 +196,7 @@ def merge_state_status(pr: dict[str, Any]) -> object:
     if not isinstance(status, dict):
         return "UNKNOWN"
     blockers = set(status.get("blockers") or [])
-    if status.get("is_draft") or "draft" in blockers:
+    if status.get("draft") or "draft" in blockers:
         return "DRAFT"
     if "conflicts" in blockers or status.get("mergeable") == "conflicts":
         return "DIRTY"
@@ -218,21 +218,21 @@ PULL_FIELD_EXTRACTORS: dict[str, fields.Extractor] = {
     "author": lambda r: person(r.get("author")),
     "autoMergeRequest": _auto_merge,
     "baseRefName": key("base_ref"),
-    "baseRefOid": key("base_oid"),
+    "baseRefOid": key("base_sha"),
     "body": lambda r: r.get("body") or "",
     "closed": lambda r: r.get("state") in {"closed", "merged"},
     "closedAt": key("closed_at"),
     "createdAt": key("created_at"),
     "headRefName": key("head_ref"),
-    "headRefOid": key("head_oid"),
+    "headRefOid": key("head_sha"),
     "headRepository": _head_repository,
     "headRepositoryOwner": _head_repository_owner,
     "isCrossRepository": lambda r: r.get("head_repository_ref") is not None,
-    "isDraft": lambda r: bool(r.get("is_draft")),
+    "isDraft": lambda r: bool(r.get("draft")),
     "labels": lambda r: fields.labels(r.get("labels")),
     "locked": lambda r: bool(r.get("locked")),
     "maintainerCanModify": lambda r: bool(r.get("maintainer_can_modify")),
-    "mergeCommit": lambda r: {"oid": r["merge_commit_oid"]} if r.get("merge_commit_oid") else None,
+    "mergeCommit": lambda r: {"oid": r["merge_commit_sha"]} if r.get("merge_commit_sha") else None,
     "mergeable": lambda r: mergeable(r.get("mergeable")),
     "mergedAt": key("merged_at"),
     "mergedBy": lambda r: person(r.get("merged_by")),
@@ -326,11 +326,19 @@ CHECK_FIELDS = fields.field_set(
         "state": _check_state,
     },
 )
+
+
+def _change_type(file: dict[str, Any]) -> object:
+    """gh's ``changeType``: its word for a removed file is ``DELETED``."""
+    status = file.get("status")
+    return "DELETED" if status == "removed" else upper(status)
+
+
 FILE_FIELDS = fields.field_set(
     "pull-request-file",
     {
         "additions": key("additions"),
-        "changeType": lambda r: upper(r.get("status")),
+        "changeType": _change_type,
         "deletions": key("deletions"),
         "isBinary": lambda r: bool(r.get("binary")),
         "patch": key("patch"),
@@ -539,7 +547,7 @@ def select_pull(
 
 def state_word(pull: dict[str, Any]) -> str:
     state = str(pull.get("state") or "")
-    if state == "open" and pull.get("is_draft"):
+    if state == "open" and pull.get("draft"):
         return "Draft"
     return {"open": "Open", "closed": "Closed", "merged": "Merged"}.get(state, state.title())
 

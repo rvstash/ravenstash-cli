@@ -25,10 +25,10 @@ def _header(item: dict[str, Any]) -> str:
     header = f"diff --git a/{old} b/{new}\n"
     if item.get("binary"):
         left = "/dev/null" if status == "added" else f"a/{old}"
-        right = "/dev/null" if status == "deleted" else f"b/{new}"
+        right = "/dev/null" if status == "removed" else f"b/{new}"
         return header + f"Binary files {left} and {right} differ\n"
     left = "/dev/null" if status == "added" else f"a/{old}"
-    right = "/dev/null" if status == "deleted" else f"b/{new}"
+    right = "/dev/null" if status == "removed" else f"b/{new}"
     return header + f"--- {left}\n+++ {right}\n"
 
 

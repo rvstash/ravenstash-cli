@@ -355,13 +355,6 @@ app.command("new", hidden=True)(issue_create)
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
-def _milestone_filter(context: RepoContext, value: str) -> str:
-    """gh takes a milestone's number or title; Code filters by title."""
-    if value.strip().isdigit():
-        return str(discussion.find_milestone(context, value)["title"])
-    return value
-
-
 def _print_issue_rows(items: list[dict[str, Any]], heading: str) -> None:
     rows = [
         [
@@ -423,14 +416,17 @@ def issue_list(
         show_web(web_address(context.repository, "issues"))
         return
     people = People(context)
+    if milestone:
+        in_milestone = str(discussion.find_milestone(context, milestone)["number"])
+    else:
+        in_milestone = "none" if no_milestone else None
     params: dict[str, Any] = {
         "state": state,
         "labels": ",".join(label_names) or None,
         "assignee": people.principal(assignee) if assignee else None,
         "author": people.principal(author) if author else None,
         "mention": people.principal(mention) if mention else None,
-        "milestone": _milestone_filter(context, milestone) if milestone else None,
-        "no_milestone": "true" if no_milestone else None,
+        "milestone": in_milestone,
     }
     items = paging.list_items(context.client, context.path("issues"), params, limit=limit)
     if selection.active:

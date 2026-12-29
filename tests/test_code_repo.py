@@ -456,7 +456,7 @@ def test_import_wait_shows_phases_and_succeeds(code_env: CodeEnv, no_sleep: list
         _import_state("succeeded"),
     ):
         code_env.add("GET", f"{DETAIL}/import", json=state)
-    code_env.add("GET", DETAIL, json=git_repository(import_state="imported"))
+    code_env.add("GET", DETAIL, json=git_repository(import_state="done"))
 
     result = code_env.invoke(
         "repo", "create", "acme/widget", "--import-from", "https://h.test/a.git", "--wait"
@@ -581,13 +581,13 @@ def test_create_conflict_passes_the_server_code_through(code_env: CodeEnv) -> No
         "POST",
         REPOS,
         status=409,
-        json=error("GitRepositoryNameTaken", "acme/widget already exists."),
+        json=error("NameConflict", "acme/widget already exists."),
     )
 
     result = code_env.invoke("repo", "create", "acme/widget", root_json=True)
 
     assert result.exit_code == 1
-    assert json.loads(result.stderr)["code"] == "GitRepositoryNameTaken"
+    assert json.loads(result.stderr)["code"] == "NameConflict"
 
 
 def test_create_needs_beta_access(code_env: CodeEnv) -> None:
@@ -771,7 +771,7 @@ def _file(name: str, text: str, **overrides: Any) -> dict[str, Any]:
 def test_view_shows_details_and_the_readme(code_env: CodeEnv) -> None:
     fork = git_repository(
         is_fork=True,
-        fork_state="copied",
+        fork_state="done",
         website="https://widget.example.test",
         parent={
             "default_branch": "main",
@@ -1469,10 +1469,10 @@ def _fork() -> dict[str, Any]:
 def _sync(status: str, **extra: Any) -> dict[str, Any]:
     return {
         "branch": "main",
-        "head_oid": "a" * 40,
+        "head_sha": "a" * 40,
         "parent_full_name": "acme/widget",
         "parent_branch": "main",
-        "parent_oid": "b" * 40,
+        "parent_sha": "b" * 40,
         "ahead_by": 0,
         "behind_by": 2,
         "status": status,
@@ -1488,7 +1488,7 @@ def test_sync_fast_forwards_a_behind_branch(code_env: CodeEnv) -> None:
     code_env.add(
         "POST",
         f"{DETAIL}/fork-sync",
-        match_json={"action": "fast_forward", "branch": "main", "expected_head_oid": "a" * 40},
+        match_json={"action": "fast_forward", "branch": "main", "expected_head_sha": "a" * 40},
         json=_sync("up_to_date"),
     )
 
@@ -1525,7 +1525,7 @@ def test_sync_diverged_needs_force(code_env: CodeEnv) -> None:
     code_env.add(
         "POST",
         f"{DETAIL}/fork-sync",
-        match_json={"action": "discard", "branch": "main", "expected_head_oid": "a" * 40},
+        match_json={"action": "discard", "branch": "main", "expected_head_sha": "a" * 40},
         json=_sync("up_to_date"),
     )
 

@@ -170,21 +170,14 @@ def test_create_of_a_taken_name_suggests_force(code_env: CodeEnv) -> None:
     code_env.add(
         "POST",
         f"{BASE}/labels",
-        status=422,
-        json=error(
-            "ValidationFailed",
-            "Validation failed",
-            {
-                "errors": [
-                    {"location": ["body", "name"], "message": "taken", "type": "label_name_taken"}
-                ]
-            },
-        ),
+        status=409,
+        json=error("NameConflict", "A label named 'bug' already exists."),
     )
 
     result = code_env.invoke("label", "create", "bug", "-R", "acme/widget", "-c", "ffffff")
 
     assert result.exit_code == 1
+    assert "A label named 'bug' already exists." in result.stderr
     assert "Pass --force" in result.stderr
 
 

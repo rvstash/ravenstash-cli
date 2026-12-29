@@ -419,7 +419,7 @@ def test_fork_and_clone_waits_for_the_copy(code_env: CodeEnv, no_sleep: None) ->
     code_env.resolve("acme/widget", repository=git_repository(clone_https_url=source_url))
     _personal_namespaces(code_env)
     code_env.add("POST", f"{DETAIL}/forks", json={"job": _job("queued"), "repository": _fork()})
-    code_env.add("GET", f"{REPOS}/{FORK_REF}/fork", json=_job("running", "copying_packs"))
+    code_env.add("GET", f"{REPOS}/{FORK_REF}/fork", json=_job("running", "copying"))
     code_env.add("GET", f"{REPOS}/{FORK_REF}/fork", json=_job("succeeded"))
     code_env.add(
         "GET", f"{REPOS}/{FORK_REF}", json=_fork(fork_state=None, clone_https_url=fork_url)
@@ -428,7 +428,7 @@ def test_fork_and_clone_waits_for_the_copy(code_env: CodeEnv, no_sleep: None) ->
     result = code_env.invoke("repo", "fork", "acme/widget", "--clone", "--", "--quiet")
 
     assert result.exit_code == 0, result.output
-    assert "Copying me/widget: copying_packs" in result.stderr
+    assert "Copying me/widget: copying" in result.stderr
     checkout = code_env.work / "widget"
     assert code_env.git("remote", "get-url", "upstream", cwd=checkout) == source_url
     assert code_env.git("remote", "get-url", "origin", cwd=checkout) == fork_url

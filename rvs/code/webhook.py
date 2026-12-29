@@ -120,7 +120,7 @@ def _session_hint(target: Target, *, conflict: str | None = None) -> Iterator[No
             )
         elif namespace and exc.status_code == 403:
             translated.hint = "Only the namespace's Admins manage its webhooks."
-        elif exc.status_code == 422 and discussion.has_error_type(exc, "webhook_limit"):
+        elif translated.code == errors.LIMIT_REACHED:
             translated.hint = (
                 f"Delete a webhook {target.full_name} no longer needs first "
                 f"(`{COMMAND} code webhook list`)."

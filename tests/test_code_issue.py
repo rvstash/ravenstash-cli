@@ -495,7 +495,7 @@ def test_list_sends_the_filters(code_env: CodeEnv) -> None:
             "assignee": "pr-alice",
             "author": "pr-bob",
             "mention": "pr-carol",
-            "milestone": "Later",
+            "milestone": "7",
             "limit": 5,
         },
         json=page([summary(3, state="closed")]),
@@ -510,26 +510,64 @@ def test_list_sends_the_filters(code_env: CodeEnv) -> None:
     assert result.stdout == "3\tCLOSED\tIssue 3\tbug\t2026-12-16T12:00:00Z\n"
 
 
-def test_list_without_milestone_and_by_milestone_title(code_env: CodeEnv) -> None:
+def test_list_without_milestone_and_by_milestone(code_env: CodeEnv) -> None:
     resolved(code_env)
     code_env.add(
         "GET",
         f"{BASE}/issues",
-        params={"state": "all", "no_milestone": "true", "limit": 30},
+        params={"state": "all", "milestone": "none", "limit": 30},
         json=page([]),
     )
     result = code_env.invoke("issue", "list", "-R", "acme/widget", "-s", "all", "--no-milestone")
     assert result.exit_code == 0, result.stderr
     assert "No issues match your search in acme/widget." in result.stderr
 
+    # A title or a number; the server takes the number, also of a closed milestone.
+    for given, number in (("V1", "1"), ("later", "7"), ("7", "7")):
+        resolved(code_env)
+        milestones(code_env)
+        code_env.add(
+            "GET",
+            f"{BASE}/issues",
+            params={"state": "open", "milestone": number, "limit": 30},
+            json=page([]),
+        )
+        assert code_env.invoke("issue", "list", "-R", "acme/widget", "-m", given).exit_code == 0
+
+
+@pytest.mark.parametrize("given", ["v9", "9", "none"])
+def test_list_by_a_milestone_that_does_not_exist_says_so(code_env: CodeEnv, given: str) -> None:
     resolved(code_env)
+    milestones(code_env)
+
+    result = code_env.invoke("issue", "list", "-R", "acme/widget", "-m", given)
+
+    assert result.exit_code == 1
+    assert f'No milestone "{given}" in acme/widget.' in result.stderr
+    assert "by its title or its number" in result.stderr
+
+
+def test_a_milestone_is_found_on_a_later_page(code_env: CodeEnv) -> None:
+    resolved(code_env)
+    first = page([{"number": 1, "title": "v1", "state": "open"}], next_cursor="next")
+    path = f"{BASE}/milestones"
+    code_env.add("GET", path, params={"state": "all", "limit": 100}, json=first)
+    code_env.add(
+        "GET",
+        path,
+        params={"state": "all", "limit": 100, "cursor": "next"},
+        json=page([{"number": 120, "title": "Winter", "state": "closed"}]),
+    )
     code_env.add(
         "GET",
         f"{BASE}/issues",
-        params={"state": "open", "milestone": "v1", "limit": 30},
+        params={"state": "open", "milestone": "120", "limit": 30},
         json=page([]),
     )
-    assert code_env.invoke("issue", "list", "-R", "acme/widget", "-m", "v1").exit_code == 0
+
+    result = code_env.invoke("issue", "list", "-R", "acme/widget", "-m", "winter")
+
+    assert result.exit_code == 0, result.stderr
 
 
 def test_list_with_no_issues_says_so(code_env: CodeEnv) -> None:

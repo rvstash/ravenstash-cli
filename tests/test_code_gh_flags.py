@@ -307,10 +307,10 @@ def test_delete_accepts_gh_cascading_fork_flag(code_env: CodeEnv) -> None:
 def _sync_status(status: str) -> dict[str, Any]:
     return {
         "branch": "main",
-        "head_oid": "a" * 40,
+        "head_sha": "a" * 40,
         "parent_full_name": "acme/widget",
         "parent_branch": "main",
-        "parent_oid": "b" * 40,
+        "parent_sha": "b" * 40,
         "ahead_by": 0,
         "behind_by": 0,
         "status": status,
@@ -470,12 +470,7 @@ def test_pr_list_by_assignee(code_env: CodeEnv) -> None:
         "GET",
         PULLS,
         any_params=True,
-        json=page(
-            [
-                pull_summary(9, assignees=[code_person("carol")], title="Not Bob's"),
-                pull_summary(7, assignees=[code_person("bob")]),
-            ]
-        ),
+        json=page([pull_summary(7, assignees=[code_person("bob")])]),
     )
 
     result = code_env.invoke("pr", "list", "-R", "acme/widget", "--assignee", "bob")
@@ -565,7 +560,7 @@ def test_pr_diff_exclude_with_local_commits(code_env: CodeEnv) -> None:
     base = code_env.git("rev-parse", "main", cwd=checkout)
     code_env.monkeypatch.chdir(checkout)
     code_env.resolve("acme/widget", params={"realm": "internal"})
-    add_pull(code_env, head_oid=head, merge_base_oid=base)
+    add_pull(code_env, head_sha=head, merge_base_sha=base)
 
     result = code_env.invoke("pr", "diff", "7", "--exclude", "*.yml")
 
@@ -750,7 +745,7 @@ def _pull_served(code_env: CodeEnv) -> tuple[Path, str]:
 def test_checkout_into_a_worktree_leaves_the_current_one(code_env: CodeEnv) -> None:
     checkout, head = _pull_served(code_env)
     code_env.resolve("acme/widget", params={"realm": "internal"})
-    add_pull(code_env, head_oid=head)
+    add_pull(code_env, head_sha=head)
     worktree = code_env.work / "review-7"
 
     result = code_env.invoke("pr", "checkout", "7", "--worktree", str(worktree))
@@ -765,7 +760,7 @@ def test_checkout_into_a_worktree_leaves_the_current_one(code_env: CodeEnv) -> N
 def test_checkout_into_a_detached_worktree(code_env: CodeEnv) -> None:
     _, head = _pull_served(code_env)
     code_env.resolve("acme/widget", params={"realm": "internal"})
-    add_pull(code_env, head_oid=head)
+    add_pull(code_env, head_sha=head)
     worktree = code_env.work / "detached"
 
     result = code_env.invoke("pr", "checkout", "7", "--worktree", str(worktree), "--detach")

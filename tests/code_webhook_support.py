@@ -16,7 +16,7 @@ def hook(number: int = 1, **overrides: Any) -> dict[str, Any]:
         "disabled_reason": None,
         "consecutive_failures": 0,
         "last_delivery_at": "2026-12-17T10:00:00Z",
-        "last_outcome": "success",
+        "last_outcome": "succeeded",
         "payload_version": 1,
         "secret_set": True,
         "created_at": "2026-12-01T10:00:00Z",

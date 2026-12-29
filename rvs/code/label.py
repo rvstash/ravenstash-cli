@@ -101,7 +101,7 @@ def _create(context: RepoContext, payload: dict[str, Any]) -> dict[str, Any]:
         return context.client.post(context.path("labels"), json=payload).json()
     except ApiError as exc:
         translated = errors.from_api_error(exc)
-        if discussion.has_error_type(exc, "label_name_taken"):
+        if translated.code == errors.NAME_CONFLICT:
             translated.hint = "Pass --force to update its color and description."
         raise translated from exc
 

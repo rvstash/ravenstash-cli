@@ -1238,7 +1238,7 @@ def sync(
         json={
             "action": action,
             "branch": status["branch"],
-            "expected_head_oid": status["head_oid"],
+            "expected_head_sha": status["head_sha"],
         },
     ).json()
     if output.is_json():

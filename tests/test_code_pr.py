@@ -245,7 +245,7 @@ def test_list_prints_gh_columns(code_env: CodeEnv, terminal) -> None:
         "GET",
         PULLS,
         params={"state": "open", "limit": 30},
-        json=page([pull_summary(8, is_draft=True, title="Draft one"), pull_summary(7)]),
+        json=page([pull_summary(8, draft=True, title="Draft one"), pull_summary(7)]),
     )
 
     result = code_env.invoke("pr", "list", "-R", "acme/widget")
@@ -259,7 +259,7 @@ def test_list_prints_gh_columns(code_env: CodeEnv, terminal) -> None:
 
 def test_list_prints_ghs_cells_for_a_script(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
-    items = [pull_summary(8, is_draft=True, title="Draft one"), pull_summary(7, state="merged")]
+    items = [pull_summary(8, draft=True, title="Draft one"), pull_summary(7, state="merged")]
     code_env.add("GET", PULLS, params={"state": "all", "limit": 30}, json=page(items))
 
     result = code_env.invoke("pr", "list", "-R", "acme/widget", "-s", "all")
@@ -492,7 +492,7 @@ def test_view_of_a_merged_fork_pull_request(code_env: CodeEnv) -> None:
 
 def test_view_with_comments_shows_the_conversation_in_order(code_env: CodeEnv) -> None:
     code_env.resolve("acme/widget")
-    add_pull(code_env, is_draft=True)
+    add_pull(code_env, draft=True)
     code_env.add(
         "GET",
         f"{PULLS}/7/comments",
@@ -656,7 +656,7 @@ def _view_routes(code_env: CodeEnv) -> None:
                 {
                     "author": code_person("carol"),
                     "body": "Hmm",
-                    "commit_oid": HEAD_OID,
+                    "commit_sha": HEAD_OID,
                     "dismissed": False,
                     "id": "rv1",
                     "state": "changes_requested",
@@ -665,7 +665,7 @@ def _view_routes(code_env: CodeEnv) -> None:
                 {
                     "author": code_person("dave"),
                     "body": "",
-                    "commit_oid": HEAD_OID,
+                    "commit_sha": HEAD_OID,
                     "dismissed": True,
                     "id": "rv2",
                     "state": "approved",
@@ -674,7 +674,7 @@ def _view_routes(code_env: CodeEnv) -> None:
                 {
                     "author": code_person("carol"),
                     "body": "Now fine",
-                    "commit_oid": HEAD_OID,
+                    "commit_sha": HEAD_OID,
                     "dismissed": False,
                     "id": "rv3",
                     "state": "approved",
@@ -836,7 +836,7 @@ def test_fork_fields_follow_gh(code_env: CodeEnv) -> None:
     ("status", "expected"),
     [
         (None, "UNKNOWN"),
-        ({"is_draft": True}, "DRAFT"),
+        ({"draft": True}, "DRAFT"),
         ({"blockers": ["conflicts"]}, "DIRTY"),
         ({"mergeable": "unknown", "blockers": []}, "UNKNOWN"),
         ({"mergeable": "clean", "blockers": ["closed"]}, "BLOCKED"),
@@ -870,7 +870,7 @@ def test_field_mappings_for_sparse_objects() -> None:
     assert pulls.PULL_FIELDS.project({"lock": {"reason": "spam"}}, ("activeLockReason",)) == {
         "activeLockReason": "SPAM"
     }
-    assert pulls.PULL_FIELDS.project({"merge_commit_oid": "c" * 40}, ("mergeCommit",)) == {
+    assert pulls.PULL_FIELDS.project({"merge_commit_sha": "c" * 40}, ("mergeCommit",)) == {
         "mergeCommit": {"oid": "c" * 40}
     }
 

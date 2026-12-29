@@ -41,7 +41,7 @@ def test_list_prints_a_table(code_env: CodeEnv, terminal) -> None:
     rows = result.stdout.splitlines()
     first = next(row for row in rows if "hooks/1" in row)
     assert "push, pull_request" in first and "yes" in first
-    assert "success about 2 hours ago" in first
+    assert "succeeded about 2 hours ago" in first
     assert " no" in next(row for row in rows if "hooks/2" in row)
 
 

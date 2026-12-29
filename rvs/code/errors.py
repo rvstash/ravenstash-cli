@@ -44,6 +44,9 @@ VALIDATION_FAILED = "ValidationFailed"
 AMBIGUOUS_REPOSITORY = "AmbiguousRepository"
 FEATURE_NOT_ENABLED = "FeatureNotEnabled"
 RATE_LIMITED = "RateLimited"
+NAME_CONFLICT = "NameConflict"
+LIMIT_REACHED = "LimitReached"
+OUTCOME_UNKNOWN = "OutcomeUnknown"
 CONNECTION_FAILED = "ConnectionFailed"
 INVALID_RESPONSE = "InvalidResponse"
 GIT_NOT_FOUND = "GitNotFound"
@@ -177,6 +180,13 @@ def from_api_error(exc: ApiError, *, not_found_hint: str | None = None) -> CodeE
         )
     if status == 422 and server_code in {None, VALIDATION_FAILED}:
         return CodeError(message, code=VALIDATION_FAILED, **common)
+    if server_code == OUTCOME_UNKNOWN:
+        return CodeError(
+            "Ravenstash got no confirmation of the change: it may have been made.",
+            code=OUTCOME_UNKNOWN,
+            hint="Look whether it was made before you run the command again.",
+            **common,
+        )
     return CodeError(message, code=server_code or f"HTTP{status}", **common)
 
 

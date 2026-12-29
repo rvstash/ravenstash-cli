@@ -55,7 +55,7 @@ def review_comment(value: dict[str, Any]) -> dict[str, Any]:
     return {
         "author": fields.person(value.get("author")),
         "body": value.get("body"),
-        "commit": {"oid": value.get("commit_oid")},
+        "commit": {"oid": value.get("commit_sha")},
         "createdAt": fields.moment(value.get("created_at")),
         "diffSide": _SIDES.get(str(side), fields.upper(side)),
         "id": value.get("id"),
@@ -64,7 +64,7 @@ def review_comment(value: dict[str, Any]) -> dict[str, Any]:
         "isResolved": bool(value.get("resolved")),
         "lastEditedAt": fields.moment(value.get("edited_at")),
         "line": value.get("line"),
-        "originalCommit": {"oid": value.get("original_commit_oid")},
+        "originalCommit": {"oid": value.get("original_commit_sha")},
         "originalLine": value.get("original_line"),
         "originalStartLine": value.get("original_start_line"),
         "path": value.get("path"),
@@ -172,7 +172,7 @@ def review_view(
     )
     pairs: dict[str, Any] = {
         "state": state,
-        "commit": str(review.get("commit_oid") or "")[:12] or None,
+        "commit": str(review.get("commit_sha") or "")[:12] or None,
         "line comments": review.get("comments_count"),
     }
     if review.get("dismissed"):
@@ -316,7 +316,7 @@ def comment_view(
     )
     pairs: dict[str, Any] = {
         "side": "base" if comment.get("side") == "base" else "head",
-        "commit": str(comment.get("commit_oid") or "")[:12] or None,
+        "commit": str(comment.get("commit_sha") or "")[:12] or None,
         "thread": comment.get("thread_id"),
         "review": comment.get("review_id") or "none (a reply posted on its own)",
         "state": ", ".join(_flags(comment)) or None,
@@ -330,7 +330,7 @@ def comment_view(
             if original_start is not None and original_start != original_line
             else f"{original_line}"
         )
-        commit = str(comment.get("original_commit_oid") or "")[:12]
+        commit = str(comment.get("original_commit_sha") or "")[:12]
         pairs["written on"] = f"line {lines} at {commit}"
     output.kv(pairs)
     print_line()
