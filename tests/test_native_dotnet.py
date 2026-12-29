@@ -340,8 +340,9 @@ def test_a_configuration_that_is_no_xml_stops_the_run(tmp_path, project, capsys)
     file = _configure(project, "<config>")
     with pytest.raises(SystemExit):
         Run(tmp_path, "restore")
-    said = "".join(_said(capsys).split())
-    assert f"{file}isnotvalidXML" in said
+    said = "".join(_said(capsys).split()).lower()
+    # Where letter case does not matter, the file is found by another of its names.
+    assert f"{file}isnotvalidxml".lower() in said
 
 
 @pytest.mark.parametrize(

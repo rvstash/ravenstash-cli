@@ -1,7 +1,8 @@
 """`rvs art audit` for Composer: the lock file, installed packages, and accounts without it."""
 
 import json
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 from rvs.artifacts.audit import composer, inputs, sbom
@@ -18,10 +19,6 @@ from test_audit_command import (
     _use,
     project,  # noqa: F401
 )
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 _SELECTION = _NPM_SELECTION.replace("npm", "composer")
@@ -376,7 +373,8 @@ def test_a_folder_with_nothing_to_audit_names_composer_only_for_its_projects(
     _write(project / "api" / "composer.lock", {})
     message = _flat(_invoke("art", "audit").stderr)
     assert "no npm, pypi, or composer lockfile" in message
-    assert "api/composer.lock, web/package-lock.json" in message
+    below = (Path("api", "composer.lock"), Path("web", "package-lock.json"))
+    assert ", ".join(map(str, below)) in message
     message = _flat(_invoke("art", "audit", "--format", "npm").stderr)
     assert "no npm lockfile" in message
     assert "composer" not in message
