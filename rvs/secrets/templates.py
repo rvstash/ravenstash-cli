@@ -141,7 +141,7 @@ def check(key: str, text: str) -> None:
         raise SecretsError(
             f"{key} holds more than {MAX_REFERENCES} references, the limit for one template.",
             code=LIMIT_EXCEEDED,
-            details={"limit": "references_per_value"},
+            details={"name": "references_per_value", "limit": MAX_REFERENCES},
         ) from None
 
 

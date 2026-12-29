@@ -15,6 +15,7 @@ from rvs.secrets.errors import (
     describe_api_error,
     fail,
     invalid_response,
+    limit_of,
     linked_environment_protected,
     reported,
 )
@@ -385,7 +386,7 @@ def test_a_protected_link_steers_to_the_flag() -> None:
 
 def test_conflicts_have_their_own_copy() -> None:
     assert describe(
-        error(409, "KeyCaseConflict", stored_key="DB_HOST"),
+        error(409, "KeyCaseConflict", conflicts=[{"key": "db_host", "stored_key": "DB_HOST"}]),
         environment="dev",
         path="/",
         key="db_host",
@@ -393,9 +394,7 @@ def test_conflicts_have_their_own_copy() -> None:
         "A secret named DB_HOST already exists at dev:/ (you typed db_host). "
         "Run again with --yes to update DB_HOST; it keeps its name."
     )
-    assert "DB_HOST" in describe(
-        error(409, "KeyCaseConflict", conflicts=[{"key": "db_host", "stored_key": "DB_HOST"}])
-    )
+    assert "DB_HOST" in describe(error(409, "KeyCaseConflict", stored_key="DB_HOST"))
     assert describe(error(409, "RevisionConflict", current_revision=4)) == (
         "The environment changed after the preview; run the command again."
     )
@@ -438,19 +437,47 @@ def test_a_refused_revert_lists_the_changed_keys() -> None:
     assert describe(exc) == "Some items changed after that change set, so the revert was refused."
 
 
+@pytest.mark.parametrize(
+    ("details", "expected"),
+    [
+        ({"name": "listing_keys", "limit": 5000, "used": 5000}, ("listing_keys", 5000)),
+        ({"name": "listing_keys"}, ("listing_keys", None)),
+        # The earlier form.
+        ({"limit": "listing_keys", "maximum": 5000}, ("listing_keys", 5000)),
+        ({"limit": "listing_keys"}, ("listing_keys", None)),
+        ({"name": 7, "limit": True}, (None, None)),
+        ({}, (None, None)),
+    ],
+)
+def test_a_limit_is_read_in_both_forms(details: dict, expected: tuple) -> None:
+    assert limit_of(details) == expected
+
+
 def test_limits_validation_and_reused_keys() -> None:
     assert describe(error(413, "RequestTooLarge")) == (
         "The request is larger than the 1 MiB request limit."
     )
-    assert describe(error(422, "LimitExceeded", limit="bundle_entries")) == (
+    assert describe(error(422, "LimitExceeded", name="bundle_entries")) == (
         "The request exceeds a server limit (bundle_entries)."
     )
-    assert describe(error(422, "LimitExceeded", limit="bundle_entries", maximum=5000)) == (
+    assert describe(error(422, "LimitExceeded", name="bundle_entries", limit=5000)) == (
         "The request exceeds a server limit (bundle_entries: at most 5,000 secrets in one "
         "read). Narrow --path or --key, or drop --recursive."
     )
-    assert describe(error(422, "LimitExceeded", limit="new_limit", maximum=7)) == (
+    assert describe(error(422, "LimitExceeded", name="new_limit", limit=7)) == (
         "The request exceeds a server limit (new_limit: at most 7)."
+    )
+    assert describe(
+        error(409, "LimitReached", name="secrets_per_folder", limit=2000, used=2000)
+    ) == (
+        "There is no room for more (secrets_per_folder: at most 2,000, 2,000 now). "
+        "Remove something first."
+    )
+    assert describe(error(409, "LimitReached", name="new_limit")) == (
+        "There is no room for more (new_limit). Remove something first."
+    )
+    assert describe(error(409, "LimitReached")) == (
+        "There is no room for more. Remove something first."
     )
     validation = error(
         422,

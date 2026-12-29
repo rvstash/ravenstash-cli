@@ -1280,14 +1280,14 @@ def describe(status: int, code: str, *, key: str | None = None, **details: objec
             422,
             "LimitExceeded",
             None,
-            {"limit": "includes_per_folder", "ordinals": [0]},
+            {"name": "includes_per_folder", "limit": 20, "ordinals": [0]},
             "A folder includes at most 20 other folders.",
         ),
         (
             409,
             "ReferenceExpansionTooLarge",
             None,
-            {"limit": "expanded_value_bytes"},
+            {"name": "expanded_value_bytes", "limit": 1_048_576},
             "Expanding this selection exceeds the 1 MiB expanded-value limit. Narrow --path, or "
             "use --no-expand.",
         ),

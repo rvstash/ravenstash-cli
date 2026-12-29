@@ -36,6 +36,7 @@ from .errors import (
     ErrorContext,
     SecretsError,
     invalid_response,
+    limit_of,
     usage_error,
 )
 from .writers import is_terminal
@@ -393,7 +394,7 @@ def item_reason(item: dict[str, Any]) -> str:
     """Why the preview refused an item, never a value.
 
     A validation problem names what failed (its ``reason`` or ``type``, such
-    as ``path``); any other problem its code, with its reason.
+    as ``path``); any other problem its code, with its reason or its limit.
     """
     if status(item) == MISSING:
         return MISSING
@@ -405,7 +406,8 @@ def item_reason(item: dict[str, Any]) -> str:
     )
     if code is None or code == VALIDATION_FAILED:
         return reason or kind or code or str(outcome(item) or REJECTED)
-    return f"{code} ({reason})" if reason else code
+    detail = reason or limit_of(found)[0]
+    return f"{code} ({detail})" if detail else code
 
 
 def _problem_code(problems: Sequence[dict[str, Any]]) -> str:

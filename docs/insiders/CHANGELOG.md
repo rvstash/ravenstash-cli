@@ -70,6 +70,7 @@ leaves `CHANGELOG.md` exactly as `main` has it.
 
 ### Changed
 
+- `rvs secrets`: when a folder, an environment, or a list is full (409 `LimitReached`), the message names the limit, its number, and how many there are.
 - Times in `--json` output of `rvs code` are in UTC with whole seconds, as in `gh`. Before, some had fractions of a second, and those of commits had the offset that git wrote. A script that compares them as text may need a change.
 - `rvs code tag list` shows "protected" in a column of its own, `INFO`, and no longer after the name of the tag.
 - `rvs code release download` refuses a file with the name of Git's own folder, such as `.git`.

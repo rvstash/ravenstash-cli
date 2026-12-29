@@ -389,7 +389,7 @@ def _ambiguous(context: ErrorContext, details: dict[str, Any]) -> str:
 
 
 def stored_key(details: object) -> str | None:
-    """The stored name of a ``KeyCaseConflict``: its own, else its first conflict's."""
+    """The stored name of a ``KeyCaseConflict``: its first conflict's, or a dry run's own."""
     if not isinstance(details, dict):
         return None
     stored = details.get("stored_key")
@@ -440,16 +440,13 @@ def _duplicate_key(details: dict[str, Any]) -> str:
 COMPOSITION_DISABLED_REASON = "composition_disabled"
 COMPOSITION_NOT_ENABLED_MESSAGE = "Templates and includes are not enabled on this server yet."
 REFERENCE_DEPTH_LIMIT = 10
-_COMPOSITION_LIMITS = {
-    "references_per_value": "A template holds at most 100 references.",
-    "includes_per_folder": "A folder includes at most 20 other folders.",
-}
 _EXPANSION_LIMITS = {
     "reference_resolutions": "1,000-reference",
     "expansion_bytes": "10 MiB processing",
     "expanded_value_bytes": "1 MiB expanded-value",
 }
 _LISTED_LINKS = 20
+_LIMIT_CODES = frozenset({"LimitExceeded", "LimitReached"})
 _LIMIT_LABELS = {
     "bundle_entries": "secrets in one read",
     "bundle_value_bytes": "bytes of values in one read",
@@ -612,15 +609,15 @@ def composition_message(
         name = template if template and not reading else "A template in this selection"
         return f"{name} is more than {REFERENCE_DEPTH_LIMIT} references deep."
     if code == "ReferenceExpansionTooLarge":
-        limit = details.get("limit")
-        label = _EXPANSION_LIMITS.get(limit, limit) if isinstance(limit, str) else None
+        name, _ = limit_of(details)
+        label = _EXPANSION_LIMITS.get(name, name) if name else None
         which = f"the {label} limit" if label else "a size limit"
         return f"Expanding this selection exceeds {which}. Narrow --path, or use --no-expand."
     if code in {"ReferenceCrossesProtection", "IncludeCrossesProtection"}:
         return _crossing(context, details, reading=reading)
     if code == "IncludeInvalid":
         return _include_invalid(context, details, reading=reading)
-    if code == "LimitExceeded":
+    if code in _LIMIT_CODES:
         return _composition_limit(details)
     if code == VALIDATION_FAILED and details.get("reason") == COMPOSITION_DISABLED_REASON:
         return COMPOSITION_NOT_ENABLED_MESSAGE
@@ -629,35 +626,53 @@ def composition_message(
     return None
 
 
-def _maximum(details: dict[str, Any]) -> int | None:
-    maximum = details.get("maximum")
-    if isinstance(maximum, int) and not isinstance(maximum, bool) and maximum >= 0:
-        return maximum
-    return None
+def _count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def limit_of(details: dict[str, Any]) -> tuple[str | None, int | None]:
+    """The identifier and the number of the limit an error is about, each when it is sent.
+
+    They are ``name`` and ``limit``. An earlier service sends the identifier as
+    ``limit`` and the number as ``maximum``.
+    """
+    name, number = details.get("name"), details.get("limit")
+    if isinstance(number, str):
+        name, number = number, details.get("maximum")
+    return (name if isinstance(name, str) and name else None), _count(number)
 
 
 def _composition_limit(details: dict[str, Any]) -> str | None:
     """A template's or a folder's limit, with the number the service sent."""
-    limit, maximum = details.get("limit"), _maximum(details)
-    if limit == "references_per_value":
-        return f"A template holds at most {maximum if maximum is not None else 100} references."
-    if limit == "includes_per_folder":
-        return f"A folder includes at most {maximum if maximum is not None else 20} other folders."
+    name, number = limit_of(details)
+    if name == "references_per_value":
+        return f"A template holds at most {number if number is not None else 100} references."
+    if name == "includes_per_folder":
+        return f"A folder includes at most {number if number is not None else 20} other folders."
     return None
 
 
 def _limit_exceeded(details: dict[str, Any]) -> str:
     """``LimitExceeded``: which limit, and its number when the service sends it."""
-    limit, maximum = details.get("limit"), _maximum(details)
-    named = limit if isinstance(limit, str) and limit else None
-    if named is None:
+    name, number = limit_of(details)
+    if name is None:
         return "The request exceeds a server limit."
-    if maximum is None:
-        return f"The request exceeds a server limit ({named})."
-    label = _LIMIT_LABELS.get(named)
-    at_most = f"at most {maximum:,} {label}" if label else f"at most {maximum:,}"
-    narrow = " Narrow --path or --key, or drop --recursive." if named in _LIMIT_LABELS else ""
-    return f"The request exceeds a server limit ({named}: {at_most}).{narrow}"
+    if number is None:
+        return f"The request exceeds a server limit ({name})."
+    label = _LIMIT_LABELS.get(name)
+    at_most = f"at most {number:,} {label}" if label else f"at most {number:,}"
+    narrow = " Narrow --path or --key, or drop --recursive." if name in _LIMIT_LABELS else ""
+    return f"The request exceeds a server limit ({name}: {at_most}).{narrow}"
+
+
+def _limit_reached(details: dict[str, Any]) -> str:
+    """``LimitReached``: what is stored fills a limit, until something is removed."""
+    name, number = limit_of(details)
+    used = _count(details.get("used"))
+    counts = [f"at most {number:,}"] if number is not None else []
+    counts += [f"{used:,} now"] if used is not None else []
+    said = ": ".join(part for part in (name, ", ".join(counts)) if part)
+    return f"There is no room for more{f' ({said})' if said else ''}. Remove something first."
 
 
 def composition_not_enabled() -> SecretsError:
@@ -793,6 +808,8 @@ def describe_api_error(exc: ApiError, context: ErrorContext) -> str:
         return _TOO_LARGE
     if code == "LimitExceeded":
         return _limit_exceeded(details)
+    if code == "LimitReached":
+        return _limit_reached(details)
     if code == VALIDATION_FAILED:
         return _validation(details)
     if code == INVALID_CURSOR:

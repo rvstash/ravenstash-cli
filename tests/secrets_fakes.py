@@ -228,7 +228,7 @@ def public_item(item: dict[str, Any]) -> dict[str, Any]:
         }
         if result == "missing":
             problem["reason"] = "item_target_missing"
-        for name in ("reason", "type", "stored_key", "limit", "maximum", "targets", "cycle"):
+        for name in ("reason", "type", "stored_key", "name", "limit", "used", "targets", "cycle"):
             if item.get(name) is not None:
                 problem[name] = item[name]
         for name in ("links", "environment_refs", "dependents", "dependents_count"):
