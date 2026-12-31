@@ -93,4 +93,5 @@ leaves `CHANGELOG.md` exactly as `main` has it.
 
 ### Fixed
 
+- `--account` counts again in `rvs art usage`, `repo list`, `repo show`, `repo upstream list`, and every `rvs art package` and `rvs art package tag` command. They ignored it and used the selected account.
 - `rvs art native init` keeps the line endings of the files it changes. It rewrote a file with Windows line endings, such as `package-lock.json`, with Unix ones in every line.

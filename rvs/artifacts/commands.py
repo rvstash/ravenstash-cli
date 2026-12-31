@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, cast
 
 import click
 import typer
+from typer._click.globals import get_current_context
 
 from .. import config as cfg_mod
 from .. import output
@@ -411,7 +412,9 @@ def _selected_account_handle(
 
 
 def _root_package_options() -> dict[str, str | None]:
-    context = click.get_current_context(silent=True)
+    # typer runs commands on its own copy of click, so the context of the `click`
+    # package is always empty here.
+    context = get_current_context(silent=True)
     if context is None:
         return {}
     params = context.params
