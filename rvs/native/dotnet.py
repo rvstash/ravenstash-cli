@@ -279,15 +279,12 @@ class Dotnet(NativeAdapter):
         return Path.cwd()
 
     def pin_source(self, argv: list[str]) -> PinSource | None:
-        """The first address of a target in the nearest `nuget.config` that has one."""
         own = _own_configuration(argv)
-        start = self.project_dir(argv)
-        for path in [Path(own)] if own else nearest_named_files(CONFIG_NAMES, start):
-            found = file_package_sources(path)
-            source = source_of_targets("nuget", path, found.addresses)
-            if source is not None or found.clears:
-                return source
-        return None
+        return _first_target([Path(own)]) if own else super().pin_source(argv)
+
+    def project_source(self, directory: Path) -> PinSource | None:
+        """The first address of a target in the nearest `nuget.config` that has one."""
+        return _first_target(nearest_named_files(CONFIG_NAMES, directory))
 
     def extra_source_files(self, argv: list[str], base: Path) -> list[Path]:
         del argv
@@ -596,6 +593,15 @@ def _nuget_version(command: list[str]) -> tuple[int, int]:
         return (0, 0)
     found = re.search(r"(\d+)\.(\d+)\.\d+", completed.stdout)
     return (int(found[1]), int(found[2])) if found else (0, 0)
+
+
+def _first_target(files: list[Path]) -> PinSource | None:
+    for path in files:
+        found = file_package_sources(path)
+        source = source_of_targets("nuget", path, found.addresses)
+        if source is not None or found.clears:
+            return source
+    return None
 
 
 def _configuration_files(start: Path, env: Mapping[str, str]) -> list[Path]:

@@ -70,6 +70,8 @@ leaves `CHANGELOG.md` exactly as `main` has it.
 
 ### Changed
 
+- **Breaking:** `rvs art audit` audits a project against the target it pins with `rvs art native init`, before your `rvs art select` choice; `--target` still comes first. It is the target that `rvs npm`, `rvs uv`, and the other wrappers install from. A pinned project needs no selection, and an audit stops with exit status 2 when the pinned target cannot be read. An SBOM takes no pin.
+- **Breaking:** `rvs --json art audit` prints one result for each format and target, so a format has several when `--recursive` or several paths find projects with different targets. The new `target_source` is `option`, `pin`, or `selection`.
 - `rvs secrets`: when a folder, an environment, or a list is full (409 `LimitReached`), the message names the limit, its number, and how many there are.
 - Times in `--json` output of `rvs code` are in UTC with whole seconds, as in `gh`. Before, some had fractions of a second, and those of commits had the offset that git wrote. A script that compares them as text may need a change.
 - `rvs code tag list` shows "protected" in a column of its own, `INFO`, and no longer after the name of the tag.

@@ -334,8 +334,8 @@ class Npm(NativeAdapter):
         del env
         return npm_named_registries(self.grammar, argv, self.project_dir(argv))
 
-    def pin_source(self, argv: list[str]) -> PinSource | None:
-        return npm_pin_source(self.project_dir(argv))
+    def project_source(self, directory: Path) -> PinSource | None:
+        return npm_pin_source(directory)
 
     def project_dir(self, argv: list[str]) -> Path:
         return Path(arg_value(argv, "--prefix") or Path.cwd()).resolve()

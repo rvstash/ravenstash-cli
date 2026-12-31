@@ -226,13 +226,13 @@ class Cargo(NativeAdapter):
         del argv
         return [_home(env) / name for name in _CONFIG_NAMES]
 
-    def pin_source(self, argv: list[str]) -> PinSource | None:
+    def project_source(self, directory: Path) -> PinSource | None:
         """The registry that a file of the project puts in the place of crates.io."""
         names = tuple(f".cargo/{name}" for name in _CONFIG_NAMES)
         home = _home(os.environ).resolve()
         found = [
             (path, data)
-            for path in nearest_named_files(names, self.project_dir(argv))
+            for path in nearest_named_files(names, directory)
             # A CI job may have Cargo's home in the project, where it is the project's file too.
             if path.resolve().parent != home or (home.parent / "Cargo.toml").is_file()
             for data in _read_configuration(path, set())

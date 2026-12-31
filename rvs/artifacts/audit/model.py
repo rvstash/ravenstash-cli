@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Iterable, Mapping
+    from pathlib import Path
 
 
 AuditFormat = Literal["npm", "pypi", "cargo", "nuget", "go", "composer"]
@@ -58,6 +59,8 @@ class ReadResult:
     # Dependencies without a pinned version, such as `requests>=2` in requirements.txt.
     not_pinned: list[Skipped] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # The folder of the project it was read in; an SBOM belongs to none.
+    folder: Path | None = None
 
 
 def classify_scopes[Node: Hashable](

@@ -1,14 +1,17 @@
 """`rvs art audit [PATH ...]`."""
 
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, cast
 
 import typer
 
+from ... import config as cfg_mod
 from ... import output
 from ...account.commands import ensure_active_account, resolve_account
 from ...client import ApiClient
+from ...native.pin import display_path, selection_is_pin
 from ..formats import OPTIONAL_FORMATS, joined
 from . import inputs as inputs_mod
 from .model import AUDIT_FORMATS, AuditFormat, ReaderError
@@ -24,15 +27,19 @@ from .sbom import read_cyclonedx
 from .service import (
     has_format,
     merge_packages,
+    project_pin,
     repositories_with,
-    resolve_targets,
+    resolve_option,
+    resolve_pin,
+    resolve_selection,
     run_audits,
 )
 
 
 if TYPE_CHECKING:
+    from ...native.pin import ProjectPin
     from .model import ReadResult
-    from .service import LaneTarget
+    from .service import LaneTarget, TargetChoice
 
 
 _OMIT_CHOICES = ("dev", "optional")
@@ -48,7 +55,7 @@ def audit(
         None,
         "--target",
         "-t",
-        help="Repository to audit every format against, or mirror for its own format, instead of the `rvs art select` choices.",
+        help="Repository to audit every format against, or mirror for its own format, instead of the target the project pins or the `rvs art select` choice.",
     ),
     kinds: list[str] | None = typer.Option(
         None,
@@ -94,9 +101,11 @@ def audit(
     ),
     profile: str | None = typer.Option(None, "--profile", "-p"),
 ) -> None:
-    """Audit the dependencies of a project against the selected repositories.
+    """Audit the dependencies of a project against the repositories it installs from.
 
     Reads npm, PyPI, Cargo, NuGet, Go, and Composer projects.
+
+    The target of a format is --target, else the one the project pins (`rvs art native init`), else your `rvs art select` choice.
 
     Reads lockfiles, installed packages, or a CycloneDX SBOM and sends only package names and versions.
 
@@ -157,18 +166,28 @@ def audit(
         kind for kind, value in found.items() if kind in OPTIONAL_FORMATS and not value.requested
     }
     if discovered or any(report.packages for report in reports):
-        unused = _audit(reports, discovered, target=target, account=account, profile=profile)
-        for kind, known in unused.items():
-            count = sum(_listed(result) for result in found[kind].results)
+        reports, unused = _audit(
+            found,
+            discovered,
+            omitted_kinds,
+            target=target,
+            account=account,
+            profile=profile,
+            sbom=sbom is not None,
+        )
+        for item in unused:
+            count = sum(_listed(result) for result in item.inputs.results)
             # An SBOM's components of any format that is not audited are counted.
-            if count and (known or sbom is not None):
-                not_audited[kind] += count
-            if known:
-                for error in found[kind].errors:
-                    output.note(f"{kind} was not audited: {error}")
-        reports = [report for report in reports if report.format not in unused]
+            if count and (item.known or sbom is not None):
+                not_audited[item.format] += count
+            if item.known:
+                for error in item.inputs.errors:
+                    output.note(f"{item.format} was not audited: {error}")
         if not reports:
-            others: tuple[AuditFormat, ...] = tuple(kind for kind in formats if kind not in unused)
+            left_out = {item.format for item in unused}
+            others: tuple[AuditFormat, ...] = tuple(
+                kind for kind in formats if kind not in left_out
+            )
             _nothing_to_audit(sbom or roots, others, not_audited)
     status = exit_status(reports, fail_on)
     render(reports, not_audited=not_audited, status=status)
@@ -225,31 +244,60 @@ def _format_report(
     )
 
 
+@dataclass
+class _Part:
+    """The inputs of one format whose projects pin the same target, or none."""
+
+    format: AuditFormat
+    pin: ProjectPin | None
+    inputs: inputs_mod.FormatInputs
+    choice: TargetChoice | None = None
+
+
+@dataclass
+class _Unused:
+    """Inputs of a format that says nothing about this account."""
+
+    format: AuditFormat
+    inputs: inputs_mod.FormatInputs
+    # Whether the account has the format at all: without it, the audit is the same as if the
+    # format did not exist.
+    known: bool
+
+
 def _audit(
-    reports: list[FormatReport],
+    found: dict[AuditFormat, inputs_mod.FormatInputs],
     discovered: set[AuditFormat],
+    omitted_kinds: frozenset[str],
     *,
     target: str | None,
     account: str | None,
     profile: str | None,
-) -> dict[AuditFormat, bool]:
-    """Fill in *reports*, and return the formats that say nothing about this account.
+    sbom: bool,
+) -> tuple[list[FormatReport], list[_Unused]]:
+    """Audit every input against its target: one report for each format and target.
 
     Not every account has every format. One that was only *discovered* in the project fails
-    nobody's audit while the account has no repository of it. The value is whether the account
-    has the format at all: without it, the audit is the same as if the format did not exist.
+    nobody's audit while the project names no target and the account has no repository of it.
     """
-    pending = [report for report in reports if report.packages or report.format in discovered]
     try:
         account_ref = str(resolve_account(account, profile)["ref"]) if account else None
         profile_name, selected = ensure_active_account(profile, account_ref)
         client = ApiClient.from_profile(profile_name)
-        targets, errors = resolve_targets(
+        parts = [
+            _Part(kind, pin, inputs)
+            for kind, value in found.items()
+            for pin, inputs in _by_pin(kind, value, profile_name)
+        ]
+        unused = _choose_targets(
             client,
+            parts,
+            discovered,
+            omitted_kinds,
             profile_name=profile_name,
             account_ref=selected.account_ref,
-            formats=[report.format for report in pending],
             target=target,
+            sbom=sbom,
         )
     except SystemExit as exc:
         # Sign-in, account, and --target problems stop the audit before it
@@ -257,39 +305,140 @@ def _audit(
         if exc.code == 1:
             raise SystemExit(EXIT_INCOMPLETE) from exc
         raise
-    lanes: list[tuple[AuditFormat, LaneTarget, list]] = []
-    unused: dict[AuditFormat, bool] = {}
-    for report in pending:
-        if (
-            report.format in errors
-            and report.format in discovered
-            and not repositories_with(client, selected.account_ref, report.format)
-        ):
-            known = has_format(client, selected.account_ref, report.format)
-            if not known or len(reports) > 1:
-                unused[report.format] = known
-                continue
-        if not report.packages:
+    left_out = {id(item.inputs) for item in unused}
+    reports: list[FormatReport] = []
+    lanes: list[tuple[FormatReport, LaneTarget]] = []
+    for part in _merged([part for part in parts if id(part.inputs) not in left_out]):
+        report = _format_report(part.format, part.inputs, omitted_kinds)
+        reports.append(report)
+        if part.choice is None or not report.packages:
             continue
-        report.target = targets.get(report.format)
-        if report.format in errors:
-            report.errors.append(errors[report.format])
+        if part.choice.target is None:
+            report.errors.append(str(part.choice.error))
             continue
-        assert report.target is not None
+        report.target, report.target_source = part.choice.target, part.choice.source
         output.note(
-            f"{report.format}: {', '.join(report.sources)} -> {report.target.display} "
+            f"{part.format}: {', '.join(report.sources)} -> {report.target.display} "
             f"({plural(len(report.packages), 'package')})"
         )
-        lanes.append((report.format, report.target, report.packages))
-    if not lanes:
-        return unused
-    outcomes = run_audits(client, lanes)
-    for report in reports:
-        outcome = outcomes.get(report.format)
-        if outcome is not None:
+        lanes.append((report, report.target))
+    if lanes:
+        outcomes = run_audits(
+            client, [(report.format, lane, report.packages) for report, lane in lanes]
+        )
+        for (report, _lane), outcome in zip(lanes, outcomes, strict=True):
             report.result = outcome.result
             report.errors.extend(outcome.errors)
+    return reports, unused
+
+
+def _choose_targets(
+    client: ApiClient,
+    parts: list[_Part],
+    discovered: set[AuditFormat],
+    omitted_kinds: frozenset[str],
+    *,
+    profile_name: str,
+    account_ref: str,
+    target: str | None,
+    sbom: bool,
+) -> list[_Unused]:
+    """Give each part with packages its target, and return the parts to leave out."""
+    pending = [
+        part
+        for part in parts
+        if _format_report(part.format, part.inputs, omitted_kinds).packages
+        or (part.format in discovered and part.pin is None)
+    ]
+    option: dict[AuditFormat, TargetChoice] = {}
+    if target is not None and pending:
+        asked = {part.format for part in pending}
+        kinds: list[AuditFormat] = [kind for kind in AUDIT_FORMATS if kind in asked]
+        option = resolve_option(client, target, account_ref, kinds)
+    unused: list[_Unused] = []
+    for part in pending:
+        kind = part.format
+        part.choice = option.get(kind) or _project_target(
+            client, profile_name, account_ref, kind, part.pin, sbom=sbom
+        )
+        if (
+            part.choice.error
+            and part.choice.source != "pin"
+            and kind in discovered
+            and not repositories_with(client, account_ref, kind)
+        ):
+            known = has_format(client, account_ref, kind)
+            if not known or len(parts) > 1:
+                unused.append(_Unused(kind, part.inputs, known))
     return unused
+
+
+def _merged(parts: list[_Part]) -> list[_Part]:
+    """Audit projects together that have one target, whether they pin it or it is selected."""
+    merged: dict[tuple[object, ...], _Part] = {}
+    for part in parts:
+        choice = part.choice
+        if choice is None:
+            key: tuple[object, ...] = (part.format, part.pin and part.pin.target)
+        elif choice.target is None:
+            key = (part.format, choice.error)
+        else:
+            key = (part.format, choice.target.kind, choice.target.ref)
+        first = merged.setdefault(key, part)
+        if first is part:
+            continue
+        first.inputs.results.extend(part.inputs.results)
+        first.inputs.failures.extend(part.inputs.failures)
+        if choice is not None and choice.source == "pin":
+            first.choice = choice
+    return list(merged.values())
+
+
+def _by_pin(
+    kind: AuditFormat, found: inputs_mod.FormatInputs, profile_name: str
+) -> list[tuple[ProjectPin | None, inputs_mod.FormatInputs]]:
+    """Split the inputs of a format by the target that the project of each one pins."""
+    pins: dict[Path | None, ProjectPin | None] = {}
+    parts: dict[object, tuple[ProjectPin | None, inputs_mod.FormatInputs]] = {}
+
+    def part_of(folder: Path | None) -> inputs_mod.FormatInputs:
+        if folder not in pins:
+            pins[folder] = project_pin(kind, folder, profile_name)
+        pin = pins[folder]
+        empty = inputs_mod.FormatInputs(requested=found.requested)
+        return parts.setdefault(pin and pin.target, (pin, empty))[1]
+
+    for result in found.results:
+        part_of(result.folder).results.append(result)
+    for failure in found.failures:
+        part_of(failure.folder).failures.append(failure)
+    return list(parts.values())
+
+
+def _project_target(
+    client: ApiClient,
+    profile_name: str,
+    account_ref: str,
+    kind: AuditFormat,
+    pin: ProjectPin | None,
+    *,
+    sbom: bool,
+) -> TargetChoice:
+    """The target that the project pins, or else the selection."""
+    if pin is None:
+        return resolve_selection(
+            client, profile_name=profile_name, account_ref=account_ref, kind=kind, sbom=sbom
+        )
+    choice = resolve_pin(client, account_ref=account_ref, kind=kind, pin=pin)
+    saved = cfg_mod.selected_artifact_target(
+        profile_name, account_ref, cast("cfg_mod.Format", kind)
+    )
+    if choice.target is not None and saved is not None and not selection_is_pin(saved, pin):
+        output.note(
+            f"{kind}: using {choice.target.display}, the target this project pins in "
+            f"{display_path(pin.source.path)}, instead of your selection {saved.display_selector}."
+        )
+    return choice
 
 
 def _nothing_to_audit(

@@ -28,11 +28,13 @@ EXIT_INCOMPLETE = 2
 
 @dataclass
 class FormatReport:
-    """Everything known about one format: inputs, target, and the audit result."""
+    """Everything known about the inputs of one format that share a target."""
 
     format: AuditFormat
     sources: list[str] = field(default_factory=list)
     target: LaneTarget | None = None
+    # Where the target comes from: `option`, `pin`, or `selection`.
+    target_source: str | None = None
     # Packages sent, after deduplication and --omit.
     packages: list[Package] = field(default_factory=list)
     omitted: int = 0
@@ -221,6 +223,7 @@ def _report_json(report: FormatReport) -> dict[str, Any]:
         "status": "error" if report.errors else "ok",
         "inputs": report.sources,
         "target": report.target.as_json() if report.target else None,
+        "target_source": report.target_source,
         "errors": report.errors,
         "informational": bool(report.target and report.target.kind == "mirror"),
         "advisory_revision": result.get("advisory_revision"),
@@ -420,10 +423,16 @@ def _warnings(reports: Sequence[FormatReport], *, now: datetime | None) -> None:
             and summary["sent"]
             and (summary["not_served"] * 2 > summary["sent"])
         ):
+            advice = (
+                "the target this project pins. A project locked before it was pinned can still "
+                "install from another registry: run `rvs art native init` again, or pass --target."
+                if report.target_source == "pin"
+                else "it is probably not the target this project installs from. Select another "
+                "with `rvs art select` or pass --target."
+            )
             output.warn(
                 f"{summary['not_served']} of {summary['sent']} {report.format} packages are not "
-                f"served by {report.target.display}; it is probably not the target this "
-                "project installs from. Select another with `rvs art select` or pass --target."
+                f"served by {report.target.display}; {advice}"
             )
         synced = _parse_time(result.get("advisories_synced_at"))
         if synced is not None and moment - synced > _STALE_AFTER:

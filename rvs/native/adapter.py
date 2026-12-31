@@ -148,7 +148,11 @@ class NativeAdapter:
         Whether it pins a Ravenstash target is decided against the profile's
         registry hosts (see `pin.py`).
         """
-        del argv
+        return self.project_source(self.project_dir(argv))
+
+    def project_source(self, directory: Path) -> PinSource | None:
+        """The same for the project in *directory*, without a command of the tool."""
+        del directory
         return None
 
     def existing_config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:

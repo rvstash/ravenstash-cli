@@ -153,8 +153,10 @@ class Composer(NativeAdapter):
         return list(_urls(data.get("repositories")))
 
     def pin_source(self, argv: list[str]) -> PinSource | None:
-        manifest = self._manifest(argv, self.project_dir(argv))
-        return source_of_targets("composer", manifest, _composer_repositories(manifest))
+        return _first_target(self._manifest(argv, self.project_dir(argv)))
+
+    def project_source(self, directory: Path) -> PinSource | None:
+        return _first_target(manifest_and_lock(directory)[0])
 
     def named_registries(self, argv: list[str], env: Mapping[str, str]) -> dict[str, str]:
         del env
@@ -331,6 +333,10 @@ def _json(path: Path) -> object:
         return json.loads(path.read_text(encoding="utf-8"))
     except OSError, ValueError:
         return None
+
+
+def _first_target(manifest: Path) -> PinSource | None:
+    return source_of_targets("composer", manifest, _composer_repositories(manifest))
 
 
 def _composer_repositories(manifest: Path) -> list[str]:

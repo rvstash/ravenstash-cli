@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
+from .. import config as cfg_mod
 from ..artifacts.routing import CARGO_SPARSE_PREFIX
 
 
@@ -428,6 +429,27 @@ def recognize(
                 f"{root}/" if root is not None else None,
             )
     return None
+
+
+def profile_pin(
+    source: PinSource | None, profile_name: str, kind: cfg_mod.PackageFormat
+) -> ProjectPin | None:
+    """The pin that *source* is for the profile, or None when it names none of its targets."""
+    if source is None:
+        return None
+    try:
+        endpoints = cfg_mod.load().active_profile(profile_name).native_registries.package(kind)
+    except ValueError:
+        return None
+    return recognize(source, endpoints, kind)
+
+
+def selection_is_pin(saved: cfg_mod.ArtifactTarget, pin: ProjectPin) -> bool:
+    """Whether the saved selection is the target the project pins."""
+    if pin.target.target_type == "repository":
+        return saved.stable_selector == pin.target.selector
+    name = pin.target.native_path.split("/", 1)[1]
+    return saved.target_type == pin.target.target_type and saved.remote_name_cache == name
 
 
 def same_target(pin: ProjectPin, native_path: str) -> bool:

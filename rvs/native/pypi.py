@@ -229,8 +229,8 @@ class Uv(NativeAdapter):
         del argv
         return _uv_config_files(env)
 
-    def pin_source(self, argv: list[str]) -> PinSource | None:
-        return uv_pin_source(self.project_dir(argv))
+    def project_source(self, directory: Path) -> PinSource | None:
+        return uv_pin_source(directory)
 
     def project_dir(self, argv: list[str]) -> Path:
         base = Path(arg_value(argv, "--directory", "-C") or os.getcwd()).resolve()

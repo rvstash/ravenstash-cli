@@ -42,16 +42,35 @@ _LOCKFILE_NAMES: dict[str, AuditFormat] = {
 }
 
 
+@dataclass(frozen=True)
+class Failure:
+    """An input that could not be read, in the folder of its project."""
+
+    folder: Path
+    message: str
+
+
 @dataclass
 class FormatInputs:
     results: list[ReadResult] = field(default_factory=list)
-    errors: list[str] = field(default_factory=list)
+    failures: list[Failure] = field(default_factory=list)
     # Named with --format, or by the path of a file, and not only discovered.
     requested: bool = False
 
     @property
     def found(self) -> bool:
-        return bool(self.results or self.errors)
+        return bool(self.results or self.failures)
+
+    @property
+    def errors(self) -> list[str]:
+        return [failure.message for failure in self.failures]
+
+    def add(self, folder: Path, result: ReadResult) -> None:
+        result.folder = folder
+        self.results.append(result)
+
+    def fail(self, folder: Path, message: str) -> None:
+        self.failures.append(Failure(folder, message))
 
 
 @dataclass(frozen=True)
@@ -136,7 +155,7 @@ def collect(
             continue
         from_lockfiles.add(lockfile_kind)
         found[lockfile_kind].requested = True
-        _read_into(found[lockfile_kind], read)
+        _read_into(found[lockfile_kind], _project_folder(path), read)
     remaining: tuple[AuditFormat, ...] = tuple(
         item for item in options.formats if item not in from_lockfiles
     )
@@ -144,7 +163,7 @@ def collect(
     for folder in folders if remaining else []:
         if not folder.is_dir():
             for kind in remaining:
-                found[kind].errors.append(f"{folder} is not a folder or file.")
+                found[kind].fail(folder, f"{folder} is not a folder or file.")
             continue
         for index, directory in enumerate(_directories(folder, options.recursive)):
             top = index == 0
@@ -158,14 +177,24 @@ def collect(
     return found
 
 
-def _read_into(inputs: FormatInputs, read: Callable[[], ReadResult | None]) -> None:
+def _project_folder(lockfile: Path) -> Path:
+    """Where the project of a file named with ``--lockfile`` is."""
+    if lockfile.name == "installed.json":
+        # vendor/composer/installed.json: only composer.json's own folder names a registry.
+        return lockfile.absolute().parents[2]
+    return lockfile.parent
+
+
+def _read_into(
+    inputs: FormatInputs, directory: Path, read: Callable[[], ReadResult | None]
+) -> None:
     try:
         result = read()
     except ReaderError as exc:
-        inputs.errors.append(str(exc))
+        inputs.fail(directory, str(exc))
         return
     if result is not None:
-        inputs.results.append(result)
+        inputs.add(directory, result)
 
 
 def _directories(root: Path, recursive: bool) -> Iterator[Path]:
@@ -205,15 +234,17 @@ def _read_npm(directory: Path, inputs: FormatInputs, options: Options, *, top: b
     manifest = (directory / "package.json").is_file()
     if options.env:
         if node_modules.is_dir():
-            _read_into(inputs, lambda: npm.read_installed(directory))
+            _read_into(inputs, directory, lambda: npm.read_installed(directory))
         elif top and plug_n_play:
-            inputs.errors.append(
+            inputs.fail(
+                directory,
                 f"{directory} uses Yarn Plug'n'Play and has no node_modules; "
-                "audit its yarn.lock instead (without --env)."
+                "audit its yarn.lock instead (without --env).",
             )
         elif top and (manifest or options.explicit_formats):
-            inputs.errors.append(
-                f"--env: {directory} has no node_modules folder. Install the project first."
+            inputs.fail(
+                directory,
+                f"--env: {directory} has no node_modules folder. Install the project first.",
             )
         return
     locks = [name for name in NPM_LOCKFILES if (directory / name).is_file()]
@@ -221,35 +252,38 @@ def _read_npm(directory: Path, inputs: FormatInputs, options: Options, *, top: b
     yarn_lock = directory / npm.YARN_LOCKFILE
     others = [path.name for path in (pnpm_lock, yarn_lock) if path.is_file()]
     if locks and others:
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"{directory} has several npm lockfiles ({', '.join([locks[0], *others])}); "
-            "pass the one the project installs with as --lockfile PATH."
+            "pass the one the project installs with as --lockfile PATH.",
         )
         return
     if locks:
-        _read_into(inputs, lambda: npm.read_package_lock(directory / locks[0]))
+        _read_into(inputs, directory, lambda: npm.read_package_lock(directory / locks[0]))
     elif pnpm_lock.is_file():
-        _read_into(inputs, lambda: npm.read_pnpm_lock(pnpm_lock))
+        _read_into(inputs, directory, lambda: npm.read_pnpm_lock(pnpm_lock))
         if yarn_lock.is_file() and inputs.results:
             inputs.results[-1].notes.append(
                 f"{yarn_lock} was ignored; pass --lockfile to audit it instead."
             )
     elif yarn_lock.is_file():
-        _read_into(inputs, lambda: npm.read_yarn_lock(yarn_lock))
+        _read_into(inputs, directory, lambda: npm.read_yarn_lock(yarn_lock))
     elif not top:
         return
     elif plug_n_play:
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"{directory} uses Yarn Plug'n'Play, which has no node_modules; "
-            "rvs reads only its yarn.lock, which is missing."
+            "rvs reads only its yarn.lock, which is missing.",
         )
     elif node_modules.is_dir() and (manifest or options.explicit_formats):
-        _read_into(inputs, lambda: npm.read_installed(directory))
+        _read_into(inputs, directory, lambda: npm.read_installed(directory))
     elif manifest or options.explicit_formats:
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"{directory} has no npm lockfile and no node_modules. Lock the project "
             "(npm install --package-lock-only, pnpm install --lockfile-only, or "
-            "yarn install --mode=update-lockfile) or install it, then run the audit again."
+            "yarn install --mode=update-lockfile) or install it, then run the audit again.",
         )
 
 
@@ -260,17 +294,19 @@ def _read_cargo(directory: Path, inputs: FormatInputs, options: Options, *, top:
     lock = directory / cargo.CARGO_LOCKFILE
     if options.env:
         if top and options.explicit_formats:
-            inputs.errors.append(
+            inputs.fail(
+                directory,
                 "--env: Cargo installs no packages into a project. Audit its Cargo.lock instead "
-                "(without --env)."
+                "(without --env).",
             )
     elif lock.is_file():
         if top or not cargo.is_vendored(directory):
-            _read_into(inputs, lambda: cargo.read_lock(lock))
+            _read_into(inputs, directory, lambda: cargo.read_lock(lock))
     elif top and options.explicit_formats:
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"{directory} has no Cargo.lock. Lock the project (cargo generate-lockfile), then run "
-            "the audit again. In a workspace, the file is in its first folder."
+            "the audit again. In a workspace, the file is in its first folder.",
         )
 
 
@@ -280,22 +316,23 @@ def _read_cargo(directory: Path, inputs: FormatInputs, options: Options, *, top:
 def _read_nuget(directory: Path, inputs: FormatInputs, options: Options, *, top: bool) -> None:
     locks = [] if options.env else nuget.lockfiles(directory)
     for lock in locks:
-        _read_into(inputs, lambda lock=lock: nuget.read(lock))
+        _read_into(inputs, directory, lambda lock=lock: nuget.read(lock))
     if locks:
         return
     # Few .NET projects have a lockfile. What the last restore chose is as exact, and it is in
     # the project itself, so it counts in a subfolder too.
     restored = nuget.restored_file(directory)
     if restored is not None:
-        _read_into(inputs, lambda: nuget.read(restored))
+        _read_into(inputs, directory, lambda: nuget.read(restored))
     elif top and options.explicit_formats:
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"{directory} has no restored NuGet packages. Restore the project (dotnet restore), "
             "then run the audit again. For a solution, add --recursive."
             if options.env
             else f"{directory} has no packages.lock.json, no packages.config, and no restored "
             "packages. Restore the project (dotnet restore), then run the audit again. For a "
-            "solution, add --recursive."
+            "solution, add --recursive.",
         )
 
 
@@ -306,19 +343,21 @@ def _read_go(directory: Path, inputs: FormatInputs, options: Options, *, top: bo
     mod = directory / go.GO_MOD
     if options.env:
         if top and options.explicit_formats:
-            inputs.errors.append(
+            inputs.fail(
+                directory,
                 "--env: Go installs no modules into a project. Audit its go.mod instead "
-                "(without --env)."
+                "(without --env).",
             )
     elif mod.is_file():
         if not top and "testdata" in directory.parts:
             # Go itself leaves these folders out.
             return
-        _read_into(inputs, lambda: go.read_mod(mod))
+        _read_into(inputs, directory, lambda: go.read_mod(mod))
     elif top and options.explicit_formats:
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"{directory} has no go.mod. Run the audit in the folder of the module, or add "
-            "--recursive."
+            "--recursive.",
         )
 
 
@@ -329,19 +368,20 @@ def _read_composer(directory: Path, inputs: FormatInputs, options: Options, *, t
     lock = directory / composer.COMPOSER_LOCKFILE
     if not options.env and lock.is_file():
         if top or not composer.is_installed_package(directory):
-            _read_into(inputs, lambda: composer.read_lock(lock))
+            _read_into(inputs, directory, lambda: composer.read_lock(lock))
         return
     if not top:
         return
     installed = composer.installed_file(directory)
     if installed is not None:
-        _read_into(inputs, lambda: composer.read_installed(installed, directory))
+        _read_into(inputs, directory, lambda: composer.read_installed(installed, directory))
     elif options.explicit_formats:
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"--env: {directory} has no installed Composer packages. Install the project first."
             if options.env
             else f"{directory} has no composer.lock and no installed packages. Lock the project "
-            "(composer update --no-install) or install it, then run the audit again."
+            "(composer update --no-install) or install it, then run the audit again.",
         )
 
 
@@ -368,7 +408,7 @@ def _read_pypi(
     if not options.env:
         locks = [name for name in pypi.PYPI_LOCKFILES if (directory / name).is_file()]
         if locks:
-            _read_into(inputs, lambda: _read_pypi_lock(directory / locks[0]))
+            _read_into(inputs, directory, lambda: _read_pypi_lock(directory / locks[0]))
             if len(locks) > 1 and inputs.results:
                 inputs.results[-1].notes.append(
                     f"{', '.join(locks[1:])} in {directory} ignored; pass --lockfile to "
@@ -381,16 +421,16 @@ def _read_pypi(
             try:
                 result = pypi.read_requirements(requirements)
             except ReaderError as exc:
-                inputs.errors.append(str(exc))
+                inputs.fail(directory, str(exc))
                 return
             if result.packages:
-                inputs.results.append(result)
+                inputs.add(directory, result)
                 _note_python_ignored(inputs, options, top=top)
                 return
             unpinned_requirements = requirements
             if not top:
                 # A subfolder's environment is never read: list what it leaves out.
-                inputs.results.append(result)
+                inputs.add(directory, result)
                 return
     if not top:
         return
@@ -410,29 +450,32 @@ def _read_pypi(
             )
         )
     except ReaderError as exc:
-        inputs.errors.append(str(exc))
+        inputs.fail(directory, str(exc))
         return
     if environment is not None:
         if environment.label not in read_environments:
             read_environments.add(environment.label)
-            _read_into(inputs, lambda: pypi.read_environment(environment))
+            _read_into(inputs, directory, lambda: pypi.read_environment(environment))
         return
     if options.env and (python_project or options.explicit_formats):
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"--env: no Python environment for {directory}. Pass --python, activate the "
-            "virtual environment, or create .venv in the project."
+            "virtual environment, or create .venv in the project.",
         )
     elif unpinned_requirements is not None:
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"{unpinned_requirements} pins no versions with ==, and no installed environment "
             "was found. Pin it (pip freeze > requirements.txt), lock the project, or install "
-            "it into .venv, then run the audit again."
+            "it into .venv, then run the audit again.",
         )
     elif python_project or options.explicit_formats:
-        inputs.errors.append(
+        inputs.fail(
+            directory,
             f"{directory} has no Python lockfile and no installed environment. Lock the "
             "project (uv lock, poetry lock, or pip freeze > requirements.txt) or install it "
-            "into .venv, then run the audit again."
+            "into .venv, then run the audit again.",
         )
 
 

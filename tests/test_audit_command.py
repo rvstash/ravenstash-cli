@@ -686,7 +686,7 @@ def test_large_lanes_are_split_by_count_and_merged():
     packages = [Package(f"p{index}", "1.0.0") for index in range(5001)]
     outcomes = service.run_audits(client, [("npm", _target(), packages)])  # type: ignore[arg-type]
     assert [len(lane["packages"]) for body in client.posts for lane in body["lanes"]] == [5000, 1]
-    result = outcomes["npm"].result
+    result = outcomes[0].result
     assert result is not None and len(result["packages"]) == 5001
 
 
@@ -704,8 +704,8 @@ def test_requests_stay_under_the_body_limit_and_four_lanes():
         assert len(body["lanes"]) <= service.MAX_LANES_PER_REQUEST
     assert len(client.posts) > 1
     assert sum(len(lane["packages"]) for body in client.posts for lane in body["lanes"]) == 4510
-    assert len(outcomes["npm"].result["packages"]) == 4500  # type: ignore[index]
-    assert len(outcomes["pypi"].result["packages"]) == 10  # type: ignore[index]
+    assert len(outcomes[0].result["packages"]) == 4500  # type: ignore[index]
+    assert len(outcomes[1].result["packages"]) == 10  # type: ignore[index]
 
 
 def test_merge_keeps_the_oldest_sync_time_and_first_upsell():
@@ -732,14 +732,14 @@ def test_unreadable_responses_are_errors():
             return _Response({"results": [{"status": "weird"}]})
 
     outcomes = service.run_audits(Broken(), [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
-    assert outcomes["npm"].errors == ["The audit failed."]
+    assert outcomes[0].errors == ["The audit failed."]
 
     class Short(_FakeClient):
         def post(self, path, json=None, **kwargs):
             return _Response({"results": []})
 
     outcomes = service.run_audits(Short(), [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
-    assert "unreadable audit response" in outcomes["npm"].errors[0]
+    assert "unreadable audit response" in outcomes[0].errors[0]
 
 
 def test_busy_lanes_are_sent_again(monkeypatch):
@@ -772,8 +772,8 @@ def test_busy_lanes_are_sent_again(monkeypatch):
     )
     assert sleeps == [1.0, 3.0]
     assert [len(body["lanes"]) for body in client.posts] == [2, 1, 1]
-    assert outcomes["npm"].errors == [] and outcomes["pypi"].errors == []
-    assert outcomes["npm"].result is not None
+    assert outcomes[0].errors == [] and outcomes[1].errors == []
+    assert outcomes[1].result is not None
 
 
 def test_a_lane_still_busy_after_the_retries_is_an_error(monkeypatch):
@@ -788,7 +788,7 @@ def test_a_lane_still_busy_after_the_retries_is_an_error(monkeypatch):
     client = Busy()
     outcomes = service.run_audits(client, [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
     assert len(client.posts) == 3
-    assert outcomes["npm"].errors == ["busy (RateLimited)"]
+    assert outcomes[0].errors == ["busy (RateLimited)"]
 
 
 @pytest.mark.parametrize(
@@ -812,7 +812,7 @@ def test_temporary_request_failures_are_sent_again(monkeypatch, error):
 
     client = Flaky()
     outcomes = service.run_audits(client, [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
-    assert outcomes["npm"].errors == [] and outcomes["npm"].result is not None
+    assert outcomes[0].errors == [] and outcomes[0].result is not None
     assert len(client.posts) == 2
     assert sleeps == [2.0 if isinstance(error, ApiError) and error.retry_after else 1.0]
 
@@ -821,7 +821,7 @@ def test_a_refused_request_is_not_sent_again(monkeypatch):
     monkeypatch.setattr(service.time, "sleep", lambda _seconds: pytest.fail("waited"))
     client = _FakeClient(post_error=ApiError(403, "no access"))
     outcomes = service.run_audits(client, [("npm", _target(), [Package("a", "1.0.0")])])  # type: ignore[list-item]
-    assert len(client.posts) == 1 and outcomes["npm"].errors
+    assert len(client.posts) == 1 and outcomes[0].errors
 
 
 def test_merge_keeps_the_lowest_advisory_revision():

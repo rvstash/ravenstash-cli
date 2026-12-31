@@ -876,6 +876,20 @@ When init only found a project of one of these formats, and the target or your a
 
 Git dependencies and local paths are listed and not sent. Files of these formats that were only found in the folder never change the exit status while the account has no repository of the format: their packages are counted as not audited, and a file that cannot be read gives a note. For an account without the format, output and exit status are the same as without these files. `--format cargo`, or `--lockfile Cargo.lock`, asks for them.
 
+### Audit against the pinned target
+
+This replaces what the [main command reference](../command-reference.md#dependency-audit) says about the target of `rvs art audit`. It takes the first of these, for each format:
+
+1. `--target`. A repository counts for every format. A mirror has one format, and the other formats go on with step 2.
+2. The target that the project pins with [`rvs art native init`](../command-reference.md#pin-a-project), in the files the tool's wrapper reads: `.npmrc`, `uv.toml` or `pyproject.toml`, `.cargo/config.toml`, `nuget.config`, or `composer.json`. A pinned project needs no selection, also in CI. When your selection differs, a note says which target counts.
+3. The repository or mirror selected with `rvs art select`.
+
+Without any of them, the format fails with exit status 2: an audit never uses a default mirror. It fails too, and does not go on to the selection, when the account cannot read the pinned target.
+
+The pin is the one of the project that is read, not of the current folder. With several paths or `--recursive`, projects with different targets get a result each. An SBOM belongs to no project, and Go has no pin, so both take `--target` or the selection.
+
+In the `--json` output, `results` has one entry for each format and target, so a format can be there more than once. `target_source` says where the target comes from: `option`, `pin`, or `selection`. It is `null` when there is no target.
+
 ## CI sign-in additions
 
 These rules extend [CI sign-in](../command-reference.md#ci-sign-in) of the main command reference.

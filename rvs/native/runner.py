@@ -37,8 +37,9 @@ from .pin import (
     ProjectPin,
     classify_address,
     display_path,
-    recognize,
+    profile_pin,
     same_target,
+    selection_is_pin,
 )
 
 
@@ -109,23 +110,8 @@ def choose_target(
 def _project_pin(
     adapter: NativeAdapter, argv: list[str], options: NativeOptions
 ) -> ProjectPin | None:
-    source = adapter.pin_source(argv)
-    if source is None:
-        return None
     profile_name = options.profile or cfg_mod.current_profile_name()
-    try:
-        registries = cfg_mod.load().active_profile(profile_name).native_registries
-        endpoints = registries.package(adapter.kind)
-    except ValueError:
-        return None
-    return recognize(source, endpoints, adapter.kind)
-
-
-def _selection_is_pin(saved: cfg_mod.ArtifactTarget, pin: ProjectPin) -> bool:
-    if pin.target.target_type == "repository":
-        return saved.stable_selector == pin.target.selector
-    name = pin.target.native_path.split("/", 1)[1]
-    return saved.target_type == pin.target.target_type and saved.remote_name_cache == name
+    return profile_pin(adapter.pin_source(argv), profile_name, adapter.kind)
 
 
 def _explain_choice(
@@ -264,7 +250,7 @@ def _build_plan(
     )
     if options.announce:
         if choice.source == "pin" and pin is not None and saved is not None:
-            if not _selection_is_pin(saved, pin):
+            if not selection_is_pin(saved, pin):
                 output.note(
                     f"Using {route.target_display}, the target this project pins in "
                     f"{display_path(pin.source.path)}, instead of your {adapter.kind} "

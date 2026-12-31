@@ -11,6 +11,8 @@ from packaging.utils import canonicalize_name
 from ... import config as cfg_mod
 from ...api import artifacts_path, collection_all
 from ...client import MAX_RETRY_AFTER_SECONDS, ApiError
+from ...native.adapters import adapter_for
+from ...native.pin import display_path, profile_pin
 from ..formats import OPTIONAL_FORMATS, joined
 from ..targets import (
     matching_remote_caches,
@@ -19,14 +21,18 @@ from ..targets import (
     repository_formats,
     repository_target_name,
     resolve_repository_entry,
+    token_scope_hint,
 )
 from .model import AuditFormat, Package
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
+    from pathlib import Path
 
     from ...client import ApiClient
+    from ...native.adapters import NativeTool
+    from ...native.pin import ProjectPin
 
 
 # Request limits of the audit API.
@@ -44,6 +50,15 @@ _AUDIT_TIMEOUT_SECONDS = 120.0
 _RETRY_DELAYS_SECONDS = (1.0, 3.0)
 _RETRYABLE_STATUSES = frozenset({429, 503})
 _BUSY_CODE = "RateLimited"
+# The tool whose project files `rvs art native init` pins, for each format. npm's
+# are pnpm's too, and Go has none.
+_PIN_TOOLS: dict[AuditFormat, NativeTool] = {
+    "npm": "npm",
+    "pypi": "uv",
+    "cargo": "cargo",
+    "nuget": "dotnet",
+    "composer": "composer",
+}
 
 
 @dataclass(frozen=True)
@@ -63,6 +78,18 @@ class LaneTarget:
 
     def as_json(self) -> dict[str, str]:
         return {"kind": self.kind, "ref": self.ref, "display": self.display}
+
+
+@dataclass(frozen=True)
+class TargetChoice:
+    """The target of some inputs and where it comes from, or why they have none.
+
+    The order is ``--target``, the project's pin, and the `rvs art select` choice.
+    """
+
+    source: Literal["option", "pin", "selection"]
+    target: LaneTarget | None = None
+    error: str | None = None
 
 
 # ── packages ──
@@ -142,116 +169,154 @@ def has_format(client: ApiClient, account_ref: str, kind: AuditFormat) -> bool:
         return True
 
 
-def _no_selection_message(client: ApiClient, account_ref: str, kind: AuditFormat) -> str:
+def _no_selection_message(
+    client: ApiClient, account_ref: str, kind: AuditFormat, *, pinnable: bool
+) -> str:
     message = (
         f"No {kind} repository or mirror is selected, and audits use no default. "
         f"Run `rvs art select NAMESPACE/REPOSITORY --format {kind}`, or pass --target."
     )
+    if pinnable:
+        message += " `rvs art native init` pins the project to a target instead."
     if names := repositories_with(client, account_ref, kind):
         shown = ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
         message += f" Repositories with the {kind} format: {shown}."
     return message
 
 
-def resolve_targets(
-    client: ApiClient,
-    *,
-    profile_name: str,
-    account_ref: str,
-    formats: Sequence[AuditFormat],
-    target: str | None,
-) -> tuple[dict[AuditFormat, LaneTarget], dict[AuditFormat, str]]:
-    """Return each format's target, or the reason it has none.
+def resolve_option(
+    client: ApiClient, target: str, account_ref: str, formats: Sequence[AuditFormat]
+) -> dict[AuditFormat, TargetChoice]:
+    """Return what ``--target`` means for each format.
 
-    A repository ``--target`` applies to every format. A mirror has one format,
-    so a mirror ``--target`` applies to that format and the others keep their
-    `rvs art select` choices. Without ``--target`` each format uses its
-    selection; there is no fallback to a default mirror.
+    A repository applies to every format. A mirror has one format, so the formats
+    it is not for are left out: they keep the target of the project or the selection.
     """
-    targets: dict[AuditFormat, LaneTarget] = {}
-    errors: dict[AuditFormat, str] = {}
-    if target is not None:
-        spec = parse_target(target)
-        if spec.target_type == "repository":
-            try:
-                repository = resolve_repository_entry(client, spec.selector, account_ref)
-            except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
-                return {}, dict.fromkeys(formats, str(exc))
-            display = repository_target_name(repository)
-            enabled = repository_formats(repository)
-            for kind in formats:
-                if kind in enabled:
-                    targets[kind] = LaneTarget(
-                        "repository",
-                        f"in/{repository['ref']}",
-                        display,
-                        str(repository["account"]["ref"]),
-                    )
-                else:
-                    errors[kind] = f"'{display}' has no {kind} format."
-            return targets, errors
-        searched: list[AuditFormat] = []
-        for kind in formats:
-            try:
-                remotes = _mirrors(client, account_ref, kind)
-                if remotes or kind not in OPTIONAL_FORMATS:
-                    searched.append(kind)
-                matches = matching_remote_caches(remotes, spec.target_type, spec.selector)
-            except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
-                errors[kind] = str(exc)
-                continue
-            if len(matches) > 1:
-                errors[kind] = f"'{target}' matches several {kind} mirrors; use its rc_... ID."
-            elif matches:
-                remote = matches[0]
-                targets[kind] = LaneTarget(
-                    "mirror",
-                    str(remote["ref"]),
-                    remote_target_name(remote),
-                    str(remote["account"]["ref"]),
-                )
-        if not targets and not errors:
-            return {}, {
-                kind: f"'{target}' is not a mirror of this account for "
-                f"{joined(tuple(searched or formats), 'or')}."
-                for kind in formats
-            }
-        for kind in formats:
-            if kind not in targets and kind not in errors:
-                _selected(client, profile_name, account_ref, kind, targets, errors)
-        return targets, errors
+    spec = parse_target(target)
+    if spec.target_type == "repository":
+        try:
+            repository = resolve_repository_entry(client, spec.selector, account_ref)
+        except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            return {kind: TargetChoice("option", error=str(exc)) for kind in formats}
+        return {
+            kind: TargetChoice("option", _repository_lane(repository))
+            if kind in repository_formats(repository)
+            else TargetChoice(
+                "option", error=f"'{repository_target_name(repository)}' has no {kind} format."
+            )
+            for kind in formats
+        }
+    choices: dict[AuditFormat, TargetChoice] = {}
+    searched: list[AuditFormat] = []
     for kind in formats:
-        _selected(client, profile_name, account_ref, kind, targets, errors)
-    return targets, errors
+        try:
+            remotes = _mirrors(client, account_ref, kind)
+            if remotes or kind not in OPTIONAL_FORMATS:
+                searched.append(kind)
+            matches = matching_remote_caches(remotes, spec.target_type, spec.selector)
+        except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            choices[kind] = TargetChoice("option", error=str(exc))
+            continue
+        if len(matches) > 1:
+            choices[kind] = TargetChoice(
+                "option", error=f"'{target}' matches several {kind} mirrors; use its rc_... ID."
+            )
+        elif matches:
+            choices[kind] = TargetChoice("option", _mirror_lane(matches[0]))
+    if choices:
+        return choices
+    message = (
+        f"'{target}' is not a mirror of this account for "
+        f"{joined(tuple(searched or formats), 'or')}."
+    )
+    return {kind: TargetChoice("option", error=message) for kind in formats}
 
 
-def _selected(
-    client: ApiClient,
-    profile_name: str,
-    account_ref: str,
-    kind: AuditFormat,
-    targets: dict[AuditFormat, LaneTarget],
-    errors: dict[AuditFormat, str],
-) -> None:
-    """Record the `rvs art select` choice of *kind*, or why there is none."""
+def project_pin(kind: AuditFormat, folder: Path | None, profile_name: str) -> ProjectPin | None:
+    """The target that the project in *folder* pins for the format, as its package tool reads it."""
+    tool = _PIN_TOOLS.get(kind)
+    if tool is None or folder is None:
+        return None
+    return profile_pin(adapter_for(tool).project_source(folder.resolve()), profile_name, kind)
+
+
+def resolve_pin(
+    client: ApiClient, *, account_ref: str, kind: AuditFormat, pin: ProjectPin
+) -> TargetChoice:
+    """Return the pinned target, or why it cannot be used: nothing takes its place."""
+    selector = pin.target.selector
+    pinned = f"This project pins {selector} in {display_path(pin.source.path)}"
+    try:
+        if pin.target.target_type == "repository":
+            repository = resolve_repository_entry(
+                client, selector, account_ref, announce_owner=False
+            )
+            if kind in repository_formats(repository):
+                return TargetChoice("pin", _repository_lane(repository))
+            return TargetChoice(
+                "pin",
+                error=f"{pinned}, but {repository_target_name(repository)} has no {kind} format.",
+            )
+        spec = parse_target(selector)
+        matches = matching_remote_caches(
+            _mirrors(client, account_ref, kind), spec.target_type, spec.selector
+        )
+    except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        hint = ""
+        if isinstance(exc, ApiError) and exc.status_code in {403, 404}:
+            hint = token_scope_hint(kind) or " Ask for read access, or pass --target."
+        return TargetChoice("pin", error=f"{pinned}, which cannot be read: {exc}{hint}")
+    if len(matches) == 1:
+        return TargetChoice("pin", _mirror_lane(matches[0]))
+    return TargetChoice(
+        "pin",
+        error=f"{pinned}, but {account_ref} has no such {kind} mirror. Pass --account for the "
+        "account that has it, or --target.",
+    )
+
+
+def resolve_selection(
+    client: ApiClient, *, profile_name: str, account_ref: str, kind: AuditFormat, sbom: bool
+) -> TargetChoice:
+    """Return the `rvs art select` choice of *kind*; there is no fallback to a default mirror."""
     saved = cfg_mod.selected_artifact_target(
         profile_name, account_ref, cast("cfg_mod.Format", kind)
     )
     if saved is None:
-        errors[kind] = _no_selection_message(client, account_ref, kind)
-    elif saved.target_type == "repository":
-        targets[kind] = LaneTarget(
+        pinnable = kind in _PIN_TOOLS and not sbom
+        return TargetChoice(
+            "selection", error=_no_selection_message(client, account_ref, kind, pinnable=pinnable)
+        )
+    if saved.target_type == "repository":
+        lane = LaneTarget(
             "repository", saved.stable_selector, saved.display_selector, saved.account_ref
         )
     elif saved.remote_cache_ref:
-        targets[kind] = LaneTarget(
+        lane = LaneTarget(
             "mirror", saved.remote_cache_ref, saved.display_selector, saved.account_ref
         )
     else:
-        errors[kind] = (
-            f"The {kind} selection '{saved.display_selector}' has no permanent ID; "
-            "select it again with `rvs art select`."
+        return TargetChoice(
+            "selection",
+            error=f"The {kind} selection '{saved.display_selector}' has no permanent ID; "
+            "select it again with `rvs art select`.",
         )
+    return TargetChoice("selection", lane)
+
+
+def _repository_lane(repository: dict) -> LaneTarget:
+    return LaneTarget(
+        "repository",
+        f"in/{repository['ref']}",
+        repository_target_name(repository),
+        str(repository["account"]["ref"]),
+    )
+
+
+def _mirror_lane(remote: dict) -> LaneTarget:
+    return LaneTarget(
+        "mirror", str(remote["ref"]), remote_target_name(remote), str(remote["account"]["ref"])
+    )
 
 
 # ── request ──
@@ -259,7 +324,7 @@ def _selected(
 
 @dataclass
 class LaneOutcome:
-    """The merged audit result of one format, or why it could not be audited."""
+    """The merged audit result of one lane, or why it could not be audited."""
 
     result: dict[str, Any] | None = None
     errors: list[str] = field(default_factory=list)
@@ -270,6 +335,8 @@ class _Chunk:
     kind: AuditFormat
     target: LaneTarget
     packages: tuple[Package, ...]
+    # The position of the lane it is a part of.
+    lane: int
     # Serialized size of the packages array, in bytes.
     size: int = 0
 
@@ -296,7 +363,9 @@ def _encoded_size(value: object) -> int:
     return len(json.dumps(value, separators=(",", ":")).encode())
 
 
-def _split_lane(kind: AuditFormat, target: LaneTarget, packages: Sequence[Package]) -> list[_Chunk]:
+def _split_lane(
+    lane: int, kind: AuditFormat, target: LaneTarget, packages: Sequence[Package]
+) -> list[_Chunk]:
     """Split one lane by package count and by the serialized size of its body."""
     budget = MAX_BODY_BYTES - _LANE_OVERHEAD_BYTES
     chunks: list[_Chunk] = []
@@ -305,12 +374,12 @@ def _split_lane(kind: AuditFormat, target: LaneTarget, packages: Sequence[Packag
     for item in packages:
         item_size = _encoded_size(_wire_package(item)) + 1
         if current and (len(current) >= MAX_PACKAGES_PER_LANE or size + item_size > budget):
-            chunks.append(_Chunk(kind, target, tuple(current), size))
+            chunks.append(_Chunk(kind, target, tuple(current), lane, size))
             current, size = [], 0
         current.append(item)
         size += item_size
     if current:
-        chunks.append(_Chunk(kind, target, tuple(current), size))
+        chunks.append(_Chunk(kind, target, tuple(current), lane, size))
     return chunks
 
 
@@ -335,16 +404,18 @@ def _batches(chunks: Sequence[_Chunk]) -> list[list[_Chunk]]:
 
 def run_audits(
     client: ApiClient, lanes: Sequence[tuple[AuditFormat, LaneTarget, Sequence[Package]]]
-) -> dict[AuditFormat, LaneOutcome]:
-    """Audit every lane, splitting large lanes and bodies, and merge the results per format.
+) -> list[LaneOutcome]:
+    """Audit every lane, splitting large lanes and bodies, and return one outcome for each.
 
     An audit only reads, so a request is sent again after a wait when Ravenstash
     is busy or briefly unreachable, and so is a lane that answers `RateLimited`.
     """
     chunks = [
-        chunk for kind, target, packages in lanes for chunk in _split_lane(kind, target, packages)
+        chunk
+        for index, (kind, target, packages) in enumerate(lanes)
+        for chunk in _split_lane(index, kind, target, packages)
     ]
-    outcomes: dict[AuditFormat, LaneOutcome] = {kind: LaneOutcome() for kind, _, _ in lanes}
+    outcomes = [LaneOutcome() for _ in lanes]
     for batch in _batches(chunks):
         pending = list(batch)
         for delay in (*_RETRY_DELAYS_SECONDS, None):
@@ -371,7 +442,7 @@ def _is_busy(entry: dict[str, Any]) -> bool:
 def _send_batch(
     client: ApiClient,
     batch: Sequence[_Chunk],
-    outcomes: dict[AuditFormat, LaneOutcome],
+    outcomes: Sequence[LaneOutcome],
     *,
     may_retry: bool,
 ) -> tuple[list[_Chunk], float | None]:
@@ -401,11 +472,11 @@ def _send_batch(
         if may_retry and _temporary(exc):
             return list(batch), exc.retry_after if isinstance(exc, ApiError) else None
         for chunk in batch:
-            _add_error(outcomes[chunk.kind], _request_error(exc))
+            _add_error(outcomes[chunk.lane], _request_error(exc))
         return [], None
     again: list[_Chunk] = []
     for chunk, entry in zip(batch, results, strict=True):
-        outcome = outcomes[chunk.kind]
+        outcome = outcomes[chunk.lane]
         if not isinstance(entry, dict):
             _add_error(outcome, "Ravenstash returned an unreadable audit result.")
         elif entry.get("status") == "ok" and isinstance(entry.get("result"), dict):
