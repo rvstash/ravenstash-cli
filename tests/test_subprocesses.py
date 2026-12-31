@@ -50,7 +50,9 @@ if mode == "interrupt":
 if mode == "term":
     signal.signal(signal.SIGTERM, lambda signum, frame: (say("got SIGTERM"), sys.exit(7)))
     say("ready")
-    time.sleep(20)
+    # In short steps: a signal just before a sleep does not end that sleep.
+    for _ in range(2000):
+        time.sleep(0.01)
 if mode == "dispositions":
     hup = "ignored" if signal.getsignal(signal.SIGHUP) == signal.SIG_IGN else "default"
     say(f"SIGHUP {hup}")
