@@ -777,6 +777,10 @@ A server names the addresses of these formats only when they are open there. For
 
 `rvs art package publish` takes a directory or a ZIP file, and finds the format from `go.mod` or `composer.json`; `--format` decides when both are there. It checks the package first, then shows its name, version, target, size, and number of files, and asks; `--yes` skips the question. The upload carries the SHA-256 of the file, so repeating a command that was interrupted does no harm: a version that is already there with the same content counts as published. With `--json`, the result names the `target`, `format`, `package`, `version`, `sha256`, `size`, and `file_count`, and `result` is `published` or `already_published`.
 
+### A tool that runs in a container
+
+When the tool on your `PATH` is a script that starts it in a container, such as `docker run … composer "$@"`, the settings that `rvs` makes for one run stay outside unless the script hands them on. `rvs go`, `composer`, `uv`, `pnpm`, and `python -m build` therefore ask the tool for its address first, and stop when it is not the target; when the tool gives no answer, `rvs` warns and goes on. The other tools get the address as an argument or a file, and fail without the credential. To use such a script, let it hand on its environment variables and the temporary folder, or install the tool on the computer.
+
 ### Cargo
 
 `rvs cargo` runs your `cargo` with your arguments. For that one run, the target takes the place of crates.io: `rvs` adds `--config` with a temporary file that names it, and puts the short-lived credential in the environment of that process only. `Cargo.toml` and `Cargo.lock` keep naming crates.io, so the project also builds without Ravenstash.

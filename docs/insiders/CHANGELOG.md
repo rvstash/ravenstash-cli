@@ -96,4 +96,5 @@ leaves `CHANGELOG.md` exactly as `main` has it.
 ### Fixed
 
 - `--account` counts again in `rvs art usage`, `repo list`, `repo show`, `repo upstream list`, and every `rvs art package` and `rvs art package tag` command. They ignored it and used the selected account.
+- `rvs uv`, `pnpm`, `go`, `composer`, and `python -m build` stop when the tool does not get the settings of the run, as with a script on `PATH` that starts it in a container. Before, such a tool read from its public registry without a word, and the rules of the repository did not count. `rvs twine upload` also passes the address as an argument, so that a `twine` in a container never uploads to the public PyPI.
 - `rvs art native init` keeps the line endings of the files it changes. It rewrote a file with Windows line endings, such as `package-lock.json`, with Unix ones in every line.

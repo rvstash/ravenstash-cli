@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from .. import output
 from ..runtime import tools
-from .adapter import NativeAdapter
+from .adapter import AddressQuestion, NativeAdapter
 from .common import arg_value, positionals, remove_value_options
 from .pin import source_of_targets
 
@@ -113,6 +113,14 @@ class Composer(NativeAdapter):
             remove_value_options(cmd, set(_DIRECTORY_OPTIONS), native_arg_start)
             env.pop("COMPOSER", None)
         env["COMPOSER_HOME"] = str(home)
+
+    def address_question(
+        self, command: list[str], env: Mapping[str, str], route: RegistryRoute
+    ) -> AddressQuestion:
+        del env
+        # The list has an answer without `config.json` too, where `config repositories` fails.
+        arguments = ["config", "--global", "--list", "--no-plugins", "--no-interaction"]
+        return AddressQuestion([*command, *arguments], route.read_url)
 
     def run_directory(self, argv: list[str], temp_dir: Path) -> Path | None:
         del temp_dir

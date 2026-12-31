@@ -73,7 +73,7 @@ def confirm_context(
     confirm_publish(context.target.display_selector, account, artifacts, yes=yes)
 
 
-def _stdin_is_terminal() -> bool:
+def stdin_is_terminal() -> bool:
     return bool(getattr(sys.stdin, "isatty", lambda: False)())
 
 
@@ -95,7 +95,7 @@ def confirm_question(
     try:
         confirmed = typer.confirm(clean_display(question), default=False, err=True)
     except typer.Abort:
-        if _stdin_is_terminal():
+        if stdin_is_terminal():
             raise
         output.fatal(
             "This change requires confirmation, but no answer could be read. "

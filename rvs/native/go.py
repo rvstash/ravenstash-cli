@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from .. import output
 from ..runtime import tools
 from ..subprocesses import child_environment
-from .adapter import NativeAdapter
+from .adapter import AddressQuestion, NativeAdapter
 from .common import positionals, write_netrc
 
 
@@ -31,6 +31,8 @@ _LOCAL_PARTS = {"mod": {"", "edit", "init"}, "work": {"", "edit", "init", "use"}
 _RUNS_CODE = frozenset({"generate", "run", "test", "tool"})
 # What adds modules to go.sum, and so asks the checksum database about them.
 _ADDS_SUMS = frozenset({"get", "install", "mod", "work"})
+# A go.mod may name another toolchain, which a question must not download.
+_THIS_TOOLCHAIN = {"GOTOOLCHAIN": "local"}
 _CHECKSUM_HINT = (
     "Go looks up modules that are new to go.sum in a public checksum database, which does not "
     "know private ones. If it could not verify a private module, name yours once:\n"
@@ -87,6 +89,12 @@ class Go(NativeAdapter):
         elif auth and "netrc" not in (part.strip() for part in auth.split(";")):
             env["GOAUTH"] = f"netrc;{auth}"
 
+    def address_question(
+        self, command: list[str], env: Mapping[str, str], route: RegistryRoute
+    ) -> AddressQuestion:
+        del route
+        return AddressQuestion([*command, "env", "GOPROXY"], env["GOPROXY"], _THIS_TOOLCHAIN)
+
 
 def _settings(command: list[str], env: Mapping[str, str]) -> dict[str, str]:
     """The settings that count, from *env* or from the file of `go env -w`."""
@@ -99,8 +107,7 @@ def _settings(command: list[str], env: Mapping[str, str]) -> dict[str, str]:
             errors="replace",
             check=False,
             timeout=10,
-            # A go.mod may name another toolchain, which this question must not download.
-            env={**env, "GOTOOLCHAIN": "local"},
+            env={**env, **_THIS_TOOLCHAIN},
         )
         found = json.loads(completed.stdout) if completed.returncode == 0 else {}
     except OSError, ValueError, subprocess.TimeoutExpired:

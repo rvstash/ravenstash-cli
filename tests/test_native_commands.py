@@ -1211,7 +1211,16 @@ def test_native_twine_repo_override_sets_ephemeral_upload_credentials(
     )
 
     assert result.exit_code == 0
-    assert calls[0]["cmd"] == ["/bin/twine", "upload", "dist/demo.whl"]
+    # The address is an argument too: a twine that gets no variables, as in a container,
+    # would upload to the public PyPI.
+    address = f"{PYPI_PUSH_URL}/in/ar_xyzabcde/"
+    assert calls[0]["cmd"] == [
+        "/bin/twine",
+        "upload",
+        "--repository-url",
+        address,
+        "dist/demo.whl",
+    ]
     assert calls[0]["env"]["TWINE_REPOSITORY_URL"] == (f"{PYPI_PUSH_URL}/in/ar_xyzabcde/")
     assert calls[0]["env"]["TWINE_USERNAME"] == "__token__"
     assert calls[0]["env"]["TWINE_PASSWORD"] == "rvs_sltAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"

@@ -27,7 +27,7 @@ from ..artifacts.trash import NATIVE_UNPUBLISH_NOTICE, whole_package_unpublish_h
 from ..publishing import pnpm_publish_items
 from ..runtime import tools
 from ..tool_advisories import detected_version
-from .adapter import NativeAdapter
+from .adapter import AddressQuestion, NativeAdapter
 from .common import arg_value, inject_npm_auth, nearest_named_files, remove_value_options
 from .npm import RegistryCommandGrammar, npm_named_registries, npm_runs_code, npmrc_files
 from .pin import PinSource, npm_pin_source
@@ -167,6 +167,12 @@ class Pnpm(NativeAdapter):
             global_npmrc = temp_dir / "global.npmrc"
             global_npmrc.write_text("", encoding="utf-8")
             env["NPM_CONFIG_GLOBALCONFIG"] = str(global_npmrc)
+
+    def address_question(
+        self, command: list[str], env: Mapping[str, str], route: RegistryRoute
+    ) -> AddressQuestion:
+        del route
+        return AddressQuestion([*command, "config", "get", "registry"], env["PNPM_CONFIG_REGISTRY"])
 
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
         config_home = Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config")
