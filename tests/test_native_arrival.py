@@ -97,6 +97,30 @@ def test_a_tool_that_reads_its_address_from_variables_is_asked(tool: str, tmp_pa
     assert question.address.startswith("https://read.example.test/in/ar_abcdefgh")
 
 
+def test_composer_is_asked_in_a_home_directory_of_its_own(tmp_path) -> None:
+    # `composer config` creates files, and those of the run's directory link to the person's.
+    own = tmp_path / "own"
+    own.mkdir()
+    env = {"COMPOSER_HOME": str(own)}
+    adapter = adapter_for("composer")
+    route = RegistryRoute(
+        "composer", "https://read.example.test", None, "in/ar_abcdefgh", "rvs_slt" + "A" * 43
+    )
+    run = tmp_path / "run"
+    run.mkdir()
+    adapter.inject(["composer", "update"], 1, env, route, run, isolate=False)
+
+    question = adapter.address_question(["composer"], env, route)
+
+    assert question is not None
+    for name in ("COMPOSER_HOME", "COMPOSER_CACHE_DIR"):
+        assert question.env[name].startswith(str(run))
+        assert question.env[name] != env["COMPOSER_HOME"]
+    home = run / "composer-question"
+    assert [path.name for path in home.iterdir()] == ["config.json"]
+    assert question.address in (home / "config.json").read_text(encoding="utf-8")
+
+
 @posix_only
 @pytest.mark.parametrize("arrives", [True, False])
 def test_no_package_is_fetched_when_the_settings_stay_outside(

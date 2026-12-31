@@ -117,10 +117,17 @@ class Composer(NativeAdapter):
     def address_question(
         self, command: list[str], env: Mapping[str, str], route: RegistryRoute
     ) -> AddressQuestion:
-        del env
+        # `composer config` creates the files that it does not find, and the files in the home
+        # directory of the run are links to the person's. So the question gets another one.
+        home = Path(env["COMPOSER_HOME"]).with_name("composer-question")
+        home.mkdir()
+        target = {"type": "composer", "url": route.read_url}
+        settings = {"repositories": [target, {"packagist.org": False}]}
+        (home / "config.json").write_text(json.dumps(settings), encoding="utf-8")
+        own = {"COMPOSER_HOME": str(home), "COMPOSER_CACHE_DIR": str(home / "cache")}
         # The list has an answer without `config.json` too, where `config repositories` fails.
         arguments = ["config", "--global", "--list", "--no-plugins", "--no-interaction"]
-        return AddressQuestion([*command, *arguments], route.read_url)
+        return AddressQuestion([*command, *arguments], route.read_url, own)
 
     def run_directory(self, argv: list[str], temp_dir: Path) -> Path | None:
         del temp_dir
