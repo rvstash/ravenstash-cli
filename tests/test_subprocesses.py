@@ -27,7 +27,8 @@ mode = os.environ["STUB_MODE"]
 
 
 def say(text):
-    print(text, flush=True)
+    # Not `print`: a signal handler calls this too, and may interrupt another call.
+    os.write(1, (text + "\\n").encode())
 
 
 if mode == "exit":
