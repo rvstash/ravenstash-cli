@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.24.1] - 2027-01-01
+
+Detailed release notes: [Ravenstash CLI 0.24.1](docs/releases/0.24.1.md).
+
 ### Changed
 
 - A command imports only its own command group, so `rvs --help`, shell completion, and every command start faster.
@@ -258,7 +262,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.24.1...HEAD
+[0.24.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.24.1
 [0.24.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.24.0
 [0.23.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.23.1
 [0.23.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.23.0
