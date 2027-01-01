@@ -92,9 +92,9 @@ _CODE_HINTS = {
     # Minting a key for `rvs net up`, and creating a key without tags, whose
     # devices belong to the person who created it.
     "PersonRequired": (
-        f"`{COMMAND} net up` and a registration key without --tag need a person's sign-in "
+        "A device without a tag belongs to a person: that needs a person's sign-in "
         f"(`{COMMAND} auth login`) or personal access token. With an automation token or CI "
-        "workload, create a key with --tag."
+        "workload, pass --tag."
     ),
 }
 # RevisionConflict: a policy save names a ``version`` and gets ``current_version`` back;
@@ -120,6 +120,7 @@ _RESERVED_DOMAIN_HINT = (
 )
 # Private Networks' validation (and address) reasons that a command line can fix.
 _REASON_HINTS = {
+    "key_reusable": "Leave out --reusable: the key of a CI job or pod works once.",
     "account_required": f"Pass --account, or choose one with `{COMMAND} account switch`.",
     "ipv4_pool": "Pass each --ipv4-pool as a CIDR range inside 100.64.0.0/10.",
     "pool_excludes_devices": "Keep every device's address inside the new --ipv4-pool.",

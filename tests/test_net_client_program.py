@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NETWORKS = "/v0/net/networks"
 MINT = f"{NETWORKS}/{NETWORK_REF}/registration-keys/mint"
 MINTED_KEY = f"{NETWORKS}/{NETWORK_REF}/registration-keys/nk_k2m3n4p5"
+WORKLOAD = "wk_23456789"
 FORWARDED = ["down", "switch", "status", "ping", "netcheck", "ip", "serve", "cert", "logout"]
 
 
@@ -62,6 +63,11 @@ def _minted(**fields) -> dict:
         (["--shields-up", "--", "--network", "x"], [], ["--shields-up", "--", "--network", "x"]),
         # A value left out reaches the option parser, which refuses it.
         (["--network"], ["--network"], []),
+        (
+            ["--tag", "ci", "--keep", "--advertise-tags=tag:x", "--tag=db"],
+            ["--tag", "ci", "--keep", "--tag=db"],
+            ["--advertise-tags=tag:x"],
+        ),
     ],
 )
 def test_up_splits_its_own_options_from_rvs_net_up(arguments, own, rest) -> None:
@@ -695,6 +701,152 @@ def _assert_minted(net_env, result, *, queries=QUERIES) -> None:
     assert run["key"] == SECRET
     assert "with a one-use registration key" in result.stderr
     assert "already" not in result.stderr
+
+
+# ── Joining with tags ───────────────────────────────────────────────────────
+
+
+KEYS = f"{NETWORKS}/{NETWORK_REF}/registration-keys"
+
+
+def _as(net_env, credential: str) -> None:
+    """Sign in with a stored token, or with the identity of a CI job or pod."""
+    name, value = {"token": ("RVS_TOKEN", "rvs_oat_x"), "workload": ("RVS_WORKLOAD", WORKLOAD)}[
+        credential
+    ]
+    net_env.monkeypatch.setenv(name, value)
+
+
+def _tagged_key(**key) -> dict:
+    return {
+        "key": {"ref": "nk_k2m3n4p5", "kind": "admin", "ephemeral": True, **key},
+        "secret": SECRET,
+        "control_url": CONTROL,
+    }
+
+
+@POSIX
+@pytest.mark.parametrize("credential", ["workload", "token"])
+def test_a_workload_joins_with_its_only_tag(net_env, credential) -> None:
+    net_env.fake_client()
+    _as(net_env, credential)
+    enroll = network(role="enroll", enroll_tags=["tag:ci"])
+    net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([enroll]))
+    net_env.add("POST", KEYS, status=201, json=_tagged_key())
+
+    result = net_env.invoke("up", "--hostname", "job-7")
+
+    assert result.exit_code == 0, result.output
+    assert net_env.write_json("POST", KEYS) == {
+        "tags": ["tag:ci"],
+        "ephemeral": True,
+        "pre_approved": True,
+        "reusable": False,
+        "expires_in_days": 1,
+    }
+    (run,) = net_env.runs()
+    assert run["key"] == SECRET
+    assert run["arguments"][2:] == [f"--login-server={CONTROL}", "--hostname", "job-7"]
+    assert f"Joining private network corp ({NETWORK_REF}) as tag:ci" in result.stderr
+    assert SECRET not in result.output
+    assert not net_env.requests("POST", MINT)
+
+
+@POSIX
+def test_a_workload_with_several_tags_chooses(net_env) -> None:
+    net_env.fake_client()
+    _as(net_env, "workload")
+    # An administrator's role does not make the device of a workload a person's.
+    item = network(role="admin", enroll_tags=["tag:ci", "tag:db"])
+    net_env.add("GET", f"{NETWORKS}/{NETWORK_REF}", json=item)
+    net_env.add("POST", KEYS, status=201, json=_tagged_key())
+
+    asked = net_env.invoke("up", "--network", NETWORK_REF)
+
+    assert asked.exit_code == 2
+    assert "tag:ci" in asked.stderr
+    assert "tag:db" in asked.stderr
+    assert "--tag" in asked.stderr
+    assert not net_env.runs()
+    assert not net_env.requests("POST")
+
+    net_env.add("GET", f"{NETWORKS}/{NETWORK_REF}", json=item)
+    chosen = net_env.invoke("up", "--network", NETWORK_REF, "--tag", "db", "--tag=tag:db")
+
+    assert chosen.exit_code == 0, chosen.output
+    assert net_env.write_json("POST", KEYS)["tags"] == ["tag:db"]
+
+
+@POSIX
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_workload_asks_to_keep_its_device(net_env, kept) -> None:
+    net_env.fake_client()
+    _as(net_env, "workload")
+    enroll = network(role="enroll", enroll_tags=["tag:k8s"])
+    net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([enroll]))
+    # The network keeps a pod's device and never a CI job's.
+    net_env.add("POST", KEYS, status=201, json=_tagged_key(ephemeral=not kept))
+
+    result = net_env.invoke("up", "--keep")
+
+    assert result.exit_code == 0, result.output
+    assert net_env.write_json("POST", KEYS)["ephemeral"] is False
+    assert ("The device of a CI job is never kept" in result.stderr) is not kept
+
+
+@POSIX
+def test_a_person_tags_a_server_that_stays(net_env) -> None:
+    net_env.fake_client()
+    net_env.add("GET", f"{NETWORKS}/{NETWORK_REF}", json=network(enroll_tags=[]))
+    net_env.add("POST", KEYS, status=201, json=_tagged_key(ephemeral=False))
+
+    result = net_env.invoke("up", "--network", NETWORK_REF, "--tag", "server")
+
+    assert result.exit_code == 0, result.output
+    body = net_env.write_json("POST", KEYS)
+    assert (body["tags"], body["ephemeral"]) == (["tag:server"], False)
+    assert "never kept" not in result.stderr
+
+
+@POSIX
+def test_a_tagged_join_that_fails_revokes_its_key(net_env) -> None:
+    net_env.fake_client(exit_code=5)
+    net_env.add("GET", f"{NETWORKS}/{NETWORK_REF}", json=network())
+    net_env.add("POST", KEYS, status=201, json=_tagged_key())
+    net_env.add("DELETE", MINTED_KEY, status=204)
+
+    result = net_env.invoke("up", "--network", NETWORK_REF, "--tag", "ci")
+
+    assert result.exit_code == 5
+    assert len(net_env.requests("DELETE", MINTED_KEY)) == 1
+
+
+@POSIX
+def test_a_tag_registers_a_signed_in_device_again(net_env) -> None:
+    net_env.signed_in()
+    net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([network()]))
+    net_env.add("POST", KEYS, status=201, json=_tagged_key())
+
+    result = net_env.invoke("up", "--tag", "ci")
+
+    assert result.exit_code == 0, result.output
+    (run,) = net_env.runs()
+    assert run["key"] == SECRET
+
+
+@POSIX
+def test_a_workload_without_a_network_creates_none(net_env) -> None:
+    net_env.fake_client()
+    _as(net_env, "workload")
+    net_env.add("GET", NETWORKS, params={"limit": 100}, json=page([]))
+
+    result = net_env.invoke("up")
+
+    assert result.exit_code == 1
+    assert "This workload may not join a private network." in result.stderr
+    assert "Read + Publish" in result.stderr
+    assert not net_env.requests("POST")
+    assert not net_env.runs()
 
 
 # ── From one network to another ──────────────────────────────────────────────

@@ -6,16 +6,23 @@ that comes up without a new key gets none. Otherwise ``up`` mints a one-use
 registration key, runs ``rvs-net up`` with it, and revokes the key when that
 fails or is interrupted. For another network, the device switches to the sign-in
 it has there, or ``rvs-net login`` adds one, and it goes back when that fails.
+
+A device joins as its owner's, or with tags (:func:`_membership`): with ``--tag``,
+or with a CI job's, a pod's, or a token's own right to join devices with tags. It
+then belongs to its tags, needs no approval, and a workload's device is ephemeral
+unless ``--keep``.
 """
 
 from contextlib import suppress
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import typer
 from typer.core import TyperCommand
 
 from .. import output
 from ..api import net_path
+from ..auth import control
 from ..client import ApiError
 from ..identity import COMMAND
 from ..subprocesses import SignalExit, terminate_after_cleanup
@@ -35,12 +42,24 @@ from .context import (
     resolve_network,
 )
 from .errors import NOT_FOUND, CodeError, UsageError, net_command
+from .key import tag
 from .network import first_network
 from .sign_in import SignIn, State
 
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+
 # `rvs net up`'s own options: whether each takes a value.
-_UP_OPTIONS = {"--network": True, "--account": True, "--profile": True, "--ephemeral": False}
+_UP_OPTIONS = {
+    "--network": True,
+    "--account": True,
+    "--profile": True,
+    "--tag": True,
+    "--ephemeral": False,
+    "--keep": False,
+}
 _HELP_OPTIONS = frozenset({"--help", "-h"})
 # Revoking the minted key after a failure must not hold up the command for long: this
 # is the limit of each of its attempts.
@@ -82,14 +101,37 @@ class UpCommand(TyperCommand):
         return super().parse_args(ctx, own)
 
 
+@dataclass(frozen=True)
+class Membership:
+    """What a new key makes of this device in its network."""
+
+    # Whose it is: its tags', or with none, the person's who signs it in.
+    tags: tuple[str, ...]
+    # Removed soon after it goes offline.
+    ephemeral: bool
+
+
 @net_command
 def net_up(
     ctx: typer.Context,
     network: str | None = network_option(),
-    ephemeral: bool = typer.Option(
-        False,
-        "--ephemeral",
-        help="Register this device as ephemeral: removed soon after it goes offline.",
+    tags: list[str] | None = typer.Option(
+        None,
+        "--tag",
+        metavar="TAG",
+        help=(
+            "Join with this tag (NAME or tag:NAME) instead of as your own device; repeat for "
+            "several. A CI job or pod whose access has one tag joins with it unasked."
+        ),
+    ),
+    ephemeral: bool | None = typer.Option(
+        None,
+        "--ephemeral/--keep",
+        help=(
+            "Whether the network removes this device soon after it goes offline. Default: only "
+            "the device of a CI job, a pod, or a token that may only join devices. A CI job's "
+            "is always removed."
+        ),
     ),
     account: str | None = account_option(),
     profile: str | None = profile_option(),
@@ -108,8 +150,12 @@ def net_up(
     in with a new key (`rvs-net login`), and goes back when that fails.
     `rvs-net switch` takes it back later.
 
-    --force-reauth, which also goes to `rvs-net up`, and --ephemeral always mint
-    a key. Every other option goes to `rvs-net up` unchanged, such as
+    With --tag, the device belongs to its tags instead of to you and needs no
+    approval; the network's policy says who may apply a tag. A CI job or a pod
+    that signs in with its own identity joins this way, without a stored key.
+
+    --force-reauth, which also goes to `rvs-net up`, --tag, and --ephemeral
+    always make a key. Every other option goes to `rvs-net up` unchanged, such as
     --hostname NAME, --shields-up, or --accept-routes.
     The key never appears on a command line: `rvs-net up` reads it from a file
     only you can read, removed when it ends. The network's control server goes to `rvs-net up` as
@@ -124,27 +170,30 @@ def net_up(
         )
     program = client_program.client_program()
     here = sign_in.current(program)
-    new_key = ephemeral or client_program.forces_reauth(arguments)
+    new_key = bool(tags) or ephemeral is True or client_program.forces_reauth(arguments)
     needs_key = new_key or here is None or here.state is State.NEEDS_KEY
     stays = network is None and account is None and profile is None
     if here is not None and stays and not needs_key and _keeps_server(program, here, arguments):
         _bring_up(program, here.name, here, arguments, others=True)
         return
     net = context(profile, account)
+    source = control.credential_source()
     if here is not None and stays:
         target = _network_of(net, here)
     else:
         target = resolve_network(
             net,
             network,
-            fetch=here is not None,
+            # Only the answer says what a credential that is no sign-in may join as.
+            fetch=here is not None or bool(tags) or source != control.SESSION,
             prefer=None if here is None else lambda item: _in_network(item, here),
-            first=lambda: first_network(net),
+            first=_no_network_to_join if source == control.OIDC else lambda: first_network(net),
         )
+    membership = _membership(target, tags, ephemeral, workload=source == control.OIDC)
     # From here on, a signal also ends in the cleanup: the key revoked, the device back.
     with terminate_after_cleanup():
         if here is not None and _in_another_network(target, here):
-            _move(net, program, target, here, arguments, new_key=new_key, ephemeral=ephemeral)
+            _move(net, program, target, here, arguments, membership, new_key=new_key)
         elif (
             here is not None
             and not needs_key
@@ -152,8 +201,43 @@ def net_up(
         ):
             _bring_up(program, label(target), here, arguments)
         else:
-            output.note(f"Joining private network {label(target)} with a one-use registration key.")
-            _join(net, program, "up", target, arguments, ephemeral=ephemeral)
+            _join(net, program, "up", target, arguments, membership)
+
+
+def _no_network_to_join() -> dict[str, Any]:
+    """A workload's account always has its network before the workload may join it."""
+    raise CodeError(
+        "This workload may not join a private network.",
+        code=NOT_FOUND,
+        hint=(
+            "In the web app, give the workload access to enroll tagged devices in the network, "
+            "with a trust rule of Read + Publish."
+        ),
+    )
+
+
+def _membership(
+    target: dict[str, Any], tags: Sequence[str] | None, ephemeral: bool | None, *, workload: bool
+) -> Membership:
+    """How this device joins *target*: with the tags given, or those its credential joins with.
+
+    A credential that may only join devices with tags (role ``enroll``), and a CI
+    job or pod that may, joins with its tag unasked; with several, it has to choose.
+    """
+    given = tuple(dict.fromkeys(tag(value) for value in tags or ()))
+    offered = target.get("enroll_tags")
+    offered = [str(value) for value in offered] if isinstance(offered, list) else []
+    enrolls = target.get("role") == "enroll" or (workload and bool(offered))
+    if enrolls and not given:
+        if len(offered) != 1:
+            raise UsageError(
+                f"This access joins devices to private network {label(target)} with tags; "
+                "choose which.",
+                hint="Pass --tag TAG; repeat it for several.",
+                lines=offered,
+            )
+        given = (offered[0],)
+    return Membership(given, (enrolls or workload) if ephemeral is None else ephemeral)
 
 
 def _network_of(net: Context, here: SignIn) -> dict[str, Any]:
@@ -240,11 +324,14 @@ def _join(
     command: str,
     target: dict[str, Any],
     arguments: list[str],
-    *,
-    ephemeral: bool = False,
+    membership: Membership,
 ) -> None:
-    """Run ``rvs-net up`` or ``login`` with a key minted for *target*; revoke it on failure."""
-    minted = create_registration_key(net, target["ref"], {"ephemeral": ephemeral}, mint=True)
+    """Run ``rvs-net up`` or ``login`` with a new one-use key for *target*; revoke it on failure."""
+    as_tags = f" as {', '.join(membership.tags)}" if membership.tags else ""
+    output.note(
+        f"Joining private network {label(target)}{as_tags} with a one-use registration key."
+    )
+    minted = _one_use_key(net, target["ref"], membership)
     try:
         secret = minted.get("secret")
         if not isinstance(secret, str) or not secret:
@@ -259,6 +346,29 @@ def _join(
         if isinstance(exc, SystemExit) and not isinstance(exc, SignalExit):
             _explain_failure(program, command, target)
         raise
+
+
+def _one_use_key(net: Context, network_ref: str, membership: Membership) -> dict[str, Any]:
+    """A key bound to the person who signs in, or one for devices with tags."""
+    if not membership.tags:
+        return create_registration_key(
+            net, network_ref, {"ephemeral": membership.ephemeral}, mint=True
+        )
+    created = create_registration_key(
+        net,
+        network_ref,
+        {
+            "tags": list(membership.tags),
+            "ephemeral": membership.ephemeral,
+            "pre_approved": True,
+            "reusable": False,
+            "expires_in_days": 1,
+        },
+    )
+    key = created.get("key")
+    if not membership.ephemeral and isinstance(key, dict) and key.get("ephemeral") is True:
+        output.note("The device of a CI job is never kept: the network removes it after the job.")
+    return created
 
 
 def _explain_failure(program: str, command: str, target: dict[str, Any]) -> None:
@@ -284,9 +394,9 @@ def _move(
     target: dict[str, Any],
     here: SignIn,
     arguments: list[str],
+    membership: Membership,
     *,
     new_key: bool,
-    ephemeral: bool,
 ) -> None:
     """Take this device from the network of *here* to *target*, and back when that fails.
 
@@ -307,7 +417,7 @@ def _move(
         if there is not None:
             there = sign_in.switch_to(program, there)
         if there is None or new_key or there.state is State.NEEDS_KEY:
-            _join(net, program, command, target, arguments, ephemeral=ephemeral)
+            _join(net, program, command, target, arguments, membership)
             return
         if there.state is State.UNAPPROVED:
             _bring_up(program, label(target), there, arguments)
