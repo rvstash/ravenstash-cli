@@ -387,8 +387,9 @@ def test_shell_installer_passes_shellcheck() -> None:
 
 # ── Shell installer behaviour ─────────────────────────────────────────────────
 
+# The shebang names bash itself: a build sandbox, such as Nix's, has no /usr/bin/env.
 _FAKE_GH = """\
-#!/usr/bin/env bash
+#!{bash}
 set -euo pipefail
 printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
 case "$1 ${2:-}" in
@@ -421,7 +422,7 @@ def _installer_fixture(tmp_path: Path, version: str = VERSION_UNDER_TEST) -> dic
     tools = tmp_path / "tools"
     tools.mkdir(exist_ok=True)
     gh = tools / "gh"
-    gh.write_text(_FAKE_GH, encoding="utf-8")
+    gh.write_text(_FAKE_GH.replace("{bash}", str(shutil.which("bash")), 1), encoding="utf-8")
     gh.chmod(0o755)
     artifacts = tmp_path / "artifacts"
     shutil.rmtree(artifacts, ignore_errors=True)
