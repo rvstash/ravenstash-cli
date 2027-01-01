@@ -167,7 +167,7 @@ The repository's own packages are always checked first and have no stored positi
 | `rvs art select mirror:SOURCE` | Chooses a Ravenstash-provided mirror for its format. |
 | `rvs art select custom-mirror:NAME` | Chooses a custom mirror for its format. |
 
-Add `--select` to `mirror create` to choose the mirror for its format at once. The earlier `rvs art mirror select SOURCE` is deprecated: it still works and prints the `rvs art select` command to use instead.
+Add `--select` to `mirror create` to choose the mirror for its format at once.
 
 ## Browser-only operations
 

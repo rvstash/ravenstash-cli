@@ -27,7 +27,7 @@ SCHEMA_1_SHA256 = "905d00f11ce2ce17830f54b3aabc07acfcabfb2cbcf4bdbb3d700b3f65ac2
 # Schema 2 stores one selected target per format; this is SCHEMA_1 migrated.
 SCHEMA_2 = FIXTURES / "schema-2.toml"
 SCHEMA_2_SHA256 = "6bf5c874fbc506ae634d7108bda01bb7094cd98d2a53cf9735bfaf00170570f8"
-# Schema 3 has private mirrors with their new permanent IDs.
+# Schema 3 names private mirrors pm_; this is SCHEMA_2 migrated.
 SCHEMA_3 = FIXTURES / "schema-3.toml"
 SCHEMA_3_SHA256 = "6a990d3b9a23226775932f566dc8dbe3e3f9bfca412598010f8fb4b90effa6c8"
 PRE_RELEASE_6 = FIXTURES / "pre-release.toml"
@@ -266,7 +266,7 @@ def test_account_without_selection_and_odd_tables_migrate_unchanged() -> None:
     ) == {"schema_version": 2, "profiles": "not a table"}
 
 
-# ── Schema 2 -> 3: private mirrors have new permanent IDs ─────────────────────
+# ── Schema 2 -> 3: the IDs of private mirrors start with pm_ ───────────────────
 
 
 @pytest.mark.parametrize(
@@ -274,43 +274,40 @@ def test_account_without_selection_and_odd_tables_migrate_unchanged() -> None:
     [(SCHEMA_1, BACKUP_1), (SCHEMA_2, BACKUP_2)],
     ids=["schema 1", "schema 2"],
 )
-def test_earlier_schemas_lose_only_their_mirror_selection(
+def test_earlier_schemas_migrate_to_the_current_schema_fixture(
     monkeypatch, tmp_path: Path, fixture: Path, backup: str
 ) -> None:
     config_dir, config_file = _point_config(monkeypatch, tmp_path)
     original = _install(config_file, fixture)
 
-    cfg = cfg_mod.load()
+    cfg_mod.load()
 
-    expected = tomllib.loads(SCHEMA_3.read_text(encoding="utf-8"))
-    del expected["profiles"]["work"]["accounts"]["ac_fake2222"]["selected_targets"]
-    assert _stored(config_file) == expected
+    assert _stored(config_file) == tomllib.loads(SCHEMA_3.read_text(encoding="utf-8"))
     assert (config_dir / backup).read_bytes() == original
-    accounts = cfg.profiles["work"].accounts
-    assert accounts["ac_fake2222"].selected_targets == {}
-    assert list(accounts["ac_fake3333"].selected_targets) == ["npm"]
 
 
-def test_a_repository_stays_selected_beside_a_dropped_mirror() -> None:
-    repository = {"target_type": "repository", "format": "npm"}
+def test_selected_mirrors_of_both_kinds_are_kept_beside_a_repository() -> None:
+    repository = {"target_type": "repository", "format": "npm", "stable_selector": "in/ar_rc_1"}
+    odd = {
+        "plain": {"account_type": "organization"},
+        "list": {"selected_targets": []},
+        "entry": {"selected_targets": {"maven": "not a table"}},
+        "text": "not a table",
+    }
+    custom = {
+        "target_type": "custom_cache",
+        "format": "pypi",
+        "stable_selector": "custom-mirror:rc_fake7777",
+        "display_selector": "custom-mirror:company-python",
+        "remote_cache_ref": "rc_fake7777",
+        "remote_name_cache": "company-python",
+    }
+    official = {"target_type": "official_cache", "format": "maven"}
+    selections = {"pypi": custom, "maven": official, "npm": repository}
     raw = {
         "schema_version": 2,
         "profiles": {
-            "work": {
-                "accounts": {
-                    "ac_fake2222": {
-                        "account_type": "personal",
-                        "selected_targets": {
-                            "pypi": {"target_type": "official_cache", "format": "pypi"},
-                            "npm": repository,
-                            "maven": "not a table",
-                        },
-                    },
-                    "ac_fake3333": {"account_type": "organization"},
-                    "ac_fake4444": {"account_type": "organization", "selected_targets": []},
-                    "ac_fake5555": "not a table",
-                }
-            },
+            "work": {"accounts": {"ac_fake2222": {"selected_targets": selections}, **odd}},
             "no accounts": {"accounts": "not a table"},
             "not a profile": "value",
         },
@@ -319,9 +316,19 @@ def test_a_repository_stays_selected_beside_a_dropped_mirror() -> None:
     migrated = config_migrations.migrate(raw, from_version=2, to_version=3)
 
     accounts = migrated["profiles"]["work"]["accounts"]
-    assert accounts["ac_fake2222"]["selected_targets"] == {"npm": repository}
-    assert accounts["ac_fake3333"] == {"account_type": "organization"}
-    assert accounts["ac_fake4444"]["selected_targets"] == []
+    assert accounts.pop("ac_fake2222")["selected_targets"] == {
+        "pypi": {
+            "target_type": "custom_mirror",
+            "format": "pypi",
+            "stable_selector": "custom-mirror:pm_fake7777",
+            "display_selector": "custom-mirror:company-python",
+            "private_mirror_ref": "pm_fake7777",
+            "mirror_name_cache": "company-python",
+        },
+        "maven": {"target_type": "official_mirror", "format": "maven"},
+        "npm": repository,
+    }
+    assert accounts == odd
     assert migrated["profiles"]["no accounts"] == {"accounts": "not a table"}
     assert config_migrations.migrate(
         {"schema_version": 2, "profiles": "not a table"}, from_version=2, to_version=3

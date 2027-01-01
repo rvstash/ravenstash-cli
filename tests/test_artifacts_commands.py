@@ -599,6 +599,24 @@ def test_artifacts_mirror_show_formats_absent_age_bounds(monkeypatch, tmp_path: 
     assert "ac_23456789" in result.output
 
 
+def test_artifacts_mirror_show_reports_the_health_of_a_custom_mirror(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _isolate_config(monkeypatch, tmp_path)
+    mirror = _private_mirror(
+        source_type="custom",
+        name="company-python",
+        official_source_ref=None,
+        health_state="failing",
+    )
+    _use_fake_client(monkeypatch, _FakeApiClient([mirror]))
+
+    result = runner.invoke(artifacts_cmd.app, ["mirror", "show", "pm_abcdefgh"])
+
+    assert result.exit_code == 0, result.output
+    assert "failing" in result.output
+
+
 def _private_source() -> dict[str, Any]:
     return _repository_entry(
         "shared",
