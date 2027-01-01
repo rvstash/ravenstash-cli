@@ -38,16 +38,16 @@ account_ref = "ac_23456789"
 """
 _PYPI_MIRROR_SELECTION = """
 [profiles.default.accounts.ac_23456789.selected_targets.pypi]
-target_type = "official_cache"
+target_type = "official_mirror"
 account_ref = "ac_23456789"
-stable_selector = "mirror:rc_23456789"
+stable_selector = "mirror:pm_23456789"
 display_selector = "mirror:pypiorg"
 format = "pypi"
-remote_cache_ref = "rc_23456789"
-remote_name_cache = "pypiorg"
+private_mirror_ref = "pm_23456789"
+mirror_name_cache = "pypiorg"
 """
 _BASE_CONFIG = """
-schema_version = 1
+schema_version = 3
 default_profile = "default"
 
 [profiles.default]
@@ -151,7 +151,7 @@ class _FakeClient:
                         "format": fmt,
                         "target": {
                             "kind": kind,
-                            "ref": lane.get("repository") or lane.get("remote_repository"),
+                            "ref": lane.get("repository") or lane.get("private_mirror"),
                             "display": "x",
                         },
                         "advisory_revision": "rev-42",
@@ -250,7 +250,7 @@ def test_each_format_uses_its_own_selected_target(project, monkeypatch):
         },
         {
             "format": "pypi",
-            "remote_repository": "rc_23456789",
+            "private_mirror": "pm_23456789",
             "account": "ac_23456789",
             "packages": [{"name": "django", "version": "5.1.2", "direct": True}],
         },
@@ -325,22 +325,22 @@ def test_target_option_without_the_format_and_mirror_targets(project, monkeypatc
     assert "'repo:test-account/js' has no pypi format." in _flat(result.output)
 
     mirror = {
-        "ref": "rc_npmnpmnp",
+        "ref": "pm_npmnpmnp",
         "source_type": "official",
         "official_source_ref": "npmjs",
         "format": "npm",
         "account": _ACCOUNT,
     }
-    client = _use(monkeypatch, _FakeClient(gets={"/v0/artifacts/remote-caches": [mirror]}))
+    client = _use(monkeypatch, _FakeClient(gets={"/v0/artifacts/private-mirrors": [mirror]}))
     result = _invoke("art", "audit", "--target", "mirror:npmjs", "--format", "npm")
     assert result.exit_code == 0, result.output
-    assert client.posts[0]["lanes"][0]["remote_repository"] == "rc_npmnpmnp"
+    assert client.posts[0]["lanes"][0]["private_mirror"] == "pm_npmnpmnp"
     assert client.posts[0]["lanes"][0]["account"] == "ac_23456789"
 
 
 def test_a_mirror_target_applies_to_its_own_format_only(project, monkeypatch):
     mirror = {
-        "ref": "rc_npmnpmnp",
+        "ref": "pm_npmnpmnp",
         "source_type": "official",
         "official_source_ref": "npmjs",
         "format": "npm",
@@ -357,9 +357,9 @@ def test_a_mirror_target_applies_to_its_own_format_only(project, monkeypatch):
     result = _invoke("art", "audit", "--target", "mirror:npmjs", "--fail-on", "none")
     assert result.exit_code == 0, result.output
     lanes = {lane["format"]: lane for lane in client.posts[0]["lanes"]}
-    assert lanes["npm"]["remote_repository"] == "rc_npmnpmnp"
+    assert lanes["npm"]["private_mirror"] == "pm_npmnpmnp"
     # PyPI keeps its own selection.
-    assert lanes["pypi"]["remote_repository"] == "rc_23456789"
+    assert lanes["pypi"]["private_mirror"] == "pm_23456789"
 
     client = _use(monkeypatch, ByFormat())
     result = _invoke("art", "audit", "--target", "mirror:nothere")
@@ -487,13 +487,13 @@ def test_lane_error_exits_2_and_other_lanes_still_report(project, monkeypatch):
         monkeypatch,
         _FakeClient(
             _lodash_high,
-            lane_error={"pypi": {"code": "RemoteCacheNotFound", "message": "Mirror not found."}},
+            lane_error={"pypi": {"code": "PrivateMirrorNotFound", "message": "Mirror not found."}},
         ),
     )
     result = _invoke("art", "audit")
     assert result.exit_code == 2
     assert len(client.posts) == 1
-    assert "pypi: Mirror not found. (RemoteCacheNotFound)" in _flat(result.output)
+    assert "pypi: Mirror not found. (PrivateMirrorNotFound)" in _flat(result.output)
     assert "GHSA-aaaa-bbbb-cccc" in result.stdout
 
 

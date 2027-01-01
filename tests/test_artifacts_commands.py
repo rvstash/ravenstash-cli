@@ -435,9 +435,9 @@ def test_artifacts_repo_show_renders_repository_details(monkeypatch, tmp_path: P
     assert "4096" in result.output
 
 
-def _remote_cache(**overrides: Any) -> dict[str, Any]:
+def _private_mirror(**overrides: Any) -> dict[str, Any]:
     return {
-        "ref": "rc_abcdefgh",
+        "ref": "pm_abcdefgh",
         "account": dict(_ACCOUNT_SUMMARY),
         "format": "pypi",
         "source_type": "official",
@@ -458,8 +458,8 @@ def _upstream(position: int, **source: Any) -> dict[str, Any]:
     return {
         "position": position,
         "source": {
-            "kind": "remote_cache",
-            "ref": "rc_abcdefgh",
+            "kind": "private_mirror",
+            "ref": "pm_abcdefgh",
             "display_name": "pypiorg",
             "namespace_ref": None,
             "namespace_name": None,
@@ -478,7 +478,7 @@ def test_artifacts_mirror_create_uses_the_default_official_source(
 ) -> None:
     _isolate_config(monkeypatch, tmp_path)
     fake = _FakeApiClient(
-        [[{"ref": "pypiorg", "format": "pypi", "display_name": "PyPI"}], [], _remote_cache()]
+        [[{"ref": "pypiorg", "format": "pypi", "display_name": "PyPI"}], [], _private_mirror()]
     )
     _use_fake_client(monkeypatch, fake)
 
@@ -494,12 +494,12 @@ def test_artifacts_mirror_create_uses_the_default_official_source(
         ),
         (
             "GET",
-            "/v0/artifacts/remote-caches",
+            "/v0/artifacts/private-mirrors",
             {"account_ref": "ac_23456789", "format": "pypi", "limit": 100},
         ),
         (
             "POST",
-            "/v0/artifacts/remote-caches",
+            "/v0/artifacts/private-mirrors",
             {"account_ref": "ac_23456789", "source_ref": "pypiorg"},
         ),
     ]
@@ -522,7 +522,7 @@ def test_artifacts_official_remote_add_uses_public_source_ref(monkeypatch, tmp_p
                 "next_cursor": None,
             },
             [],
-            _remote_cache(ref="rc_23456789"),
+            _private_mirror(ref="pm_23456789"),
         ]
     )
     _use_fake_client(monkeypatch, fake)
@@ -540,12 +540,12 @@ def test_artifacts_official_remote_add_uses_public_source_ref(monkeypatch, tmp_p
         ),
         (
             "GET",
-            "/v0/artifacts/remote-caches",
+            "/v0/artifacts/private-mirrors",
             {"account_ref": "ac_23456789", "format": "pypi", "limit": 100},
         ),
         (
             "POST",
-            "/v0/artifacts/remote-caches",
+            "/v0/artifacts/private-mirrors",
             {"account_ref": "ac_23456789", "source_ref": "pypiorg", "min_age_hours": 24.0},
         ),
     ]
@@ -555,7 +555,7 @@ def test_artifacts_official_remote_list_reports_external_publication_control(
     monkeypatch, tmp_path: Path
 ) -> None:
     _isolate_config(monkeypatch, tmp_path)
-    fake = _FakeApiClient([[_remote_cache(ref="rc_23456789", official_source_ref="pypi")]])
+    fake = _FakeApiClient([[_private_mirror(ref="pm_23456789", official_source_ref="pypi")]])
     _use_fake_client(monkeypatch, fake)
     tables: list[tuple[list[str], list[list[str]]]] = []
     monkeypatch.setattr(
@@ -570,13 +570,13 @@ def test_artifacts_official_remote_list_reports_external_publication_control(
     assert fake.calls == [
         (
             "GET",
-            "/v0/artifacts/remote-caches",
+            "/v0/artifacts/private-mirrors",
             {"account_ref": "ac_23456789", "format": "pypi", "limit": 100},
         )
     ]
     assert tables[0][1][0][0] == "org:test-account"
-    assert tables[0][0][1] == "Remote-cache ref"
-    assert tables[0][1][0][1] == "rc_23456789"
+    assert tables[0][0][1] == "Private mirror ref"
+    assert tables[0][1][0][1] == "pm_23456789"
     assert tables[0][0][3] == "Publication"
     assert tables[0][1][0][3] == "externally_controlled"
     assert tables[0][1][0][4] == "mirror:pypi"
@@ -585,13 +585,13 @@ def test_artifacts_official_remote_list_reports_external_publication_control(
 
 def test_artifacts_mirror_show_formats_absent_age_bounds(monkeypatch, tmp_path: Path) -> None:
     _isolate_config(monkeypatch, tmp_path)
-    fake = _FakeApiClient([_remote_cache()])
+    fake = _FakeApiClient([_private_mirror()])
     _use_fake_client(monkeypatch, fake)
 
-    result = runner.invoke(artifacts_cmd.app, ["mirror", "show", "rc_abcdefgh"])
+    result = runner.invoke(artifacts_cmd.app, ["mirror", "show", "pm_abcdefgh"])
 
     assert result.exit_code == 0, result.output
-    assert fake.calls == [("GET", "/v0/artifacts/remote-caches/rc_abcdefgh", None)]
+    assert fake.calls == [("GET", "/v0/artifacts/private-mirrors/pm_abcdefgh", None)]
     assert "No minimum" in result.output
     assert "No maximum" in result.output
     assert "None hours" not in result.output
@@ -659,8 +659,8 @@ def test_artifacts_repo_upstream_list_is_addressed_by_position(monkeypatch, tmp_
         ["repo", "upstream", "update", "platform/app", "pypi", "1"],
         ["repo", "upstream", "remove", "platform/app", "pypi", "1"],
         ["repo", "upstream", "reorder", "platform/app", "npm", "1", "2"],
-        ["mirror", "set-age", "rc_abcdefgh", "--min-age-hours", "1"],
-        ["mirror", "delete", "rc_abcdefgh", "--yes"],
+        ["mirror", "set-age", "pm_abcdefgh", "--min-age-hours", "1"],
+        ["mirror", "delete", "pm_abcdefgh", "--yes"],
         ["package", "delete-version", "demo", "--yes"],
     ],
 )
@@ -1408,7 +1408,7 @@ def test_unknown_open_enum_values_are_displayed_as_is(monkeypatch, tmp_path: Pat
                 )
                 | {"resolution_tier": "partner_tier", "publication_control": "partner_signed"}
             ],
-            [_remote_cache(source_type="partner", name="vendor", official_source_ref=None)],
+            [_private_mirror(source_type="partner", name="vendor", official_source_ref=None)],
         ]
     )
     _use_fake_client(monkeypatch, fake)
@@ -1435,7 +1435,7 @@ def test_a_target_with_values_rvs_cannot_store_is_refused() -> None:
             _repository_entry(namespace={"ref": "pb_abcdefgh", "name": "x", "realm": "public"})
         )
     with pytest.raises(ValueError, match="conda"):
-        targets._remote_target(_remote_cache(format="conda"), "official_cache")
+        targets._remote_target(_private_mirror(format="conda"), "official_mirror")
 
 
 _SELECTED_REPOSITORY_CONFIG = """
@@ -1520,9 +1520,12 @@ def test_package_commands_need_a_selection_or_target(monkeypatch, tmp_path: Path
     assert fake.calls == []
 
 
-_SELECTED_MIRROR_CONFIG = _SELECTED_REPOSITORY_CONFIG.replace(
-    'target_type = "repository"', 'target_type = "official_cache"\nformat = "pypi"'
-).replace('display_selector = "test-account/repo"', 'display_selector = "mirror:pypiorg"')
+_SELECTED_MIRROR_CONFIG = (
+    _SELECTED_REPOSITORY_CONFIG.replace("schema_version = 1", "schema_version = 3")
+    .replace(".selected_target]", ".selected_targets.pypi]")
+    .replace('target_type = "repository"', 'target_type = "official_mirror"\nformat = "pypi"')
+    .replace('display_selector = "test-account/repo"', 'display_selector = "mirror:pypiorg"')
+)
 
 
 @pytest.mark.parametrize(
@@ -1768,7 +1771,7 @@ def test_package_tag_list_names_each_tag_source_and_marks_read_only_tags(
             "beta", "1.1.0-beta.1", read_only=False, source="repository", upstream_position=None
         ),
         _upstream_tag("canary", "2.2.0-canary.4"),
-        _upstream_tag("next", "3.0.0-rc.1", source="remote_cache", position=3),
+        _upstream_tag("next", "3.0.0-rc.1", source="private_mirror", position=3),
         # An upstream Ravenstash could not identify has no position.
         _upstream_tag("lts", "1.8.2", source="upstream", position=None),
         _upstream_tag("edge", "4.0.0", source="some_future_source", position=None),
@@ -1804,7 +1807,7 @@ def test_package_tag_list_names_each_tag_source_and_marks_read_only_tags(
             "",
             "",
         ],
-        "next": ["next", "3.0.0-rc.1", "effective", "remote cache (position 3)", "yes", "", ""],
+        "next": ["next", "3.0.0-rc.1", "effective", "private mirror (position 3)", "yes", "", ""],
         "lts": ["lts", "1.8.2", "effective", "upstream", "yes", "", ""],
         # A source `rvs` does not know yet is shown as Ravenstash reports it.
         "edge": ["edge", "4.0.0", "effective", "some_future_source", "yes", "", ""],
@@ -1839,7 +1842,7 @@ def test_package_tag_list_json_passes_the_source_fields_through(
     _isolate_config(monkeypatch, tmp_path)
     items = [
         _package_tag("latest", "1.0.0", read_only=False, source="repository"),
-        _upstream_tag("next", "3.0.0-rc.1", source="remote_cache"),
+        _upstream_tag("next", "3.0.0-rc.1", source="private_mirror"),
     ]
     _use_fake_client(monkeypatch, _FakeApiClient([_npm_repository(), items]))
     output.set_json(True)
@@ -2013,8 +2016,8 @@ def test_package_show_names_the_source_of_an_upstream_tag() -> None:
         == "beta=2.0.0-beta.1 (from upstream repository)"
     )
     assert (
-        artifacts_cmd._tag_detail_label(_upstream_tag("next", "3.0.0", source="remote_cache"))
-        == "next=3.0.0 (from remote cache)"
+        artifacts_cmd._tag_detail_label(_upstream_tag("next", "3.0.0", source="private_mirror"))
+        == "next=3.0.0 (from private mirror)"
     )
     # The repository's own tags carry no source note, for publishers and readers.
     assert (
@@ -2396,8 +2399,8 @@ def test_package_show_lists_the_tags_of_an_upstream_supplied_package(
 ) -> None:
     _isolate_config(monkeypatch, tmp_path)
     tags = [
-        _upstream_tag("latest", "4.17.21", source="remote_cache"),
-        _upstream_tag("next", "5.0.0-rc.2", source="remote_cache"),
+        _upstream_tag("latest", "4.17.21", source="private_mirror"),
+        _upstream_tag("next", "5.0.0-rc.2", source="private_mirror"),
     ]
     fake = _FakeApiClient(
         [
@@ -2416,14 +2419,14 @@ def test_package_show_lists_the_tags_of_an_upstream_supplied_package(
 
     assert result.exit_code == 0, result.output
     text = " ".join(result.stdout.split())
-    assert "latest=4.17.21 (from remote cache), next=5.0.0-rc.2 (from remote cache)" in text
+    assert "latest=4.17.21 (from private mirror), next=5.0.0-rc.2 (from private mirror)" in text
     for placeholder in ("None", "?", "hidden", "fallback"):
         assert placeholder not in text
 
 
 def test_package_show_json_carries_the_tag_source_fields(monkeypatch, tmp_path: Path) -> None:
     _isolate_config(monkeypatch, tmp_path)
-    tags = [_upstream_tag("latest", "4.17.21", source="remote_cache")]
+    tags = [_upstream_tag("latest", "4.17.21", source="private_mirror")]
     fake = _FakeApiClient(
         [
             _npm_repository(),

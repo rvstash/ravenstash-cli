@@ -59,7 +59,7 @@ def official(
     owner: dict[str, Any], kind: str, source: str, *, default: bool | None = True
 ) -> dict[str, Any]:
     item = {
-        "ref": f"rc_{source.replace('-', '')[:8].ljust(8, '2')}",
+        "ref": f"pm_{source.replace('-', '')[:8].ljust(8, '2')}",
         "account": summary(owner),
         "format": kind,
         "source_type": "official",
@@ -106,7 +106,7 @@ class FakeApi:
             return Response({"items": self.accounts, "next_cursor": None})
         if path == "/v0/platform/me":
             return Response({"principal_type": "user", "user": None, "credential": None})
-        if path == "/v0/artifacts/remote-caches":
+        if path == "/v0/artifacts/private-mirrors":
             items = [
                 item
                 for item in self.remotes
@@ -140,7 +140,7 @@ class FakeApi:
         if path == "/v0/artifacts/repositories":
             assert self.repo is not None
             return Response(self.repo)
-        if path == "/v0/artifacts/remote-caches":
+        if path == "/v0/artifacts/private-mirrors":
             if isinstance(self.create, Exception):
                 raise self.create
             created = self.create.json()
@@ -148,14 +148,14 @@ class FakeApi:
                 self.remotes.append(created)
             return self.create
         for item in self.remotes:
-            if path == f"/v0/artifacts/remote-caches/{item['ref']}/mint-token":
+            if path == f"/v0/artifacts/private-mirrors/{item['ref']}/mint-token":
                 return Response(
                     {
                         "access_token": "rvs_sltEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA",
                         "token_type": "bearer",
                         "expires_in": 14400,
                         "account_ref": item["account"]["ref"],
-                        "remote_cache_ref": item["ref"],
+                        "private_mirror_ref": item["ref"],
                         "format": item["format"],
                         "native_path": f"/o/{item['official_source_ref']}",
                         "operations": ["read"],
@@ -172,7 +172,7 @@ def isolate(monkeypatch, tmp_path: Path, account: dict[str, Any] = PERSONAL) -> 
     config_dir.mkdir()
     config_file = config_dir / "config.toml"
     config_file.write_text(
-        f"""schema_version = 2
+        f"""schema_version = 3
 default_profile = "alice"
 
 [profiles.alice]
@@ -381,7 +381,7 @@ def test_clear_removes_one_format_or_all(monkeypatch, tmp_path):
 
 def test_configuration_rejects_a_target_stored_for_another_format(monkeypatch, tmp_path):
     isolate(monkeypatch, tmp_path)
-    mirror = targets._remote_target(official(PERSONAL, "pypi", "pypiorg"), "official_cache")
+    mirror = targets._remote_target(official(PERSONAL, "pypi", "pypiorg"), "official_mirror")
 
     with pytest.raises(ValueError, match="pypi target cannot be selected for npm"):
         cfg_mod.update_selected_artifact_targets(
@@ -418,7 +418,7 @@ def test_personal_read_without_selection_uses_the_default_mirror(monkeypatch, tm
     ]
     note = " ".join(result.stderr.split())
     assert "Using mirror:pypiorg, the default pypi mirror (no pypi target selected" in note
-    assert "/v0/artifacts/remote-caches/rc_pypiorg2/mint-token" in fake.paths()
+    assert "/v0/artifacts/private-mirrors/pm_pypiorg2/mint-token" in fake.paths()
     # Nothing is selected or created on the user's behalf.
     assert selected() == {}
     assert all(method == "GET" or "mint-token" in path for method, path, _ in fake.calls)
@@ -472,7 +472,7 @@ def test_organization_never_falls_back_to_a_mirror(monkeypatch, tmp_path):
     assert result.exit_code == 1
     assert "No Ravenstash target is selected for pypi" in text(result)
     assert calls == []
-    assert "/v0/artifacts/remote-caches" not in fake.paths()
+    assert "/v0/artifacts/private-mirrors" not in fake.paths()
 
 
 def test_organization_package_read_reports_the_missing_selection(monkeypatch, tmp_path):
@@ -494,7 +494,7 @@ def test_automation_never_falls_back_to_a_mirror(monkeypatch, tmp_path):
     assert result.exit_code == 1
     assert "No Ravenstash target is selected for pypi" in text(result)
     assert calls == []
-    assert "/v0/artifacts/remote-caches" not in fake.paths()
+    assert "/v0/artifacts/private-mirrors" not in fake.paths()
 
 
 def test_publish_never_falls_back_to_a_mirror(monkeypatch, tmp_path):
@@ -572,7 +572,7 @@ def test_container_commands_explain_how_to_choose_a_repository(monkeypatch, tmp_
     assert "need a private repository with the oci format" in message
     assert "rvs art select NAMESPACE/REPOSITORY" in message
     assert "dashboard" in message
-    assert "/v0/artifacts/remote-caches" not in fake.paths()
+    assert "/v0/artifacts/private-mirrors" not in fake.paths()
 
 
 # ── Discovery and package commands use the selection of their format ─────────
@@ -666,7 +666,7 @@ def test_mirror_create_by_format_uses_the_default_source(monkeypatch, tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "Added private mirror 'mirror:pypiorg'" in text(result)
-    assert ("POST", "/v0/artifacts/remote-caches") in [(m, p) for m, p, _ in fake.calls]
+    assert ("POST", "/v0/artifacts/private-mirrors") in [(m, p) for m, p, _ in fake.calls]
     assert selected() == {"pypi": "mirror:pypiorg"}
 
 
@@ -696,7 +696,7 @@ def test_mirror_create_treats_an_older_server_conflict_as_existing(monkeypatch, 
         """The mirror appears between the first lookup and the request."""
 
         def post(self, path: str, json: dict[str, Any] | None = None) -> Response:
-            if path == "/v0/artifacts/remote-caches":
+            if path == "/v0/artifacts/private-mirrors":
                 self.remotes.append(existing)
             return super().post(path, json)
 
@@ -709,7 +709,7 @@ def test_mirror_create_treats_an_older_server_conflict_as_existing(monkeypatch, 
 
     assert result.exit_code == 0, result.output
     assert "already exists" in text(result)
-    assert ("POST", "/v0/artifacts/remote-caches") in [(m, p) for m, p, _ in fake.calls]
+    assert ("POST", "/v0/artifacts/private-mirrors") in [(m, p) for m, p, _ in fake.calls]
     assert selected() == {"pypi": "mirror:pypiorg"}
 
 
@@ -741,14 +741,14 @@ def test_mirror_create_without_a_default_source_fails(monkeypatch, tmp_path):
     assert "no default pypi mirror source" in text(result)
 
 
-def test_default_official_cache_ignores_other_accounts_formats_and_families():
-    assert targets.default_official_cache([], "pypi") is None
+def test_default_official_mirror_ignores_other_accounts_formats_and_families():
+    assert targets.default_official_mirror([], "pypi") is None
     custom = {**official(PERSONAL, "pypi", "pypiorg"), "source_type": "custom"}
-    assert targets.default_official_cache([custom], "pypi") is None
+    assert targets.default_official_mirror([custom], "pypi") is None
     other_format = official(PERSONAL, "npm", "npmjs")
-    assert targets.default_official_cache([other_format], "pypi") is None
+    assert targets.default_official_mirror([other_format], "pypi") is None
     assert (
-        targets.default_official_cache([official(PERSONAL, "oci", "x", default=None)], "oci")
+        targets.default_official_mirror([official(PERSONAL, "oci", "x", default=None)], "oci")
         is None
     )
 
@@ -756,13 +756,13 @@ def test_default_official_cache_ignores_other_accounts_formats_and_families():
 def test_the_well_known_default_is_used_only_when_the_server_cannot_tell():
     unknown = official(PERSONAL, "pypi", "pypiorg", default=None)
     other_unknown = official(PERSONAL, "pypi", "pytorch", default=None)
-    assert targets.default_official_cache([other_unknown, unknown], "pypi") == unknown
+    assert targets.default_official_mirror([other_unknown, unknown], "pypi") == unknown
     not_default = official(PERSONAL, "pypi", "pypiorg", default=False)
     other = official(PERSONAL, "pypi", "pytorch", default=False)
     # The server moved the default to a source this account has no mirror of.
-    assert targets.default_official_cache([other, not_default], "pypi") is None
+    assert targets.default_official_mirror([other, not_default], "pypi") is None
     marked = official(PERSONAL, "pypi", "pytorch", default=True)
-    assert targets.default_official_cache([not_default, marked], "pypi") == marked
+    assert targets.default_official_mirror([not_default, marked], "pypi") == marked
 
 
 def test_select_and_clear_accept_the_short_format_option(monkeypatch, tmp_path):
@@ -819,7 +819,7 @@ def test_a_failed_default_mirror_lookup_is_named(monkeypatch, tmp_path, capsys):
 
     class _Offline(FakeApi):
         def get(self, path: str, params: dict[str, Any] | None = None) -> Response:
-            if path == "/v0/artifacts/remote-caches":
+            if path == "/v0/artifacts/private-mirrors":
                 raise httpx.ConnectError("connection refused")
             return super().get(path, params)
 
@@ -842,7 +842,7 @@ def test_token_mint_uses_the_selection_of_every_requested_format(monkeypatch, tm
             "pypi": replace(repo_target, format="pypi"),
             "npm": replace(repo_target, format="npm"),
             "maven": targets._remote_target(
-                official(PERSONAL, "maven", "maven-central"), "official_cache"
+                official(PERSONAL, "maven", "maven-central"), "official_mirror"
             ),
         },
         profile="alice",
@@ -865,7 +865,9 @@ def test_oras_templates_use_the_oci_selection(monkeypatch, tmp_path):
     cfg_mod.update_selected_artifact_targets(
         select={
             "oci": replace(targets._repository_target(repo), format="oci"),
-            "pypi": targets._remote_target(official(PERSONAL, "pypi", "pypiorg"), "official_cache"),
+            "pypi": targets._remote_target(
+                official(PERSONAL, "pypi", "pypiorg"), "official_mirror"
+            ),
         },
         profile="alice",
         account_ref="ac_personal",

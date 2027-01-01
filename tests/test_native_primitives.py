@@ -96,7 +96,7 @@ def test_read_templates_exclude_publish_instructions(found, tool):
 
 
 def test_mirrors_default_to_read_and_never_downgrade_explicit_publish(found):
-    found.target.target_type = "official_cache"
+    found.target.target_type = "official_mirror"
     object.__setattr__(found, "formats", ("pypi",))
     assert render(found, "uv", None, None)["access"] == "read"
     for tool in ("uv", "twine"):
@@ -186,7 +186,7 @@ def test_endpoint_json_adds_publish_address_and_access_selects_one_raw_value(fou
 
 
 def test_endpoint_omits_publish_address_for_read_only_mirror(found):
-    found.target.target_type = "official_cache"
+    found.target.target_type = "official_mirror"
     object.__setattr__(found, "formats", ("pypi",))
 
     result = runner.invoke(app, ["--json", "art", "endpoint", "--format", "pypi"])

@@ -38,7 +38,7 @@ def _isolate(monkeypatch, tmp_path: Path, content: str, *, upgraded: bool = True
         # An installation the one-time storage upgrade already ran on.
         (config_dir / "credential-storage-version").write_text("2\n", encoding="utf-8")
     if "schema_version" not in normalized:
-        normalized = f"schema_version = 2\n{normalized}"
+        normalized = f"schema_version = 3\n{normalized}"
     config_file.write_text(normalized + "\n", encoding="utf-8")
     monkeypatch.setattr(cfg_mod, "CONFIG_DIR", config_dir)
     monkeypatch.setattr(cfg_mod, "CONFIG_FILE", config_file)
@@ -565,7 +565,7 @@ def test_writability_is_checked_once_per_process(
 def _legacy_config(default: str, profile_store: str | None) -> str:
     pinned = f'credential_store = "{profile_store}"\n' if profile_store else ""
     return f"""
-schema_version = 2
+schema_version = 3
 default_profile = "default"
 credential_store = "{default}"
 

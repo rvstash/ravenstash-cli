@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 _CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 _REPOSITORIES = "/v0/artifacts/repositories"
-_MIRRORS = "/v0/artifacts/remote-caches"
+_MIRRORS = "/v0/artifacts/private-mirrors"
 
 
 def _write(path: Path, content: object) -> Path:

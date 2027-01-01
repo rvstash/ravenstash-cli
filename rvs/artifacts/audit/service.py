@@ -15,7 +15,7 @@ from ...native.adapters import adapter_for
 from ...native.pin import display_path, profile_pin
 from ..formats import OPTIONAL_FORMATS, joined
 from ..targets import (
-    matching_remote_caches,
+    matching_private_mirrors,
     parse_target,
     remote_target_name,
     repository_formats,
@@ -66,7 +66,7 @@ class LaneTarget:
     """The repository or private mirror one format is audited against."""
 
     kind: Literal["repository", "mirror"]
-    # An ID-based repository target (in/ar_...) or a remote-cache ID (rc_...).
+    # An ID-based repository target (in/ar_...) or a private mirror ID (pm_...).
     ref: str
     display: str
     account_ref: str
@@ -74,7 +74,7 @@ class LaneTarget:
     def wire(self) -> dict[str, str]:
         if self.kind == "repository":
             return {"repository": self.ref}
-        return {"remote_repository": self.ref, "account": self.account_ref}
+        return {"private_mirror": self.ref, "account": self.account_ref}
 
     def as_json(self) -> dict[str, str]:
         return {"kind": self.kind, "ref": self.ref, "display": self.display}
@@ -150,7 +150,7 @@ def _mirrors(client: ApiClient, account_ref: str, kind: AuditFormat) -> list[dic
     """The account's mirrors of the format; none where the API does not know the format yet."""
     try:
         return collection_all(
-            client, artifacts_path("remote-caches"), {"account_ref": account_ref, "format": kind}
+            client, artifacts_path("private-mirrors"), {"account_ref": account_ref, "format": kind}
         )
     except ApiError as exc:
         if kind in OPTIONAL_FORMATS and exc.status_code == 422:
@@ -213,13 +213,13 @@ def resolve_option(
             remotes = _mirrors(client, account_ref, kind)
             if remotes or kind not in OPTIONAL_FORMATS:
                 searched.append(kind)
-            matches = matching_remote_caches(remotes, spec.target_type, spec.selector)
+            matches = matching_private_mirrors(remotes, spec.target_type, spec.selector)
         except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             choices[kind] = TargetChoice("option", error=str(exc))
             continue
         if len(matches) > 1:
             choices[kind] = TargetChoice(
-                "option", error=f"'{target}' matches several {kind} mirrors; use its rc_... ID."
+                "option", error=f"'{target}' matches several {kind} mirrors; use its pm_... ID."
             )
         elif matches:
             choices[kind] = TargetChoice("option", _mirror_lane(matches[0]))
@@ -258,7 +258,7 @@ def resolve_pin(
                 error=f"{pinned}, but {repository_target_name(repository)} has no {kind} format.",
             )
         spec = parse_target(selector)
-        matches = matching_remote_caches(
+        matches = matching_private_mirrors(
             _mirrors(client, account_ref, kind), spec.target_type, spec.selector
         )
     except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
@@ -291,9 +291,9 @@ def resolve_selection(
         lane = LaneTarget(
             "repository", saved.stable_selector, saved.display_selector, saved.account_ref
         )
-    elif saved.remote_cache_ref:
+    elif saved.private_mirror_ref:
         lane = LaneTarget(
-            "mirror", saved.remote_cache_ref, saved.display_selector, saved.account_ref
+            "mirror", saved.private_mirror_ref, saved.display_selector, saved.account_ref
         )
     else:
         return TargetChoice(

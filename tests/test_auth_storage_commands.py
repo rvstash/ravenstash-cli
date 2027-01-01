@@ -34,7 +34,7 @@ def _isolate(monkeypatch, tmp_path: Path, store: str | None) -> Path:
     config_dir.mkdir(mode=0o700)
     pinned = f'credential_store = "{store}"\n' if store else ""
     (config_dir / "config.toml").write_text(
-        f"""schema_version = 2
+        f"""schema_version = 3
 default_profile = "default"
 
 [profiles.default]

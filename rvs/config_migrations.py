@@ -14,7 +14,7 @@ from collections.abc import Callable
 
 
 SCHEMA_VERSION_KEY = "schema_version"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 Migration = Callable[[dict], dict]
 
@@ -54,9 +54,42 @@ def _per_format_selections(raw: dict) -> dict:
     return raw
 
 
+def _without_mirror_selections(raw: dict) -> dict:
+    """Schema 2 -> 3: a selected private mirror is dropped, a repository is kept.
+
+    Private mirrors have new permanent IDs, so a selection saved with an earlier
+    one names nothing any more; the format is then unselected until the next
+    ``rvs art select``.
+    """
+    profiles = raw.get("profiles")
+    if not isinstance(profiles, dict):
+        return raw
+    for profile in profiles.values():
+        accounts = profile.get("accounts") if isinstance(profile, dict) else None
+        if not isinstance(accounts, dict):
+            continue
+        for account in accounts.values():
+            selections = account.get("selected_targets") if isinstance(account, dict) else None
+            if not isinstance(selections, dict):
+                continue
+            kept = {
+                kind: selected
+                for kind, selected in selections.items()
+                if isinstance(selected, dict) and selected.get("target_type") == "repository"
+            }
+            if kept:
+                account["selected_targets"] = kept
+            else:
+                del account["selected_targets"]
+    return raw
+
+
 # Maps a schema version to the pure transform that upgrades a parsed config of
 # that version to the next one. Schema 1 is the first, so nothing migrates to it.
-MIGRATIONS: dict[int, Migration] = {1: _per_format_selections}
+MIGRATIONS: dict[int, Migration] = {
+    1: _per_format_selections,
+    2: _without_mirror_selections,
+}
 
 
 def migrate(raw: dict, *, from_version: int, to_version: int) -> dict:

@@ -23,7 +23,7 @@ from test_audit_command import (
 
 _SELECTION = _NPM_SELECTION.replace("npm", "composer")
 _REPOSITORIES = "/v0/artifacts/repositories"
-_MIRRORS = "/v0/artifacts/remote-caches"
+_MIRRORS = "/v0/artifacts/private-mirrors"
 _BACKEND = {
     "ref": "ar_backend1",
     "name": "backend",
@@ -32,7 +32,7 @@ _BACKEND = {
     "account": {"ref": "ac_23456789"},
 }
 _PACKAGIST = {
-    "ref": "rc_packagist",
+    "ref": "pm_packagist",
     "official_source_ref": "packagist-org",
     "name": "Packagist",
     "source_type": "official",

@@ -15,7 +15,7 @@ from .targets import (
     PackageFormat,
     _remote_target,
     _repository_target,
-    matching_remote_caches,
+    matching_private_mirrors,
     parse_target,
     remote_public_name,
     repository_formats,
@@ -166,8 +166,8 @@ def discover(
         params = {"account_ref": account_ref}
         if kind is not None:
             params["format"] = kind
-        remotes = collection_all(client, artifacts_path("remote-caches"), params)
-        matches = matching_remote_caches(remotes, spec.target_type, spec.selector)
+        remotes = collection_all(client, artifacts_path("private-mirrors"), params)
+        matches = matching_private_mirrors(remotes, spec.target_type, spec.selector)
         if len(matches) != 1:
             raise ValueError(
                 "Mirror was not found or is ambiguous; specify --account and --format."
@@ -175,7 +175,7 @@ def discover(
         remote = matches[0]
         selected = _remote_target(remote, spec.target_type)
         formats = (str(remote["format"]),)
-        prefix = "o" if spec.target_type == "official_cache" else "c"
+        prefix = "o" if spec.target_type == "official_mirror" else "c"
         path = f"{prefix}/{remote_public_name(remote)}"
     if not formats:
         raise ValueError("The target has no enabled formats.")

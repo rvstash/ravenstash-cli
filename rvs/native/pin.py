@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
 
 PinFamily = Literal["uv", "npm", "composer", "cargo", "nuget"]
-PinTargetType = Literal["repository", "official_cache", "custom_cache"]
+PinTargetType = Literal["repository", "official_mirror", "custom_mirror"]
 
 # The last path segment of a format's read address below the target's root.
 _READ_ENDINGS = {"pypi": "simple", "nuget": "index.json"}
@@ -180,9 +180,9 @@ def classify_address(
         if not mirror and prefix == "in" and name.startswith("ar_"):
             return PinAddress("repository", f"in/{name}", f"in/{name}")
         if mirror and prefix == "o":
-            return PinAddress("official_cache", f"mirror:{name}", f"o/{name}")
+            return PinAddress("official_mirror", f"mirror:{name}", f"o/{name}")
         if mirror and prefix == "c":
-            return PinAddress("custom_cache", f"custom-mirror:{name}", f"c/{name}")
+            return PinAddress("custom_mirror", f"custom-mirror:{name}", f"c/{name}")
     return None
 
 
@@ -449,7 +449,7 @@ def selection_is_pin(saved: cfg_mod.ArtifactTarget, pin: ProjectPin) -> bool:
     if pin.target.target_type == "repository":
         return saved.stable_selector == pin.target.selector
     name = pin.target.native_path.split("/", 1)[1]
-    return saved.target_type == pin.target.target_type and saved.remote_name_cache == name
+    return saved.target_type == pin.target.target_type and saved.mirror_name_cache == name
 
 
 def same_target(pin: ProjectPin, native_path: str) -> bool:

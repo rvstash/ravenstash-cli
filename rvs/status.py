@@ -121,20 +121,20 @@ def inspect_selection(profile: str | None = None, account: str | None = None) ->
 def _default_mirrors(selection: Selection) -> dict[str, str | None] | None:
     """Return each package format's default mirror name, or ``None`` if unknown."""
     from .api import artifacts_path, collection_all
-    from .artifacts.targets import default_official_cache, remote_target_name
+    from .artifacts.targets import default_official_mirror, remote_target_name
     from .client import ApiClient, ApiError
 
     try:
         remotes = collection_all(
             ApiClient.from_profile(selection.profile_name),
-            artifacts_path("remote-caches"),
+            artifacts_path("private-mirrors"),
             {"account_ref": selection.account_ref},
         )
     except ApiError, httpx.HTTPError, KeyError, TypeError, ValueError:
         return None
     result: dict[str, str | None] = {}
     for kind in PACKAGE_FORMATS:
-        remote = default_official_cache(remotes, kind)
+        remote = default_official_mirror(remotes, kind)
         result[kind] = remote_target_name(remote) if remote is not None else None
     return result
 
@@ -168,7 +168,7 @@ def format_selections(selection: Selection) -> list[FormatSelection]:
         elif personal and kind in PACKAGE_FORMATS and (mirrors is None or mirrors[kind]):
             # An unknown mirror name still means the command will use the default.
             name = mirrors[kind] if mirrors is not None else None
-            rows.append(FormatSelection(kind, "default_mirror", name, "official_cache"))
+            rows.append(FormatSelection(kind, "default_mirror", name, "official_mirror"))
         else:
             rows.append(FormatSelection(kind, "none"))
     return rows

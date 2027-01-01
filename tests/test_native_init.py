@@ -126,13 +126,13 @@ def _other_repository() -> cfg_mod.ArtifactTarget:
 def _mirror(kind: str = "npm") -> cfg_mod.ArtifactTarget:
     source = "npmjs" if kind == "npm" else "pypiorg"
     return cfg_mod.ArtifactTarget(
-        target_type="official_cache",
+        target_type="official_mirror",
         account_ref="ac_23456789",
-        stable_selector=f"mirror:rc_{source}",
+        stable_selector=f"mirror:pm_{source}",
         display_selector=f"mirror:{source}",
         format=kind,  # type: ignore[arg-type]
-        remote_cache_ref=f"rc_{source}",
-        remote_name_cache=source,
+        private_mirror_ref=f"pm_{source}",
+        mirror_name_cache=source,
     )
 
 
@@ -663,7 +663,7 @@ def _wrapper_setup(monkeypatch, tmp_path, *, selected: bool = True) -> tuple[Pat
 def test_choose_target_order():
     pin = ProjectPin(
         PinSource("npm", Path(".npmrc"), MIRROR_REGISTRY),
-        PinAddress("official_cache", "mirror:npmjs", "o/npmjs"),
+        PinAddress("official_mirror", "mirror:npmjs", "o/npmjs"),
     )
     options = native_runner.NativeOptions()
     saved = _repository()
@@ -878,10 +878,10 @@ def test_the_list_puts_hints_then_selection_then_default_mirror_first(
     )
     monkeypatch.setattr(ApiClient, "from_profile", staticmethod(lambda profile=None: object()))
     collections = {
-        "remote-caches": [
-            _remote("rc_yarn", "yarnpkg", default=False),
-            _remote("rc_npmjs", "npmjs", default=True),
-            _remote("rc_corp", "corp", official=False),
+        "private-mirrors": [
+            _remote("pm_yarn", "yarnpkg", default=False),
+            _remote("pm_npmjs", "npmjs", default=True),
+            _remote("pm_corp", "corp", official=False),
         ],
         "repositories": [
             _repo_entry("ar_xyzabcde", "repo"),
@@ -934,7 +934,7 @@ def test_an_organization_gets_no_default_mirror_entry(monkeypatch, tmp_path, dis
         native_init,
         "collection_all",
         lambda client, path, params: (
-            [_remote("rc_npmjs", "npmjs", default=True)] if path.endswith("remote-caches") else []
+            [_remote("pm_npmjs", "npmjs", default=True)] if path.endswith("private-mirrors") else []
         ),
     )
     found = native_init._candidates(state, "staging", None)
@@ -963,7 +963,7 @@ def test_a_selection_that_cannot_be_read_is_left_out_of_the_list(monkeypatch, tm
         native_init,
         "collection_all",
         lambda client, path, params: (
-            [_remote("rc_npmjs", "npmjs", default=True)] if path.endswith("remote-caches") else []
+            [_remote("pm_npmjs", "npmjs", default=True)] if path.endswith("private-mirrors") else []
         ),
     )
     warnings: list[str] = []

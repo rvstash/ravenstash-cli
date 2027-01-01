@@ -46,7 +46,7 @@ _REPOSITORIES = {
     "test-account/all": _repository("ar_qqqqqqqq", "all"),
 }
 _NPMJS = {
-    "ref": "rc_npmnpmnp",
+    "ref": "pm_npmnpmnp",
     "source_type": "official",
     "official_source_ref": "npmjs",
     "format": "npm",
@@ -64,14 +64,14 @@ class _Client(_FakeClient):
             if params["selector"] not in _REPOSITORIES:
                 raise ApiError(404, "Repository not found.")
             return _Response(_REPOSITORIES[params["selector"]])
-        items = [_NPMJS] if path.endswith("remote-caches") and params["format"] == "npm" else []
+        items = [_NPMJS] if path.endswith("private-mirrors") and params["format"] == "npm" else []
         return _Response({"items": items, "next_cursor": None})
 
     def lanes(self) -> list[tuple[str, str, list[str]]]:
         return [
             (
                 lane["format"],
-                lane.get("repository") or lane["remote_repository"],
+                lane.get("repository") or lane["private_mirror"],
                 [item["name"] for item in lane["packages"]],
             )
             for body in self.posts
@@ -118,7 +118,7 @@ def test_the_pin_comes_before_the_selection(root, client):
     assert client.lanes() == [
         ("npm", "in/ar_pinpinpa", ["jest", "lodash"]),
         # requirements.txt has no pin: the selection.
-        ("pypi", "rc_23456789", ["django"]),
+        ("pypi", "pm_23456789", ["django"]),
     ]
     npm_result, pypi_result = json.loads(result.stdout)["values"]["results"]
     assert npm_result["target"]["display"] == "repo:test-account/pinned"
@@ -154,7 +154,7 @@ def test_the_other_formats_keep_their_pin_with_a_mirror_as_target(root, client):
     result = _invoke("art", "audit", "--target", "mirror:npmjs")
     assert result.exit_code == 0, result.output
     assert [lane[:2] for lane in client.lanes()] == [
-        ("npm", "rc_npmnpmnp"),
+        ("npm", "pm_npmnpmnp"),
         ("pypi", "in/ar_pinpinpa"),
     ]
 
@@ -184,7 +184,7 @@ def test_a_pinned_mirror_is_the_one_of_the_account(root, client, source, served)
     result = _invoke("art", "audit", "--format", "npm")
     if served:
         assert result.exit_code == 0, result.output
-        assert client.lanes()[0][:2] == ("npm", "rc_npmnpmnp")
+        assert client.lanes()[0][:2] == ("npm", "pm_npmnpmnp")
     else:
         assert result.exit_code == 2
         assert "but ac_23456789 has no such npm mirror" in _flat(result.output)

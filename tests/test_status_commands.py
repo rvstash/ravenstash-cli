@@ -65,7 +65,7 @@ ACME = {
 
 
 PYPI_DEFAULT = {
-    "ref": "rc_23456789",
+    "ref": "pm_23456789",
     "account": {"ref": "personal-user", "handle": "avery", "type": "personal"},
     "format": "pypi",
     "source_type": "official",
@@ -89,7 +89,7 @@ def _serve(
             calls.append(path)
             if path == "/v0/platform/me":
                 return _Response(identity)
-            if path == "/v0/artifacts/remote-caches":
+            if path == "/v0/artifacts/private-mirrors":
                 return _Response({"items": remotes or [], "next_cursor": None})
             assert path == "/v0/platform/accounts"
             return _Response({"items": items, "next_cursor": None})
@@ -106,7 +106,7 @@ def _isolate_config(monkeypatch, tmp_path: Path) -> None:
     config_file = config_dir / "config.toml"
     config_file.write_text(
         """
-schema_version = 2
+schema_version = 3
 default_profile = "work"
 
 [profiles.work]
@@ -177,7 +177,7 @@ def test_status_names_the_person_and_selections_without_writing_config(
     assert calls == [
         "/v0/platform/me",
         "/v0/platform/accounts",
-        "/v0/artifacts/remote-caches",
+        "/v0/artifacts/private-mirrors",
     ]
     assert "user:avery (Avery Example)" in _row(result.output, "Signed in as")
     assert "developer@example.test" not in result.output
@@ -221,7 +221,7 @@ def test_status_shows_the_target_and_non_default_sources(monkeypatch, tmp_path: 
     assert _row(result.output, "pypi target").split() == ["pypi", "target", "repo:team/libs"]
     # Organizations never fall back to a default mirror, so nothing is looked up.
     assert "not selected" in _row(result.output, "npm target")
-    assert "/v0/artifacts/remote-caches" not in calls
+    assert "/v0/artifacts/private-mirrors" not in calls
 
 
 def test_status_json_nests_targets_by_product(monkeypatch, tmp_path: Path) -> None:
@@ -230,7 +230,7 @@ def test_status_json_nests_targets_by_product(monkeypatch, tmp_path: Path) -> No
     cfg_mod.update_selected_artifact_targets(
         select={
             "pypi": cfg_mod.ArtifactTarget(
-                target_type="official_cache",
+                target_type="official_mirror",
                 account_ref="acme",
                 stable_selector="mirror:official-ref",
                 display_selector="mirror:pypiorg",
@@ -261,11 +261,11 @@ def test_status_json_nests_targets_by_product(monkeypatch, tmp_path: Path) -> No
             "selected_by": "persisted profile",
         },
         "targets": {
-            "artifacts": {"target": "mirror:pypiorg", "type": "official_cache", "format": "pypi"},
+            "artifacts": {"target": "mirror:pypiorg", "type": "official_mirror", "format": "pypi"},
             "artifacts_by_format": {
                 "pypi": {
                     "target": "mirror:pypiorg",
-                    "type": "official_cache",
+                    "type": "official_mirror",
                     "source": "selected",
                 },
                 "npm": {"target": None, "type": None, "source": "none"},
@@ -413,9 +413,9 @@ def test_art_status_reports_no_single_target_when_formats_differ(
     cfg_mod.update_selected_artifact_targets(
         select={
             "npm": cfg_mod.ArtifactTarget(
-                target_type="official_cache",
+                target_type="official_mirror",
                 account_ref="personal-user",
-                stable_selector="mirror:rc_34567890",
+                stable_selector="mirror:pm_34567890",
                 display_selector="mirror:npmjs",
                 format="npm",
             )
@@ -449,7 +449,7 @@ def test_status_shows_an_unknown_default_mirror_when_the_lookup_fails(
     formats = json.loads(result.output)["values"]["formats"]
     assert formats["pypi"] == {
         "target": None,
-        "type": "official_cache",
+        "type": "official_mirror",
         "source": "default_mirror",
     }
     assert formats["oci"]["source"] == "none"
@@ -467,7 +467,7 @@ def test_status_has_no_default_mirror_for_automation(monkeypatch, tmp_path: Path
     assert result.exit_code == 0, result.output
     formats = json.loads(result.output)["values"]["formats"]
     assert {row["source"] for row in formats.values()} == {"none"}
-    assert "/v0/artifacts/remote-caches" not in calls
+    assert "/v0/artifacts/private-mirrors" not in calls
 
 
 def test_profile_use_reports_persistence_scope(monkeypatch, tmp_path: Path) -> None:

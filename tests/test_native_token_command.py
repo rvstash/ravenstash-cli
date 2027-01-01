@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import httpx2 as httpx
 import pytest
 from rvs import output
-from rvs.api import remote_cache_mint_token_path, repository_mint_token_path
+from rvs.api import private_mirror_mint_token_path, repository_mint_token_path
 from rvs.artifacts import auth_commands
 from rvs.artifacts.discovery import Discovery
 from rvs.auth import credentials
@@ -317,7 +317,7 @@ def test_native_issuance_does_not_retry_denials(monkeypatch, status):
     post = Mock(side_effect=ApiError(status, "denied"))
     monkeypatch.setattr(client, "post", post)
     with pytest.raises(ApiError):
-        client.issue_native(remote_cache_mint_token_path("rc_abcdefgh"), {})
+        client.issue_native(private_mirror_mint_token_path("pm_abcdefgh"), {})
     assert post.call_count == 1
 
 
@@ -433,8 +433,8 @@ def test_all_formats_and_format_are_mutually_exclusive(issuer):
 
 def test_mirror_mint_sends_only_duration_and_checks_format(issuer, monkeypatch):
     target = SimpleNamespace(
-        target_type="official_cache",
-        remote_cache_ref="rc_abcdefgh",
+        target_type="official_mirror",
+        private_mirror_ref="pm_abcdefgh",
         format="pypi",
         display_selector="mirror:pypiorg",
     )
@@ -450,7 +450,7 @@ def test_mirror_mint_sends_only_duration_and_checks_format(issuer, monkeypatch):
             "token_type": "bearer",
             "expires_in": 14400,
             "account_ref": "ac_23456789",
-            "remote_cache_ref": "rc_abcdefgh",
+            "private_mirror_ref": "pm_abcdefgh",
             "format": "pypi",
             "native_path": "/o/pypiorg",
             "operations": ["read"],
@@ -460,7 +460,7 @@ def test_mirror_mint_sends_only_duration_and_checks_format(issuer, monkeypatch):
     assert result.exit_code == 0, result.output
     assert result.stdout == SECRET + "\n"
     path, payload = issuer.issue_native.call_args.args
-    assert path == "/v0/artifacts/remote-caches/rc_abcdefgh/mint-token"
+    assert path == "/v0/artifacts/private-mirrors/pm_abcdefgh/mint-token"
     assert payload == {"duration_seconds": 14400}
 
     denied = runner.invoke(
@@ -474,7 +474,7 @@ def test_mirror_mint_sends_only_duration_and_checks_format(issuer, monkeypatch):
     ("mismatch", "message"),
     [
         ({"format": "npm"}, "different private mirror"),
-        ({"remote_cache_ref": "rc_23456789"}, "different private mirror"),
+        ({"private_mirror_ref": "pm_23456789"}, "different private mirror"),
         ({"native_path": "/o/./pypiorg"}, "invalid native path"),
     ],
 )
@@ -482,8 +482,8 @@ def test_mirror_mint_rejects_a_credential_for_another_mirror(
     issuer, monkeypatch, mismatch, message
 ):
     target = SimpleNamespace(
-        target_type="official_cache",
-        remote_cache_ref="rc_abcdefgh",
+        target_type="official_mirror",
+        private_mirror_ref="pm_abcdefgh",
         format="pypi",
         display_selector="mirror:pypiorg",
     )
@@ -499,7 +499,7 @@ def test_mirror_mint_rejects_a_credential_for_another_mirror(
             "token_type": "bearer",
             "expires_in": 14400,
             "account_ref": "ac_23456789",
-            "remote_cache_ref": "rc_abcdefgh",
+            "private_mirror_ref": "pm_abcdefgh",
             "format": "pypi",
             "native_path": "/o/pypiorg",
             "operations": ["read"],

@@ -10,7 +10,7 @@ Config file shape
 -----------------
 ::
 
-    schema_version = 2
+    schema_version = 3
     default_profile = "default"
     # Default store for new logins: auto, keyring, file, or vault.
     credential_store = "auto"
@@ -70,13 +70,13 @@ Config file shape
 
     # ``rvs art select`` stores one repository or mirror per format.
     [profiles.default.accounts.ac_23456789.selected_targets.pypi]
-    target_type = "official_cache"
+    target_type = "official_mirror"
     account_ref = "ac_23456789"
-    stable_selector = "mirror:rc_23456789"
+    stable_selector = "mirror:pm_23456789"
     display_selector = "mirror:pypiorg"
     format = "pypi"
-    remote_cache_ref = "rc_23456789"
-    remote_name_cache = "pypiorg"
+    private_mirror_ref = "pm_23456789"
+    mirror_name_cache = "pypiorg"
 
 
 Endpoint overrides from the process environment, ``~/.rvs/profiles.env``, or
@@ -119,7 +119,7 @@ PACKAGE_FORMAT_VALUES: tuple[PackageFormat, ...] = get_args(PackageFormat)
 # what a server answers and in what a profile stores.
 OptionalPackageFormat = Literal["cargo", "nuget", "go", "composer"]
 OPTIONAL_PACKAGE_FORMATS: tuple[OptionalPackageFormat, ...] = get_args(OptionalPackageFormat)
-ArtifactTargetType = Literal["repository", "official_cache", "custom_cache"]
+ArtifactTargetType = Literal["repository", "official_mirror", "custom_mirror"]
 NamespaceRealm = Literal["internal", "global"]
 
 CONFIG_DIR = rvs_home()
@@ -436,8 +436,8 @@ class ArtifactTarget:
     namespace_name_cache: str | None = None
     repository_ref: str | None = None
     repository_name_cache: str | None = None
-    remote_cache_ref: str | None = None
-    remote_name_cache: str | None = None
+    private_mirror_ref: str | None = None
+    mirror_name_cache: str | None = None
 
 
 @dataclass
@@ -1091,7 +1091,7 @@ def _artifact_target_from_mapping(value: object) -> ArtifactTarget | None:
     account_ref = value.get("account_ref")
     stable_selector = value.get("stable_selector")
     display_selector = value.get("display_selector")
-    if target_type not in {"repository", "official_cache", "custom_cache"}:
+    if target_type not in {"repository", "official_mirror", "custom_mirror"}:
         return None
     if not all(
         isinstance(item, str) and item for item in (account_ref, stable_selector, display_selector)
@@ -1111,8 +1111,8 @@ def _artifact_target_from_mapping(value: object) -> ArtifactTarget | None:
         namespace_name_cache=value.get("namespace_name_cache"),
         repository_ref=value.get("repository_ref"),
         repository_name_cache=value.get("repository_name_cache"),
-        remote_cache_ref=value.get("remote_cache_ref"),
-        remote_name_cache=value.get("remote_name_cache"),
+        private_mirror_ref=value.get("private_mirror_ref"),
+        mirror_name_cache=value.get("mirror_name_cache"),
     )
 
 

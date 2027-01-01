@@ -11,7 +11,7 @@ from ..account.commands import acting_account_ref, ensure_active_account
 from ..api import (
     artifacts_path,
     collection_all,
-    remote_cache_mint_token_path,
+    private_mirror_mint_token_path,
     repository_mint_token_path,
 )
 from ..auth import control
@@ -39,7 +39,7 @@ DEFAULT_OFFICIAL_SOURCES: dict[PackageFormat, str] = {
 
 
 class TargetNotFoundError(ValueError):
-    """A mirror target names no remote cache of the account."""
+    """A mirror target names no mirror of the account."""
 
 
 @dataclass(frozen=True)
@@ -99,11 +99,11 @@ def parse_target(value: str) -> TargetSpec:
             output.fatal("Repository targets must be repo:namespace/repository.")
     if candidate.startswith("mirror:"):
         selector = candidate.removeprefix("mirror:").strip().strip("/")
-        target_type: cfg_mod.ArtifactTargetType = "official_cache"
+        target_type: cfg_mod.ArtifactTargetType = "official_mirror"
         namespace_realm = None
     elif candidate.startswith("custom-mirror:"):
         selector = candidate.removeprefix("custom-mirror:").strip().strip("/")
-        target_type = "custom_cache"
+        target_type = "custom_mirror"
         namespace_realm = None
     elif ":" in candidate or candidate.startswith("@"):
         output.fatal(
@@ -148,7 +148,7 @@ def _package_kind(kind: str | None) -> PackageFormat | None:
     if kind is None:
         return None
     if kind not in DEFAULT_OFFICIAL_SOURCES:
-        output.fatal(f"Remote caches support only {joined(PACKAGE_FORMATS)}.")
+        output.fatal(f"Private mirrors support only {joined(PACKAGE_FORMATS)}.")
     return cast("PackageFormat", kind)
 
 
@@ -184,7 +184,7 @@ def repository_target_name(repository: dict) -> str:
 
 
 def remote_public_name(remote: dict) -> str:
-    """Return the official source ref or custom name that selects a remote cache."""
+    """Return the official source ref or custom name that selects a private mirror."""
     if remote["source_type"] == "official":
         return str(remote.get("official_source_ref") or remote["ref"])
     return str(remote.get("name") or remote["ref"])
@@ -225,29 +225,29 @@ def _repository_target(repository: dict) -> cfg_mod.ArtifactTarget:
 
 def _remote_target(remote: dict, target_type: cfg_mod.ArtifactTargetType) -> cfg_mod.ArtifactTarget:
     family = remote["source_type"]
-    expected_family = "official" if target_type == "official_cache" else "custom"
+    expected_family = "official" if target_type == "official_mirror" else "custom"
     if family != expected_family:
-        raise ValueError(f"Remote cache is {family}, not {expected_family}")
+        raise ValueError(f"Private mirror is {family}, not {expected_family}")
     if remote["format"] not in FORMATS:
         raise ValueError(f"rvs does not support the {remote['format']!r} format yet")
     public_name = remote_public_name(remote)
-    prefix = "mirror" if target_type == "official_cache" else "custom-mirror"
-    remote_cache_ref = remote["ref"]
+    prefix = "mirror" if target_type == "official_mirror" else "custom-mirror"
+    private_mirror_ref = remote["ref"]
     return cfg_mod.ArtifactTarget(
         target_type=target_type,
         account_ref=remote["account"]["ref"],
-        stable_selector=f"{prefix}:{remote_cache_ref}",
+        stable_selector=f"{prefix}:{private_mirror_ref}",
         display_selector=f"{prefix}:{public_name}",
         format=cast("cfg_mod.Format", remote["format"]),
-        remote_cache_ref=remote_cache_ref,
-        remote_name_cache=public_name,
+        private_mirror_ref=private_mirror_ref,
+        mirror_name_cache=public_name,
     )
 
 
-def matching_remote_caches(
+def matching_private_mirrors(
     remotes: list[dict], target_type: cfg_mod.ArtifactTargetType, selector: str
 ) -> list[dict]:
-    family = "official" if target_type == "official_cache" else "custom"
+    family = "official" if target_type == "official_mirror" else "custom"
     return [
         remote
         for remote in remotes
@@ -376,10 +376,10 @@ def resolve_target_formats(
             profile_name, account = ensure_active_account(profile_name, account_ref)
             remotes = collection_all(
                 client,
-                artifacts_path("remote-caches"),
+                artifacts_path("private-mirrors"),
                 {"account_ref": account.account_ref, "format": target_format},
             )
-            matches = matching_remote_caches(remotes, spec.target_type, spec.selector)
+            matches = matching_private_mirrors(remotes, spec.target_type, spec.selector)
             if not matches:
                 raise TargetNotFoundError(f"Package target '{value}' was not found in this account")
             if len(matches) > 1:
@@ -447,8 +447,8 @@ def pick_default_official(items: list[dict], kind: str, name: Callable[[dict], s
     return next((item for item in candidates if name(item) == fallback), None)
 
 
-def default_official_cache(remotes: list[dict], kind: str) -> dict | None:
-    """Return the account's cache of the default official source for *kind*."""
+def default_official_mirror(remotes: list[dict], kind: str) -> dict | None:
+    """Return the account's mirror of the default official source for *kind*."""
     official = [item for item in remotes if item.get("source_type") == "official"]
     return pick_default_official(official, kind, remote_public_name)
 
@@ -459,11 +459,11 @@ def default_mirror_target(
     """Look up the account's default official mirror for *kind*; never create one."""
     remotes = collection_all(
         client,
-        artifacts_path("remote-caches"),
+        artifacts_path("private-mirrors"),
         {"account_ref": account.account_ref, "format": kind},
     )
-    remote = default_official_cache(remotes, kind)
-    return _remote_target(remote, "official_cache") if remote is not None else None
+    remote = default_official_mirror(remotes, kind)
+    return _remote_target(remote, "official_mirror") if remote is not None else None
 
 
 def no_selection_message(kind: str, target_flag: str = "--target") -> str:
@@ -561,9 +561,12 @@ def repository_native_path(credential: dict, repository_ref: str) -> str:
     return native_path(credential.get("native_path"))
 
 
-def remote_cache_native_path(credential: dict, remote_cache_ref: str, kind: str) -> str:
+def private_mirror_native_path(credential: dict, private_mirror_ref: str, kind: str) -> str:
     """Return the native path of a credential minted for one private mirror, or raise."""
-    if credential.get("format") != kind or credential.get("remote_cache_ref") != remote_cache_ref:
+    if (
+        credential.get("format") != kind
+        or credential.get("private_mirror_ref") != private_mirror_ref
+    ):
         raise ValueError("Ravenstash returned a credential for a different private mirror.")
     return native_path(credential.get("native_path"))
 
@@ -610,13 +613,13 @@ def registry_context(
             ).json()
             route_path = repository_native_path(credential, selected.repository_ref)
         else:
-            if not selected.remote_cache_ref:
+            if not selected.private_mirror_ref:
                 raise ValueError("Selected private mirror has no permanent ID")
             credential = client.issue_native(
-                remote_cache_mint_token_path(selected.remote_cache_ref),
+                private_mirror_mint_token_path(selected.private_mirror_ref),
                 {"duration_seconds": duration_seconds},
             ).json()
-            route_path = remote_cache_native_path(credential, selected.remote_cache_ref, kind)
+            route_path = private_mirror_native_path(credential, selected.private_mirror_ref, kind)
         native_token = validate_public_token(credential["access_token"], native=True)
     except (ApiError, KeyError, TypeError, ValueError) as exc:
         output.fatal_exception(exc)

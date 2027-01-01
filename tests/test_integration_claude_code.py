@@ -876,7 +876,7 @@ def _isolate(monkeypatch, tmp_path: Path, profile: str = "", *, upgraded: bool =
         (config_dir / "credential-storage-version").write_text("2\n", encoding="utf-8")
     config_file = config_dir / "config.toml"
     config_file.write_text(
-        f'schema_version = 2\ndefault_profile = "default"\n{profile}', encoding="utf-8"
+        f'schema_version = 3\ndefault_profile = "default"\n{profile}', encoding="utf-8"
     )
     monkeypatch.setattr(cfg_mod, "CONFIG_DIR", config_dir)
     monkeypatch.setattr(cfg_mod, "CONFIG_FILE", config_file)
