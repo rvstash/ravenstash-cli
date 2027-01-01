@@ -6,10 +6,27 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.24.1] - 2027-01-01
+
+Detailed release notes: [Ravenstash CLI 0.24.1](docs/releases/0.24.1.md).
+
 ### Changed
 
 - A command imports only its own command group, so `rvs --help`, shell completion, and every command start faster.
 - The API requests of one command share one connection: `rvs` no longer opens a new TCP and TLS connection, and loads the certificate store again, for each request.
+
+### Fixed
+
+- `--account` after a command counts in every `rvs art` command that has the option. Several commands accepted it and then used the selected account. ([#132](https://github.com/rvstash/ravenstash-cli/issues/132))
+- `rvs uv`, `rvs pnpm`, and `rvs python -m build` stop when the tool does not get the settings of the run, as with a script on `PATH` that starts it in a container. Before, such a tool read from its public registry without a word, and the rules of the repository did not count. `rvs twine upload` also passes the address as an argument, so that a `twine` in a container never uploads to the public PyPI. ([#133](https://github.com/rvstash/ravenstash-cli/issues/133))
+- `rvs runtime install node` installs releases that a former Node.js releaser signed, such as 24.2.0. The check of the signature knew only the keys of the releasers of today. ([#64](https://github.com/rvstash/ravenstash-cli/issues/64))
+- `rvs runtime install` shows the progress of a download only in a terminal. In a log, every update stayed. ([#65](https://github.com/rvstash/ravenstash-cli/issues/65))
+- On Windows, redirected output is readable in PowerShell. Characters outside ASCII came out wrong, and some stopped the command with an error. ([#66](https://github.com/rvstash/ravenstash-cli/issues/66))
+- With `RVS_HOME` set, `rvs runtime install`, `rvs runtime env`, and `rvs runtime setup-shell` name that directory in the files and hints that put the runtimes on `PATH`. They always named `~/.rvs`. ([#67](https://github.com/rvstash/ravenstash-cli/issues/67))
+
+### Security
+
+- `rvs runtime install node` no longer trusts a Node.js release key that its owner revoked, because malware may have copied it on 2026-12-09. The releases signed with it before that day still install; `rvs` knows the hash of each of them, and refuses anything else that has a signature by this key.
 
 ## [0.24.0] - 2026-12-18
 
@@ -245,7 +262,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.24.1...HEAD
+[0.24.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.24.1
 [0.24.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.24.0
 [0.23.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.23.1
 [0.23.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.23.0

@@ -465,10 +465,12 @@ NODE_VERSION = "24.23.0"
 NODE_ARCHIVE = f"node-v{NODE_VERSION}-win-x64.zip"
 
 
-def _serve_signed_node_release(httpx2_mock: Any, manifest: bytes | None = None) -> bytes:
+def _serve_signed_node_release(
+    httpx2_mock: Any, manifest: bytes | None = None, version: str = NODE_VERSION
+) -> bytes:
     """Serve a real signed Node.js manifest, optionally with changed contents."""
-    root = f"https://nodejs.org/dist/v{NODE_VERSION}"
-    stem = NODE_FIXTURES / f"v{NODE_VERSION}-SHASUMS256.txt"
+    root = f"https://nodejs.org/dist/v{version}"
+    stem = NODE_FIXTURES / f"v{version}-SHASUMS256.txt"
     signed = stem.read_bytes()
     httpx2_mock.add_response(
         url=f"{root}/SHASUMS256.txt", content=signed if manifest is None else manifest
@@ -503,6 +505,30 @@ def test_node_archive_digest_comes_from_signature_verified_manifest(
 
     assert node_rt._verified_archive_digest(NODE_VERSION, NODE_ARCHIVE, tmp_path) == expected
     assert keyring_downloads == [(node_rt._RELEASE_KEYRING_URL, node_rt._RELEASE_KEYRING_SHA256)]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_node_accepts_only_known_releases_of_the_stolen_key(
+    httpx2_mock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    known: bool,
+) -> None:
+    # v20.20.2 has a real signature by that key, from before the theft.
+    version, archive = "20.20.2", "node-v20.20.2-linux-x64.tar.xz"
+    signed = _serve_signed_node_release(httpx2_mock, version=version)
+    _pinned_node_keyring(monkeypatch)
+    if known:
+        digest = node_rt._verified_archive_digest(version, archive, tmp_path)
+        assert f"{digest}  {archive}" in signed.decode()
+        return
+
+    # The same for a release that a thief would sign: its signature is good, its files are new.
+    monkeypatch.setitem(node_rt._RELEASES_BEFORE_THE_THEFT, version, DIGEST)
+    with pytest.raises(SystemExit):
+        node_rt._verified_archive_digest(version, archive, tmp_path)
+    assert "signed with a release key that was revoked" in _error(capsys)
 
 
 def test_node_archive_digest_rejects_a_manifest_the_signature_does_not_cover(

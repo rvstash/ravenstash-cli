@@ -68,6 +68,9 @@ def main() -> None:
 
 def _run_app() -> None:
     from .cli import app
+    from .redirected_output import use_console_code_page
+
+    use_console_code_page()
 
     if sys.stdin is None:
         # Python leaves out a standard input that was closed; to a command, it is empty.

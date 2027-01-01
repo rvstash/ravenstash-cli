@@ -19,6 +19,7 @@ from ._install import (
     RUNTIMES_DIR,
     download,
     extract,
+    load_command,
     runtime_platform,
     write_env_file,
     write_shim,
@@ -128,11 +129,7 @@ def install(version: str) -> Path:
 
     write_env_file()
     output.success(f"Python {full_ver} installed at {dest}")
-    output.info(
-        "Add to PATH: . $HOME/.rvs/env.ps1"
-        if platform_target.windows
-        else "Add to PATH: source ~/.rvs/env"
-    )
+    output.info(f"Add to PATH: {load_command(windows=platform_target.windows)}")
     return dest
 
 
