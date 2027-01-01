@@ -1,11 +1,13 @@
 """The Go part of `rvs art package publish`: the files, the rules, and the checksums."""
 
 import os
+import shutil
 import subprocess
 import zipfile
 from typing import TYPE_CHECKING
 
 import pytest
+from code_support import NO_GIT
 from rvs.artifacts.package_publish import go_module
 from rvs.artifacts.package_publish.go import GoPublisher
 from rvs.artifacts.package_publish.model import PackageError
@@ -51,6 +53,8 @@ def _git(directory: Path, *arguments: str) -> None:
 
 @pytest.fixture
 def repository(tmp_path, monkeypatch) -> Path:
+    if shutil.which("git") is None:
+        pytest.skip(NO_GIT)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     directory = _write(tmp_path / "source", FILES)

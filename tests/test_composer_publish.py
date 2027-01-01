@@ -8,6 +8,7 @@ import zipfile
 from typing import TYPE_CHECKING
 
 import pytest
+from code_support import needs_git
 from rvs.artifacts.package_publish import composer as composer_module
 from rvs.artifacts.package_publish.composer import ComposerPublisher
 from rvs.artifacts.package_publish.model import PackageError
@@ -116,6 +117,7 @@ def test_composer_packs_a_directory(program, package) -> None:
     }
 
 
+@needs_git
 def test_what_git_does_not_track_is_never_published(program, package) -> None:
     _write(package, {".gitignore": ".env\nvendor\n"})
     (package / "bin").mkdir()
@@ -145,6 +147,7 @@ def test_what_git_does_not_track_is_never_published(program, package) -> None:
     assert _prepare(package).archive.read_bytes() == first
 
 
+@needs_git
 def test_a_changed_directory_keeps_the_times_of_its_files(program, package) -> None:
     _git(package, "init", "--quiet", "--initial-branch=main")
     _git(package, "add", "--all")
@@ -164,6 +167,7 @@ def test_a_changed_directory_keeps_the_times_of_its_files(program, package) -> N
         assert packed.getinfo("src/A.php").date_time > (2026, 12, 1, 10, 20, 30)
 
 
+@needs_git
 def test_a_manifest_that_git_does_not_track_is_refused(program, package) -> None:
     _git(package, "init", "--quiet", "--initial-branch=main")
     _git(package, "add", "src")
