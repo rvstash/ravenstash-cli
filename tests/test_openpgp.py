@@ -131,17 +131,36 @@ def test_keyring_yields_exactly_the_bound_signing_keys() -> None:
     # and back-signatures.  A keyring pin change that alters this set needs review.
     assert _key_ids(KEYS) == {
         "04CD3F2FDE079578",
+        "09FE44734EB7990E",
         "1F10027AF002F8B0",
         "20B1A390B168D356",
+        "21D900FFDB233756",
+        "23EFEFE93C4CFFFE",
         "27F5E38D5B0A215F",
         "3C7824F39A895758",
+        "45D265CD0412B8B5",
+        "45F5EEBD813DAE8E",
         "4DAA80D1E737BC9F",
+        "50A3051F888C628D",
+        "7341B15C070877AC",
+        "7405533BE57C7D57",
+        "7434390BDBE9B9C5",
         "770F7A9A5AE15600",
         "8BEAB4DFCF555EF4",
+        "92EF661D867B9DFA",
+        "933B01F40B5CA946",
+        "973F295594EC4689",
         "97B01419BD92F80A",
+        "B01FBB92821C587A",
+        "B63B535A4C206CA9",
         "C43CEC45C17AB93C",
         "C77ABFA00DDBF2B7",
+        "C97EC7A07EDE3FC1",
+        "D3A89613643B6201",
+        "D7062848A1AB005C",
         "E4A7D232B936D2FD",
+        "F07496B3EB3C1762",
+        "F13993A75599653C",
     }
     # Encryption-only subkeys: cv25519 and RSA.
     assert not {"039F94E89826F891", "C0AB7FA4DC8F4063", "900A296076CFC675"} & _key_ids(KEYS)
@@ -154,6 +173,7 @@ def test_keyring_yields_exactly_the_bound_signing_keys() -> None:
         pytest.param("24.12.0", "4DAA80D1E737BC9F", id="ed25519-subkey"),
         pytest.param("20.20.2", "27F5E38D5B0A215F", id="rsa-primary"),
         pytest.param("22.15.0", "04CD3F2FDE079578", id="rsa-subkey"),
+        pytest.param("24.2.0", "21D900FFDB233756", id="key-of-a-former-releaser"),
         # Signed after the pinned keyring's expiry for this key; gpgv accepts it too.
         pytest.param("26.5.1", "8BEAB4DFCF555EF4", id="after-pinned-expiry"),
     ],
@@ -168,9 +188,10 @@ def test_real_release_manifests_verify(version: str, key_id: str) -> None:
 
 def test_signature_from_a_key_outside_the_keyring_is_rejected() -> None:
     manifest, signature = _manifest("24.2.0")
+    others = [key for key in KEYS if key.key_id.hex().upper() != "21D900FFDB233756"]
 
     with pytest.raises(VerificationError, match="outside the pinned keyring"):
-        verify_detached_with_keys(manifest, signature, KEYS, now=NOW)
+        verify_detached_with_keys(manifest, signature, others, now=NOW)
 
 
 @pytest.mark.parametrize("version", ["24.23.0", "20.20.2"])

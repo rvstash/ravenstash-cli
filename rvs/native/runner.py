@@ -32,6 +32,7 @@ from ..subprocesses import (
 )
 from ..tool_advisories import warn_if_old
 from .adapters import NativeTool, adapter_for
+from .arrival import require_settings_arrive
 from .common import PackageOperation, RegistryRoute
 from .pin import (
     ProjectPin,
@@ -280,6 +281,11 @@ def _build_plan(
         temp_dir,
         isolate=options.native_config == "isolate",
     )
+    question = adapter.address_question(command_prefix, env, route)
+    if question is not None:
+        require_settings_arrive(
+            adapter.name, question, env, route.target_display or route.native_path
+        )
     if options.announce:
         from .sources import warn_additional_sources
 

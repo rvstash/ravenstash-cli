@@ -3,6 +3,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import typer
 from rvs import config as cfg_mod
 from rvs import output
 from rvs.artifacts import commands as artifacts_cmd
@@ -660,7 +661,7 @@ def test_artifacts_repo_upstream_list_is_addressed_by_position(monkeypatch, tmp_
         ["repo", "upstream", "reorder", "platform/app", "npm", "1", "2"],
         ["mirror", "set-age", "rc_abcdefgh", "--min-age-hours", "1"],
         ["mirror", "delete", "rc_abcdefgh", "--yes"],
-        ["package", "delete", "demo", "--yes"],
+        ["package", "delete-version", "demo", "--yes"],
     ],
 )
 def test_danger_zone_operations_are_browser_only(
@@ -1056,7 +1057,7 @@ def test_artifacts_package_mutations_call_expected_api_paths(monkeypatch, tmp_pa
 
     delete_result = runner.invoke(
         artifacts_cmd.app,
-        ["package", "delete", "demo", "--target", "repo-pypi", "--format", "pypi"],
+        ["package", "delete-version", "demo", "--target", "repo-pypi", "--format", "pypi"],
     )
     delete_version_result = runner.invoke(
         artifacts_cmd.app,
@@ -2442,3 +2443,67 @@ def test_package_show_json_carries_the_tag_source_fields(monkeypatch, tmp_path: 
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["tags"] == tags
+
+
+_OTHER_ACCOUNT = {**_ACCOUNT, "ref": "ac_98765432", "handle": "other"}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["usage"],
+        ["repo", "list"],
+        ["repo", "show", "packages/repo"],
+        ["repo", "upstream", "list", "packages/repo", "pypi"],
+        ["package", "list"],
+        ["package", "show", "demo"],
+        ["package", "delete-version", "demo", "1.0", "--yes"],
+        ["package", "yank", "demo", "1.0"],
+        ["package", "unyank", "demo", "1.0"],
+        ["package", "deprecate", "demo", "1.0", "--message", "old"],
+        ["package", "undeprecate", "demo", "1.0"],
+        ["package", "tag", "list", "demo"],
+        ["package", "tag", "set", "demo", "beta", "1.0"],
+        ["package", "tag", "delete", "demo", "beta", "--yes"],
+    ],
+    ids=" ".join,
+)
+def test_commands_use_the_account_they_are_given(monkeypatch, tmp_path: Path, args) -> None:
+    _isolate_config(monkeypatch, tmp_path)
+    client = _FakeApiClient()
+    _use_fake_client(monkeypatch, client)
+    asked: list[tuple[str, str | None]] = []
+
+    def resolve(selector: str, profile: str | None = None) -> dict:
+        asked.append((selector, profile))
+        raise typer.Exit(41)
+
+    monkeypatch.setattr(artifacts_cmd, "resolve_account", resolve)
+    target = ["--target", "packages/repo"] if args[0] == "package" else []
+    result = runner.invoke(artifacts_cmd.app, [*args, *target, "--account", "org:other"])
+
+    assert result.exit_code == 41, result.output
+    assert [selector for selector, _ in asked] == ["org:other"]
+    assert client.calls == []
+
+
+def test_repo_list_and_delete_act_in_the_named_account(monkeypatch, tmp_path: Path) -> None:
+    _isolate_config(monkeypatch, tmp_path)
+    monkeypatch.setattr(artifacts_cmd, "resolve_account", lambda *_: _OTHER_ACCOUNT)
+    client = _FakeApiClient([[]])
+    _use_fake_client(monkeypatch, client)
+    monkeypatch.setattr(artifacts_cmd, "_selected_account_handle", lambda *_: "org:other")
+    result = runner.invoke(artifacts_cmd.app, ["repo", "list", "--account", "org:other"])
+    assert result.exit_code == 0, result.output
+    assert client.calls[0][2]["account_ref"] == "ac_98765432"
+
+    repository = _repository_entry(account=dict(_OTHER_ACCOUNT))
+    client = _FakeApiClient([repository])
+    _use_fake_client(monkeypatch, client)
+    result = runner.invoke(
+        artifacts_cmd.app,
+        "package delete-version demo 1.0 --yes -t packages/repo -f pypi --account org:other".split(),
+    )
+    assert result.exit_code == 0, result.output
+    assert client.calls[0][2]["account_ref"] == "ac_98765432"
+    assert [call[0] for call in client.calls] == ["GET", "DELETE"]

@@ -7,10 +7,21 @@ from pathlib import Path
 import typer
 
 from .. import output
+from ..identity import HOME_ENVIRONMENT
 from . import java as java_rt
 from . import node as node_rt
 from . import python as python_rt
-from ._install import ENV_FILE, is_debian, runtime_platform, write_env_file, write_shim
+from ._install import (
+    ENV_FILE,
+    fish_path,
+    is_debian,
+    load_command,
+    powershell_path,
+    runtime_platform,
+    shell_path,
+    write_env_file,
+    write_shim,
+)
 from .selection import selected_version
 from .tools import find_program
 
@@ -224,7 +235,7 @@ def env() -> None:
     """Print the shell snippet that adds rvs runtime shims to PATH."""
     write_env_file()
     environment_file = ENV_FILE.with_name("env.ps1") if os.name == "nt" else ENV_FILE
-    output.value(environment_file.read_text(encoding="utf-8").rstrip("\n"), key="configuration")
+    output.value(environment_file.read_text(encoding="utf-8-sig").rstrip("\n"), key="configuration")
 
 
 @app.command("setup-shell")
@@ -241,7 +252,7 @@ def setup_shell(
         if base is not None:
             _refresh_shims(kind, base)
     write_env_file()
-    source_line = '. "$HOME/.rvs/env"'
+    source_line = f". {shell_path('env')}"
     detected_shell = shell or (
         "pwsh" if os.name == "nt" else Path(os.environ.get("SHELL", "")).name
     )
@@ -254,7 +265,7 @@ def setup_shell(
             )
         else:
             profile = Path.home() / ".config" / "powershell" / "Microsoft.PowerShell_profile.ps1"
-        source_line = '. "$HOME/.rvs/env.ps1"'
+        source_line = f". {powershell_path('env.ps1')}"
         profile.parent.mkdir(parents=True, exist_ok=True)
         content = profile.read_text(encoding="utf-8") if profile.exists() else ""
         if source_line not in content:
@@ -263,14 +274,15 @@ def setup_shell(
             output.success(f"Added rvs environment to {profile}")
         else:
             output.info(f"Already configured in {profile}")
-        output.info("Restart PowerShell or run: . $HOME/.rvs/env.ps1")
+        output.info(f"Restart PowerShell or run: {load_command(windows=True)}")
         return
 
     if detected_shell == "fish":
         fish_rc = Path.home() / ".config" / "fish" / "conf.d" / "rvs.fish"
         fish_rc.parent.mkdir(parents=True, exist_ok=True)
         fish_rc.write_text(
-            '# rvs managed runtimes\nset -gx PATH "$HOME/.rvs/shims" $PATH\n',
+            f"# rvs managed runtimes\nset -gx {HOME_ENVIRONMENT} {fish_path()}\n"
+            f"set -gx PATH {fish_path('shims')} $PATH\n",
             encoding="utf-8",
         )
         output.success(f"Written fish config to {fish_rc}")
@@ -304,7 +316,7 @@ def setup_shell(
 
     if added:
         output.success(f"Added rvs env source to: {', '.join(added)}")
-        output.info("Restart your shell or run: source ~/.rvs/env")
+        output.info(f"Restart your shell or run: {load_command(windows=False)}")
     else:
         output.info("Already configured; no changes made.")
 

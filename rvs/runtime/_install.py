@@ -3,8 +3,11 @@
 import hashlib
 import os
 import platform
+import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -103,6 +106,8 @@ def download(url: str, dest: Path, *, expected_sha256: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     fname = url.split("/")[-1].split("?")[0]
     output.info(f"Downloading {fname} ...")
+    # In a log, every update of the progress line would stay.
+    progress = not output.is_json() and sys.stdout.isatty()
     digest = hashlib.sha256()
     with httpx.stream("GET", url, follow_redirects=True, timeout=180.0) as resp:
         resp.raise_for_status()
@@ -120,12 +125,12 @@ def download(url: str, dest: Path, *, expected_sha256: str) -> None:
                 if downloaded > _MAX_DOWNLOAD_BYTES:
                     dest.unlink(missing_ok=True)
                     output.fatal(f"Runtime archive exceeds {_MAX_DOWNLOAD_BYTES} bytes.")
-                if total and not output.is_json():
+                if total and progress:
                     pct = downloaded * 100 // total
                     mb_done = downloaded // (1024 * 1024)
                     mb_total = total // (1024 * 1024)
                     print(f"\r  {pct:3d}%  {mb_done} / {mb_total} MB  ", end="", flush=True)
-    if total and not output.is_json():
+    if total and progress:
         print()  # newline after progress bar
     actual = digest.hexdigest()
     if actual != normalized_digest:
@@ -245,18 +250,55 @@ def write_shim(
 # ── Shell env file ─────────────────────────────────────────────────────────────
 
 
+def _is_default_home() -> bool:
+    return Path.home() / HOME_DIRECTORY == RVS_DIR
+
+
+def shell_path(*parts: str) -> str:
+    """A path below the rvs home as a word of a POSIX shell."""
+    if _is_default_home():
+        return f'"{"/".join(["$HOME", HOME_DIRECTORY, *parts])}"'
+    return shlex.quote(str(RVS_DIR.absolute().joinpath(*parts)))
+
+
+def fish_path(*parts: str) -> str:
+    """A path below the rvs home as a word of fish."""
+    if _is_default_home():
+        return shell_path(*parts)
+    path = str(RVS_DIR.absolute().joinpath(*parts))
+    return "'" + path.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def powershell_path(*parts: str) -> str:
+    """A path below the rvs home as a word of PowerShell."""
+    if _is_default_home():
+        return shell_path(*parts)
+    path = str(RVS_DIR.absolute().joinpath(*parts))
+    # To PowerShell, the typographic single quotes are quotes too.
+    return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", path) + "'"
+
+
+def load_command(*, windows: bool) -> str:
+    """The command that makes the shims available in the shell that is open."""
+    if _is_default_home():
+        return f". $HOME/{HOME_DIRECTORY}/env.ps1" if windows else f"source ~/{HOME_DIRECTORY}/env"
+    return f". {powershell_path('env.ps1') if windows else shell_path('env')}"
+
+
 def write_env_file() -> None:
     """Write (or overwrite) ~/.rvs/env — a shell snippet adding rvs shims to PATH."""
     RVS_DIR.mkdir(parents=True, exist_ok=True)
     ENV_FILE.write_text(
         f"# {COMMAND} managed runtimes — source this in ~/.bashrc or ~/.zshrc\n"
-        f'export {HOME_ENVIRONMENT}="$HOME/{HOME_DIRECTORY}"\n'
+        f"export {HOME_ENVIRONMENT}={shell_path()}\n"
         f'export PATH="${HOME_ENVIRONMENT}/shims:$PATH"\n',
         encoding="utf-8",
     )
     if os.name == "nt":
+        home = f'Join-Path $HOME "{HOME_DIRECTORY}"' if _is_default_home() else powershell_path()
         (RVS_DIR / "env.ps1").write_text(
-            f'$env:{HOME_ENVIRONMENT} = Join-Path $HOME "{HOME_DIRECTORY}"\n'
+            f"$env:{HOME_ENVIRONMENT} = {home}\n"
             f'$env:PATH = "$env:{HOME_ENVIRONMENT}\\shims;$env:PATH"\n',
-            encoding="utf-8",
+            # Windows PowerShell reads a file without the mark in the ANSI code page.
+            encoding="utf-8-sig",
         )

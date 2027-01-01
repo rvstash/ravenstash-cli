@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from .. import output
 from ..publishing import pypi_publish_items
 from ..runtime import tools
-from .adapter import NativeAdapter
+from .adapter import AddressQuestion, NativeAdapter
 from .common import (
     append_native_options,
     arg_value,
@@ -225,6 +225,15 @@ class Uv(NativeAdapter):
             env["UV_NO_CONFIG"] = "1"
             env["UV_NO_ENV_FILE"] = "1"
 
+    def address_question(
+        self, command: list[str], env: Mapping[str, str], route: RegistryRoute
+    ) -> AddressQuestion:
+        del route
+        # It prints the settings of `uv pip compile` and does nothing else. The commands that
+        # show the index in another way need a Python interpreter, which uv may not have yet.
+        arguments = ["--show-settings", "pip", "compile", "-"]
+        return AddressQuestion([*command, *arguments], env["UV_DEFAULT_INDEX"])
+
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
         del argv
         return _uv_config_files(env)
@@ -279,6 +288,11 @@ class Twine(NativeAdapter):
             {"--repository-url", "--username", "-u", "--password", "-p"},
             native_arg_start,
         )
+        if "upload" in cmd[native_arg_start:]:
+            # Also as an argument: a twine that does not get these variables, as in a
+            # container, would send the files to the public PyPI.
+            first = cmd.index("upload", native_arg_start) + 1
+            cmd[first:first] = ["--repository-url", route.pypi_upload_url]
         env["TWINE_REPOSITORY_URL"] = route.pypi_upload_url
         env["TWINE_USERNAME"] = "__token__"
         env["TWINE_PASSWORD"] = route.package_token
@@ -344,6 +358,13 @@ class Build(NativeAdapter):
         if isolate:
             env["PIP_CONFIG_FILE"] = os.devnull
             env["UV_NO_CONFIG"] = "1"
+
+    def address_question(
+        self, command: list[str], env: Mapping[str, str], route: RegistryRoute
+    ) -> AddressQuestion:
+        del route
+        code = "import os; print(os.environ.get('PIP_INDEX_URL', ''))"
+        return AddressQuestion([command[0], "-c", code], env["PIP_INDEX_URL"])
 
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
         candidates = _pip_config_files(env)

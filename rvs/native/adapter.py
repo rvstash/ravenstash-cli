@@ -5,6 +5,7 @@ publish, injects short-lived credentials, and names the files whose sources the
 launcher compares with the selected target. The launcher owns everything else.
 """
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
@@ -20,6 +21,16 @@ if TYPE_CHECKING:
 
 # Help and version do not resolve packages and need no account or target.
 NO_TARGET_ARGS = (["--version"], ["-V"], ["--help"], ["-h"], ["help"])
+
+
+@dataclass(frozen=True)
+class AddressQuestion:
+    """A command of the tool that prints where it gets packages from, and the right answer."""
+
+    command: list[str]
+    address: str
+    # Variables for this command alone.
+    env: dict[str, str] = field(default_factory=dict)
 
 
 class NativeAdapter:
@@ -90,6 +101,17 @@ class NativeAdapter:
         isolate: bool,
     ) -> None:
         raise NotImplementedError
+
+    def address_question(
+        self, command: list[str], env: Mapping[str, str], route: RegistryRoute
+    ) -> AddressQuestion | None:
+        """Return how to ask the tool for its address, after `inject` has filled *env*.
+
+        None when the address is among the arguments, which always reach the tool: without
+        the credential in *env*, the target then refuses the run.
+        """
+        del command, env, route
+        return None
 
     def config_files(self, argv: list[str], env: Mapping[str, str]) -> list[Path]:
         """Return native configuration files that may name sources."""

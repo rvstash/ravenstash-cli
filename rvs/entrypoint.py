@@ -60,6 +60,9 @@ def main() -> None:
 
 def _run_app() -> None:
     from .cli import app
+    from .redirected_output import use_console_code_page
+
+    use_console_code_page()
 
     try:
         app()

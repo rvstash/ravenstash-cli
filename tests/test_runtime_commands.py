@@ -1,6 +1,7 @@
 import hashlib
 import io
 import os
+import subprocess
 import tarfile
 from typing import TYPE_CHECKING
 
@@ -169,6 +170,8 @@ def test_runtime_doctor_reports_managed_and_system_paths(monkeypatch, tmp_path: 
 
 
 def test_write_shim_and_env_file_use_configured_rvs_dirs(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     rvs_dir = tmp_path / ".rvs"
     shims_dir = rvs_dir / "shims"
     env_file = rvs_dir / "env"
@@ -288,6 +291,26 @@ def test_download_accepts_matching_checksum(httpx2_mock, tmp_path: Path) -> None
     )
 
     assert destination.read_bytes() == content
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_download_shows_its_progress_only_in_a_terminal(
+    httpx2_mock, monkeypatch, capsys, tmp_path: Path, terminal: bool
+) -> None:
+    content = b"archive"
+    httpx2_mock.add_response(url="https://releases.example.test/runtime.tar.gz", content=content)
+    monkeypatch.setattr(_install.sys.stdout, "isatty", lambda: terminal)
+
+    _install.download(
+        "https://releases.example.test/runtime.tar.gz",
+        tmp_path / "runtime.tar.gz",
+        expected_sha256=hashlib.sha256(content).hexdigest(),
+    )
+
+    printed = capsys.readouterr().out
+    assert "Downloading runtime.tar.gz" in printed
+    assert ("100%" in printed) is terminal
+    assert ("\r" in printed) is terminal
 
 
 def test_temurin_metadata_uses_supported_latest_assets_endpoint(httpx2_mock) -> None:
@@ -503,7 +526,8 @@ def test_runtime_setup_shell_writes_fish_configuration(monkeypatch, tmp_path: Pa
 
     assert result.exit_code == 0, result.output
     assert (home / ".config" / "fish" / "conf.d" / "rvs.fish").read_text(encoding="utf-8") == (
-        '# rvs managed runtimes\nset -gx PATH "$HOME/.rvs/shims" $PATH\n'
+        '# rvs managed runtimes\nset -gx RVS_HOME "$HOME/.rvs"\n'
+        'set -gx PATH "$HOME/.rvs/shims" $PATH\n'
     )
 
 
@@ -520,3 +544,66 @@ def test_runtime_setup_shell_uses_existing_profile_for_unknown_shell(
         '# existing\n\n# rvs managed runtimes\n. "$HOME/.rvs/env"\n'
     )
     assert not (home / ".bashrc").exists()
+
+
+@pytest.fixture
+def other_home(monkeypatch, tmp_path: Path) -> Path:
+    """An RVS_HOME away from the default, with characters that shells treat specially."""
+    _isolate_home(monkeypatch, tmp_path)
+    home = tmp_path / "it's $HOME `x`"
+    monkeypatch.setattr(_install, "RVS_DIR", home)
+    monkeypatch.setattr(_install, "SHIMS_DIR", home / "shims")
+    monkeypatch.setattr(_install, "ENV_FILE", home / "env")
+    monkeypatch.setattr(runtime_cmd, "ENV_FILE", home / "env")
+    return home
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+@pytest.mark.parametrize("source", ["hint", "startup file"])
+def test_the_env_file_of_another_home_loads_in_a_shell(
+    other_home: Path, tmp_path: Path, source: str
+) -> None:
+    result = runner.invoke(runtime_cmd.app, ["setup-shell", "--shell", "bash"])
+    assert result.exit_code == 0, result.output
+    if source == "hint":
+        line = _install.load_command(windows=False)
+    else:
+        line = (tmp_path / "home" / ".bashrc").read_text(encoding="utf-8")
+
+    shown = subprocess.run(
+        ["/bin/sh", "-c", f'{line}\nprintf "%s\\n" "$RVS_HOME" "$PATH"'],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": "/usr/bin", "HOME": str(tmp_path / "home")},
+    ).stdout.splitlines()
+
+    assert shown == [str(other_home), f"{other_home / 'shims'}:/usr/bin"]
+
+
+def test_fish_and_powershell_get_the_other_home(other_home: Path, tmp_path: Path) -> None:
+    for shell in ("fish", "pwsh"):
+        assert runner.invoke(runtime_cmd.app, ["setup-shell", "--shell", shell]).exit_code == 0
+
+    written = "".join(
+        path.read_text(encoding="utf-8")
+        for path in (tmp_path / "home").rglob("*")
+        if path.is_file()
+    )
+    assert "$HOME/.rvs" not in written
+    path = str(other_home).replace("\\", "\\\\").replace("'", "\\'")
+    assert f"set -gx RVS_HOME '{path}'\n" in written
+    assert ". '" + str(other_home / "env.ps1").replace("'", "''") + "'\n" in written
+
+
+def test_powershell_doubles_typographic_quotes_too(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(_install, "RVS_DIR", tmp_path / "a\u2019b")
+
+    assert "a\u2019\u2019b" in _install.powershell_path()
+
+
+def test_the_hint_names_the_default_home_as_before(monkeypatch, tmp_path: Path) -> None:
+    _isolate_home(monkeypatch, tmp_path)
+
+    assert _install.load_command(windows=False) == "source ~/.rvs/env"
+    assert _install.load_command(windows=True) == ". $HOME/.rvs/env.ps1"
