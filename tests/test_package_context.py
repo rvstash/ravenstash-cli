@@ -56,7 +56,7 @@ def remote(
     suffix: str,
 ) -> dict[str, Any]:
     return {
-        "ref": f"rc_{suffix.ljust(8, '2')}",
+        "ref": f"pm_{suffix.ljust(8, '2')}",
         "account": summary(owner),
         "format": kind,
         "source_type": family,
@@ -85,7 +85,7 @@ class FakeApi:
             return Response({"items": self.accounts, "next_cursor": None})
         if path == "/v0/platform/me":
             return Response({"principal_type": "user", "user": None, "credential": None})
-        if path == "/v0/artifacts/remote-caches":
+        if path == "/v0/artifacts/private-mirrors":
             selected = [
                 item
                 for item in self.remotes
@@ -108,7 +108,7 @@ class FakeApi:
     def post(self, path: str, json: dict[str, Any] | None = None) -> Response:
         self.calls.append(("POST", path, json))
         for item in self.remotes:
-            if path != f"/v0/artifacts/remote-caches/{item['ref']}/mint-token":
+            if path != f"/v0/artifacts/private-mirrors/{item['ref']}/mint-token":
                 continue
             # The cache ref travels in the path; the body carries only the duration.
             assert json == {"duration_seconds": 14400}
@@ -121,7 +121,7 @@ class FakeApi:
                     "token_type": "bearer",
                     "expires_in": 14400,
                     "account_ref": item["account"]["ref"],
-                    "remote_cache_ref": item["ref"],
+                    "private_mirror_ref": item["ref"],
                     "format": item["format"],
                     "native_path": f"/{prefix}/{public_name}",
                     "operations": ["read"],
@@ -143,7 +143,7 @@ account_ref = "personal-{profile}"
         for profile in profiles
     )
     config_file.write_text(
-        f'schema_version = 2\ndefault_profile = "{profiles[0]}"\n\n{profile_tables}\n',
+        f'schema_version = 3\ndefault_profile = "{profiles[0]}"\n\n{profile_tables}\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(cfg_mod, "CONFIG_DIR", config_dir)
@@ -163,8 +163,8 @@ def test_target_parser_keeps_private_and_mirror_namespaces_disjoint() -> None:
     assert stable_internal.namespace_realm == "internal"
     with pytest.raises(SystemExit):
         parse_target("gn_abcdefgh/ar_abcdefgh")
-    assert parse_target("mirror:pypiorg").target_type == "official_cache"
-    assert parse_target("custom-mirror:piwheels").target_type == "custom_cache"
+    assert parse_target("mirror:pypiorg").target_type == "official_mirror"
+    assert parse_target("custom-mirror:piwheels").target_type == "custom_mirror"
 
 
 def test_target_parser_accepts_the_canonical_repository_name() -> None:
@@ -195,7 +195,7 @@ def test_unsupported_target_syntax_fails_before_repository_probe(
     assert "Unknown repository or mirror." in " ".join(capsys.readouterr().err.split())
 
 
-def test_account_and_official_cache_selection_are_visible_and_clearable(
+def test_account_and_official_mirror_selection_are_visible_and_clearable(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
@@ -215,8 +215,8 @@ def test_account_and_official_cache_selection_are_visible_and_clearable(
     assert selected.exit_code == 0, selected.output
     saved = cfg_mod.selected_artifact_target("alice", "acme", "pypi")
     assert saved is not None
-    assert saved.target_type == "official_cache"
-    assert saved.stable_selector == "mirror:rc_pypi2222"
+    assert saved.target_type == "official_mirror"
+    assert saved.stable_selector == "mirror:pm_pypi2222"
 
     cleared = runner.invoke(app, ["art", "clear"])
     assert cleared.exit_code == 0, cleared.output
@@ -283,7 +283,7 @@ def test_repository_resolution_rejects_cross_account_response(monkeypatch, tmp_p
     assert cfg_mod.cached_account("alice", "foreign") is None
 
 
-def test_custom_cache_kind_collision_requires_disambiguation(monkeypatch, tmp_path: Path) -> None:
+def test_custom_mirror_kind_collision_requires_disambiguation(monkeypatch, tmp_path: Path) -> None:
     isolate(monkeypatch, tmp_path)
     personal = account("personal-alice", "Alice", "personal")
     remotes = [
@@ -684,7 +684,7 @@ def test_unselected_format_explains_automation_token_scope(monkeypatch):
     ):
         discovery("repository").select_format("pypi")
     # A mirror, or a format the command cannot use, is not a token-scope problem.
-    for target_type, applicable in (("official_cache", ("pypi", "npm")), ("repository", ("oci",))):
+    for target_type, applicable in (("official_mirror", ("pypi", "npm")), ("repository", ("oci",))):
         with pytest.raises(ValueError) as raised:
             discovery(target_type).select_format("pypi", applicable)
         assert "RVS_TOKEN" not in str(raised.value)

@@ -154,11 +154,11 @@ def test_plan_refusals_show_the_server_message_once_with_the_code() -> None:
         (
             {
                 "code": "FeatureNotAvailable",
-                "capability": "artifacts.remote_cache.custom.use",
+                "capability": "artifacts.private_mirror.custom.use",
                 "reason": "plan_required",
             },
             "This feature is not included in this account's plan "
-            "(artifacts.remote_cache.custom.use). (FeatureNotAvailable)",
+            "(artifacts.private_mirror.custom.use). (FeatureNotAvailable)",
         ),
         (
             {"code": "FeatureNotAvailable", "reason": "suspended", "billing_url": BILLING_URL},
@@ -191,8 +191,8 @@ def test_json_error_fields_carry_the_code_and_public_details() -> None:
         403,
         {
             "code": "FeatureNotAvailable",
-            "message": "Custom remote caches are not included in this account's plan.",
-            "capability": "artifacts.remote_cache.custom.use",
+            "message": "Custom private mirrors are not included in this account's plan.",
+            "capability": "artifacts.private_mirror.custom.use",
             "reason": "plan_required",
             "billing_url": BILLING_URL,
             "access_version": 7,
@@ -205,7 +205,7 @@ def test_json_error_fields_carry_the_code_and_public_details() -> None:
         "http_status": 403,
         "code": "FeatureNotAvailable",
         "details": {
-            "capability": "artifacts.remote_cache.custom.use",
+            "capability": "artifacts.private_mirror.custom.use",
             "reason": "plan_required",
             "billing_url": BILLING_URL,
         },
@@ -286,7 +286,7 @@ def test_timestamps_are_shown_in_utc() -> None:
 # ── rvs art usage ────────────────────────────────────────────────────────────
 
 
-def test_usage_shows_reads_storage_and_the_remote_cache_note(fake_api: _FakeApi) -> None:
+def test_usage_shows_reads_storage_and_the_private_mirror_note(fake_api: _FakeApi) -> None:
     result = runner.invoke(app, ["art", "usage"])
 
     assert result.exit_code == 0, result.output
@@ -296,7 +296,7 @@ def test_usage_shows_reads_storage_and_the_remote_cache_note(fake_api: _FakeApi)
     assert "Artifact reads 1,200 of 5,000 this period (hard limit)" in text
     assert "Reads reset 2027-01-01 00:00 UTC" in text
     assert "Storage 612 MB of 1.0 GB" in text
-    assert "Packages in remote caches count toward storage." in text
+    assert "Packages in private mirrors count toward storage." in text
     assert BILLING_URL not in text
     assert "paid plan" not in text
 
@@ -316,7 +316,7 @@ def test_usage_shows_the_billing_link_when_a_limit_is_reached(fake_api: _FakeApi
         "This account has used its monthly artifact read allowance; downloads and installs "
         "resume on 2027-01-01 00:00 UTC."
     ) in text
-    assert "Free space by clearing a remote cache or deleting packages." in text
+    assert "Free space by clearing a private mirror or deleting packages." in text
     assert text.count(BILLING_URL) == 1
     assert text.endswith(f"To continue now, choose a paid plan: {BILLING_URL}")
 
@@ -558,7 +558,7 @@ def test_hint_never_refreshes_an_expired_session(monkeypatch) -> None:
     assert raised.value.status_code == 401
 
 
-# ── storage split: private content and remote caches ─────────────────────────
+# ── storage split: private content and private mirrors ─────────────────────────
 
 
 def _split_usage(*, counted: bool, storage_reached: bool = False) -> dict[str, Any]:
@@ -566,8 +566,8 @@ def _split_usage(*, counted: bool, storage_reached: bool = False) -> dict[str, A
     usage["storage"].update(
         {
             "private_bytes": 1_000_000_000 if storage_reached else 312_000_000,
-            "remote_cache_bytes": 2_100_000_000,
-            "remote_cache_counted": counted,
+            "private_mirror_bytes": 2_100_000_000,
+            "private_mirror_counted": counted,
             "limit_reached": storage_reached,
         }
     )
@@ -585,12 +585,12 @@ def test_usage_shows_the_total_and_puts_the_limit_on_private_content_when_cache_
     text = _flat(result.stdout)
     assert "Storage 2.4 GB Private" in text
     assert "Private packages and images 312 MB of 1.0 GB" in text
-    assert "Remote cache 2.1 GB (not counted)" in text
+    assert "Private mirrors 2.1 GB (not counted)" in text
     assert "count toward storage." not in text
     assert text.count("of 1.0 GB") == 1
 
 
-def test_usage_shows_the_total_against_the_limit_when_remote_caches_count(
+def test_usage_shows_the_total_against_the_limit_when_private_mirrors_count(
     fake_api: _FakeApi,
 ) -> None:
     fake_api.payload = _split_usage(counted=True)
@@ -602,28 +602,28 @@ def test_usage_shows_the_total_against_the_limit_when_remote_caches_count(
     assert result.exit_code == 0, result.output
     text = _flat(result.stdout)
     assert "Storage 2.4 GB of 50 GB" in text
-    assert "Private packages and images 312 MB Remote" in text
-    assert "Remote cache 2.1 GB" in text
+    assert "Private packages and images 312 MB Private mirrors" in text
+    assert "Private mirrors 2.1 GB" in text
     assert "counted)" not in text
-    assert "Packages in remote caches count toward storage." in text
+    assert "Packages in private mirrors count toward storage." in text
 
 
 def test_usage_total_falls_back_to_the_counted_figure_without_a_full_split(
     fake_api: _FakeApi,
 ) -> None:
     fake_api.payload = _split_usage(counted=False)
-    del fake_api.payload["storage"]["remote_cache_bytes"]
+    del fake_api.payload["storage"]["private_mirror_bytes"]
 
     result = runner.invoke(app, ["art", "usage"])
 
     text = _flat(result.stdout)
     assert "Storage 312 MB Private" in text
     assert "Private packages and images 312 MB of 1.0 GB" in text
-    assert "Remote cache" not in text
+    assert "Private mirrors" not in text
 
 
 def test_usage_private_line_shows_what_the_limit_measures(fake_api: _FakeApi) -> None:
-    # A remote cache the plan still counts is part of used_bytes but not of
+    # A private mirror the plan still counts is part of used_bytes but not of
     # private_bytes; the limit line must agree with limit_reached.
     fake_api.payload = _split_usage(counted=False, storage_reached=True)
     fake_api.payload["storage"]["private_bytes"] = 600_000_000
@@ -643,7 +643,7 @@ def test_usage_split_without_a_limit_shows_values_only(fake_api: _FakeApi) -> No
 
     text = _flat(result.stdout)
     assert "Storage 2.4 GB Private" in text
-    assert "Private packages and images 312 MB Remote" in text
+    assert "Private packages and images 312 MB Private mirrors" in text
     assert " of " not in text.split("Storage", 1)[1]
     assert "count toward storage" not in text
 
@@ -651,7 +651,7 @@ def test_usage_split_without_a_limit_shows_values_only(fake_api: _FakeApi) -> No
 def test_usage_with_nothing_stored(fake_api: _FakeApi) -> None:
     fake_api.payload = _split_usage(counted=False)
     fake_api.payload["storage"].update(
-        {"used_bytes": 0, "private_bytes": 0, "remote_cache_bytes": 0}
+        {"used_bytes": 0, "private_bytes": 0, "private_mirror_bytes": 0}
     )
 
     result = runner.invoke(app, ["art", "usage"])
@@ -659,7 +659,7 @@ def test_usage_with_nothing_stored(fake_api: _FakeApi) -> None:
     text = _flat(result.stdout)
     assert "Storage 0 B Private" in text
     assert "Private packages and images 0 B of 1.0 GB" in text
-    assert "Remote cache 0 B (not counted)" in text
+    assert "Private mirrors 0 B (not counted)" in text
 
 
 def test_usage_json_returns_the_split_unchanged(fake_api: _FakeApi) -> None:
@@ -680,11 +680,11 @@ def test_usage_from_older_servers_has_no_breakdown(fake_api: _FakeApi) -> None:
 
     text = _flat(result.stdout)
     assert "Private packages" not in text
-    assert "Remote cache " not in text
-    assert "Packages in remote caches count toward storage." in text
+    assert "Private mirrors " not in text
+    assert "Packages in private mirrors count toward storage." in text
 
 
-def test_full_storage_without_counted_remote_caches_names_private_content(
+def test_full_storage_without_counted_private_mirrors_names_private_content(
     fake_api: _FakeApi,
 ) -> None:
     fake_api.payload = _split_usage(counted=False, storage_reached=True)
@@ -700,13 +700,13 @@ def test_full_storage_without_counted_remote_caches_names_private_content(
         "Free space by deleting packages or images"
     )
     assert f"{expected}." in text
-    assert "remote cache" not in text.replace("Remote cache 2.1 GB", "").lower()
+    assert "private mirror" not in text.replace("Private mirrors 2.1 GB", "").lower()
     assert hint == f"{expected}, or choose a paid plan: {BILLING_URL}"
 
 
-def test_full_storage_with_counted_remote_caches_keeps_the_remote_cache_wording() -> None:
+def test_full_storage_with_counted_private_mirrors_keeps_the_private_mirror_wording() -> None:
     hint = usage_mod.limit_hint(_split_usage(counted=True, storage_reached=True), publishing=True)
 
     assert hint is not None
-    assert "packages in remote caches count toward it" in hint
-    assert "clearing a remote cache" in hint
+    assert "packages in private mirrors count toward it" in hint
+    assert "clearing a private mirror" in hint

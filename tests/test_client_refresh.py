@@ -12,8 +12,8 @@ from rvs.api import (
     collection_all,
     is_mint_token_path,
     platform_path,
+    private_mirror_mint_token_path,
     read_collection,
-    remote_cache_mint_token_path,
     repository_mint_token_path,
     retry_after_seconds,
     route_sunset_date,
@@ -459,11 +459,11 @@ def test_mint_token_paths_are_the_only_native_issuance_routes() -> None:
     assert repository_mint_token_path("ar_xyzabcde") == (
         "/v0/artifacts/repositories/ar_xyzabcde/mint-token"
     )
-    assert remote_cache_mint_token_path("rc_abcdefgh") == (
-        "/v0/artifacts/remote-caches/rc_abcdefgh/mint-token"
+    assert private_mirror_mint_token_path("pm_abcdefgh") == (
+        "/v0/artifacts/private-mirrors/pm_abcdefgh/mint-token"
     )
     assert is_mint_token_path(repository_mint_token_path("ar_xyzabcde"))
-    assert is_mint_token_path(remote_cache_mint_token_path("rc_abcdefgh"))
+    assert is_mint_token_path(private_mirror_mint_token_path("pm_abcdefgh"))
     assert not is_mint_token_path("/package-credentials")
     assert not is_mint_token_path("/v0/package-credentials")
     assert not is_mint_token_path(artifacts_path("repositories/ar_xyzabcde"))

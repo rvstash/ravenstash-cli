@@ -6,6 +6,12 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** what Ravenstash called a remote cache is now called a private mirror everywhere, and its permanent ID starts with `pm_`. Earlier releases of `rvs` stop working with private mirrors: Ravenstash refuses their requests and asks you to upgrade. Repositories keep working with them. Update with `rvs update --apply`.
+- **Breaking:** mirrors selected with an earlier release are no longer selected. The first command of this release upgrades `~/.rvs/config.toml` to schema 3, keeps the original next to it as `config.toml.schema-2.bak`, and leaves the repositories you selected as they are. Select a mirror again with `rvs art select mirror:SOURCE` (or `custom-mirror:NAME`). A personal account that installs public packages through its default mirrors has nothing to do. Earlier releases refuse the upgraded file.
+- **Breaking:** scripts that read `rvs --json` get new names. `rvs art mirror list` and `rvs art mirror show` have `private_mirror_ref` instead of `remote_cache_ref`, `rvs art usage` has `private_mirror_bytes` and `private_mirror_counted`, the source of a package tag is `private_mirror`, and the type of a selected mirror is `official_mirror` or `custom_mirror`.
+
 ## [0.24.1] - 2027-01-01
 
 Detailed release notes: [Ravenstash CLI 0.24.1](docs/releases/0.24.1.md).

@@ -26,7 +26,7 @@ _GROUPS = frozenset({PLATFORM_GROUP, ARTIFACTS_PRODUCT})
 _ROOT_RESOURCES = frozenset({"meta"})
 _VERSION_SEGMENT = re.compile(r"v[0-9]+(?:(?:alpha|beta)[0-9]*)?")
 _MINT_TOKEN_PATH = re.compile(
-    rf"/{API_VERSION}/{ARTIFACTS_PRODUCT}/(?:repositories|remote-caches)/[^/]+/mint-token"
+    rf"/{API_VERSION}/{ARTIFACTS_PRODUCT}/(?:repositories|private-mirrors)/[^/]+/mint-token"
 )
 
 
@@ -96,8 +96,8 @@ def repository_mint_token_path(repository_ref: str) -> str:
     return artifacts_path(f"repositories/{segment(repository_ref)}/mint-token")
 
 
-def remote_cache_mint_token_path(remote_cache_ref: str) -> str:
-    return artifacts_path(f"remote-caches/{segment(remote_cache_ref)}/mint-token")
+def private_mirror_mint_token_path(private_mirror_ref: str) -> str:
+    return artifacts_path(f"private-mirrors/{segment(private_mirror_ref)}/mint-token")
 
 
 def api_url(base_url: str, path: str) -> str:

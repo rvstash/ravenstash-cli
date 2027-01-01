@@ -27,11 +27,15 @@ SCHEMA_1_SHA256 = "905d00f11ce2ce17830f54b3aabc07acfcabfb2cbcf4bdbb3d700b3f65ac2
 # Schema 2 stores one selected target per format; this is SCHEMA_1 migrated.
 SCHEMA_2 = FIXTURES / "schema-2.toml"
 SCHEMA_2_SHA256 = "6bf5c874fbc506ae634d7108bda01bb7094cd98d2a53cf9735bfaf00170570f8"
+# Schema 3 has private mirrors with their new permanent IDs.
+SCHEMA_3 = FIXTURES / "schema-3.toml"
+SCHEMA_3_SHA256 = "6a990d3b9a23226775932f566dc8dbe3e3f9bfca412598010f8fb4b90effa6c8"
 PRE_RELEASE_6 = FIXTURES / "pre-release.toml"
 
 CURRENT = config_migrations.CURRENT_SCHEMA_VERSION
 NEWER = CURRENT + 1
 BACKUP_1 = "config.toml.schema-1.bak"
+BACKUP_2 = "config.toml.schema-2.bak"
 # Long before any test runs, so a rewrite can never reproduce it.
 OLD_MTIME_NS = 1_600_000_000 * 10**9
 
@@ -114,7 +118,8 @@ def synthetic_chain(monkeypatch) -> list[tuple[int, int]]:
 
 
 @pytest.mark.parametrize(
-    ("fixture", "digest"), [(SCHEMA_1, SCHEMA_1_SHA256), (SCHEMA_2, SCHEMA_2_SHA256)]
+    ("fixture", "digest"),
+    [(SCHEMA_1, SCHEMA_1_SHA256), (SCHEMA_2, SCHEMA_2_SHA256), (SCHEMA_3, SCHEMA_3_SHA256)],
 )
 def test_schema_fixtures_are_never_edited(fixture: Path, digest: str) -> None:
     content = fixture.read_bytes().replace(b"\r\n", b"\n")
@@ -133,7 +138,7 @@ def test_reader_accepts_the_current_schema_fixture_without_touching_it(
     monkeypatch, tmp_path: Path
 ) -> None:
     config_dir, config_file = _point_config(monkeypatch, tmp_path)
-    _install(config_file, SCHEMA_2)
+    _install(config_file, SCHEMA_3)
     before = _snapshot(config_dir)
 
     cfg = cfg_mod.load()
@@ -160,8 +165,9 @@ def test_reader_accepts_the_current_schema_fixture_without_touching_it(
     assert personal.account_handle == "example-user"
     assert list(personal.selected_targets) == ["pypi"]
     mirror = personal.selected_targets["pypi"]
-    assert mirror.target_type == "official_cache"
-    assert mirror.stable_selector == "mirror:rc_fake6666"
+    assert mirror.target_type == "official_mirror"
+    assert mirror.stable_selector == "mirror:pm_fake6666"
+    assert mirror.private_mirror_ref == "pm_fake6666"
     assert mirror.format == "pypi"
     organization = work.accounts["ac_fake3333"]
     assert organization.organization_role == "admin"
@@ -176,26 +182,24 @@ def test_reader_accepts_the_current_schema_fixture_without_touching_it(
 
 def test_writer_reproduces_the_current_schema_fixture(monkeypatch, tmp_path: Path) -> None:
     _config_dir, config_file = _point_config(monkeypatch, tmp_path)
-    _install(config_file, SCHEMA_2)
+    _install(config_file, SCHEMA_3)
 
     cfg_mod.save(cfg_mod.load())
 
     written = config_file.read_text(encoding="utf-8")
     assert written.startswith(f"schema_version = {CURRENT}\n")
-    assert written == SCHEMA_2.read_text(encoding="utf-8")
+    assert written == SCHEMA_3.read_text(encoding="utf-8")
 
 
 # ── Schema 1 -> 2: per-format selections ──────────────────────────────────────
 
 
-def test_schema_1_migrates_to_the_current_schema_fixture(monkeypatch, tmp_path: Path) -> None:
-    config_dir, config_file = _point_config(monkeypatch, tmp_path)
-    original = _install(config_file, SCHEMA_1)
+def test_schema_1_migrates_to_the_schema_2_fixture() -> None:
+    raw = tomllib.loads(SCHEMA_1.read_text(encoding="utf-8"))
 
-    cfg_mod.load()
+    migrated = config_migrations.migrate(raw, from_version=1, to_version=2)
 
-    assert _stored(config_file) == tomllib.loads(SCHEMA_2.read_text(encoding="utf-8"))
-    assert (config_dir / BACKUP_1).read_bytes() == original
+    assert migrated == tomllib.loads(SCHEMA_2.read_text(encoding="utf-8"))
 
 
 def _schema_1_with_selection(selection: dict | None) -> dict:
@@ -229,7 +233,7 @@ def test_repository_selection_without_format_is_kept_for_every_format() -> None:
     "selection",
     [
         "not a table",
-        {"target_type": "official_cache", "stable_selector": "mirror:rc_fake6666"},
+        {"target_type": "official_cache", "stable_selector": "mirror:example-source"},
         {"target_type": "repository", "format": "rubygems"},
     ],
     ids=["not a table", "mirror without format", "unknown format"],
@@ -260,6 +264,68 @@ def test_account_without_selection_and_odd_tables_migrate_unchanged() -> None:
     assert config_migrations.migrate(
         {"schema_version": 1, "profiles": "not a table"}, from_version=1, to_version=2
     ) == {"schema_version": 2, "profiles": "not a table"}
+
+
+# ── Schema 2 -> 3: private mirrors have new permanent IDs ─────────────────────
+
+
+@pytest.mark.parametrize(
+    ("fixture", "backup"),
+    [(SCHEMA_1, BACKUP_1), (SCHEMA_2, BACKUP_2)],
+    ids=["schema 1", "schema 2"],
+)
+def test_earlier_schemas_lose_only_their_mirror_selection(
+    monkeypatch, tmp_path: Path, fixture: Path, backup: str
+) -> None:
+    config_dir, config_file = _point_config(monkeypatch, tmp_path)
+    original = _install(config_file, fixture)
+
+    cfg = cfg_mod.load()
+
+    expected = tomllib.loads(SCHEMA_3.read_text(encoding="utf-8"))
+    del expected["profiles"]["work"]["accounts"]["ac_fake2222"]["selected_targets"]
+    assert _stored(config_file) == expected
+    assert (config_dir / backup).read_bytes() == original
+    accounts = cfg.profiles["work"].accounts
+    assert accounts["ac_fake2222"].selected_targets == {}
+    assert list(accounts["ac_fake3333"].selected_targets) == ["npm"]
+
+
+def test_a_repository_stays_selected_beside_a_dropped_mirror() -> None:
+    repository = {"target_type": "repository", "format": "npm"}
+    raw = {
+        "schema_version": 2,
+        "profiles": {
+            "work": {
+                "accounts": {
+                    "ac_fake2222": {
+                        "account_type": "personal",
+                        "selected_targets": {
+                            "pypi": {"target_type": "official_cache", "format": "pypi"},
+                            "npm": repository,
+                            "maven": "not a table",
+                        },
+                    },
+                    "ac_fake3333": {"account_type": "organization"},
+                    "ac_fake4444": {"account_type": "organization", "selected_targets": []},
+                    "ac_fake5555": "not a table",
+                }
+            },
+            "no accounts": {"accounts": "not a table"},
+            "not a profile": "value",
+        },
+    }
+
+    migrated = config_migrations.migrate(raw, from_version=2, to_version=3)
+
+    accounts = migrated["profiles"]["work"]["accounts"]
+    assert accounts["ac_fake2222"]["selected_targets"] == {"npm": repository}
+    assert accounts["ac_fake3333"] == {"account_type": "organization"}
+    assert accounts["ac_fake4444"]["selected_targets"] == []
+    assert migrated["profiles"]["no accounts"] == {"accounts": "not a table"}
+    assert config_migrations.migrate(
+        {"schema_version": 2, "profiles": "not a table"}, from_version=2, to_version=3
+    ) == {"schema_version": 3, "profiles": "not a table"}
 
 
 def test_first_save_writes_the_schema_marker(monkeypatch, tmp_path: Path) -> None:

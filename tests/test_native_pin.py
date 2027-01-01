@@ -61,20 +61,20 @@ COMMENT = f"{COMMENT_PREFIX}repository acme/frontend: test comment."
             "https://mirror.pypi.example.test/o/pypiorg/simple/",
             "pypi",
             PYPI,
-            ("official_cache", "mirror:pypiorg", "o/pypiorg"),
+            ("official_mirror", "mirror:pypiorg", "o/pypiorg"),
         ),
         (REPO_REGISTRY, "npm", NPM, ("repository", "in/ar_abcdefgh", "in/ar_abcdefgh")),
         (
             "https://mirror.npm.example.test/o/npmjs",
             "npm",
             NPM,
-            ("official_cache", "mirror:npmjs", "o/npmjs"),
+            ("official_mirror", "mirror:npmjs", "o/npmjs"),
         ),
         (
             "https://mirror.npm.example.test/c/vendor/",
             "npm",
             NPM,
-            ("custom_cache", "custom-mirror:vendor", "c/vendor"),
+            ("custom_mirror", "custom-mirror:vendor", "c/vendor"),
         ),
         (
             "HTTPS://NPM.EXAMPLE.TEST:443/in/ar_abcdefgh/",
@@ -86,7 +86,7 @@ COMMENT = f"{COMMENT_PREFIX}repository acme/frontend: test comment."
             "http://localhost:8080/mirror/npm/o/npmjs/",
             "npm",
             SHARED,
-            ("official_cache", "mirror:npmjs", "o/npmjs"),
+            ("official_mirror", "mirror:npmjs", "o/npmjs"),
         ),
         (
             "http://localhost:8080/npm/in/ar_abcdefgh/",

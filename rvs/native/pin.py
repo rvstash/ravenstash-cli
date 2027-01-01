@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 
 PinFamily = Literal["uv", "npm"]
-PinTargetType = Literal["repository", "official_cache", "custom_cache"]
+PinTargetType = Literal["repository", "official_mirror", "custom_mirror"]
 
 # npm's own public registry; lockfiles written against it name this host.
 NPMJS_HOST = "registry.npmjs.org"
@@ -153,9 +153,9 @@ def classify_address(
         if not mirror and prefix == "in" and name.startswith("ar_"):
             return PinAddress("repository", f"in/{name}", f"in/{name}")
         if mirror and prefix == "o":
-            return PinAddress("official_cache", f"mirror:{name}", f"o/{name}")
+            return PinAddress("official_mirror", f"mirror:{name}", f"o/{name}")
         if mirror and prefix == "c":
-            return PinAddress("custom_cache", f"custom-mirror:{name}", f"c/{name}")
+            return PinAddress("custom_mirror", f"custom-mirror:{name}", f"c/{name}")
     return None
 
 

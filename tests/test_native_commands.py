@@ -69,7 +69,7 @@ class _JsonResponse:
 
 
 REPOSITORY_MINT_PATH = "/v0/artifacts/repositories/ar_xyzabcde/mint-token"
-REMOTE_CACHE_MINT_PREFIX = "/v0/artifacts/remote-caches/"
+PRIVATE_MIRROR_MINT_PREFIX = "/v0/artifacts/private-mirrors/"
 EXPECTED_REPOSITORY_TARGET = {
     "namespace_ref": "in_abcdefgh",
     "namespace_name": "staging",
@@ -131,24 +131,24 @@ class _FakeApi:
         return self.post(path, json=payload)
 
     def post(self, path: str, json: dict[str, Any] | None = None) -> _JsonResponse:
-        if path.startswith(REMOTE_CACHE_MINT_PREFIX):
+        if path.startswith(PRIVATE_MIRROR_MINT_PREFIX):
             assert json is not None
             assert set(json) == {"duration_seconds"}
-            remote_cache_ref = path.removeprefix(REMOTE_CACHE_MINT_PREFIX).removesuffix(
+            private_mirror_ref = path.removeprefix(PRIVATE_MIRROR_MINT_PREFIX).removesuffix(
                 "/mint-token"
             )
-            assert remote_cache_ref
-            assert path == f"{REMOTE_CACHE_MINT_PREFIX}{remote_cache_ref}/mint-token"
-            namespace = "o" if remote_cache_ref == "pypiorg" else "c"
+            assert private_mirror_ref
+            assert path == f"{PRIVATE_MIRROR_MINT_PREFIX}{private_mirror_ref}/mint-token"
+            namespace = "o" if private_mirror_ref == "pypiorg" else "c"
             return _JsonResponse(
                 {
                     "access_token": "rvs_sltBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA",
                     "token_type": "Bearer",
                     "expires_in": 14400,
                     "account_ref": "ac_23456789",
-                    "remote_cache_ref": remote_cache_ref,
+                    "private_mirror_ref": private_mirror_ref,
                     "format": "pypi",
-                    "native_path": f"/{namespace}/{remote_cache_ref}",
+                    "native_path": f"/{namespace}/{private_mirror_ref}",
                     "operations": ["read"],
                 }
             )
@@ -907,7 +907,7 @@ def test_native_pip_exchanges_profile_token_for_scoped_remote_credential(
     ]
 
 
-def test_native_pip_local_remote_cache_netrc_uses_hostname_without_port(
+def test_native_pip_local_private_mirror_netrc_uses_hostname_without_port(
     monkeypatch: Any,
     tmp_path: Path,
 ) -> None:
@@ -2247,13 +2247,13 @@ def test_private_mirror_credential_for_code_runs_lasts_15_minutes(
     _isolate_config(monkeypatch, tmp_path)
     durations = _record_durations(monkeypatch)
     mirror = cfg_mod.ArtifactTarget(
-        target_type="official_cache",
+        target_type="official_mirror",
         account_ref="ac_23456789",
         stable_selector="mirror:pypiorg",
         display_selector="mirror:pypi",
         format="pypi",
-        remote_cache_ref="pypiorg",
-        remote_name_cache="pypi",
+        private_mirror_ref="pypiorg",
+        mirror_name_cache="pypi",
     )
     account = cfg_mod.AccountContext(account_ref="ac_23456789", account_type="personal")
     monkeypatch.setattr(targets, "effective_target", lambda **_: ("staging", account, mirror))

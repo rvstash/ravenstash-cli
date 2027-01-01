@@ -74,9 +74,9 @@ def _reads_row(reads: dict[str, Any]) -> str:
     return f"{used:,} of {allowance:,} this period{suffix}"
 
 
-def remote_cache_counted(storage: dict[str, Any]) -> bool:
-    """Whether remote caches count toward storage; servers that do not say count them."""
-    return storage.get("remote_cache_counted") is not False
+def private_mirror_counted(storage: dict[str, Any]) -> bool:
+    """Whether private mirrors count toward storage; servers that do not say count them."""
+    return storage.get("private_mirror_counted") is not False
 
 
 def _against_limit(size: int, storage: dict[str, Any] | None) -> str:
@@ -94,17 +94,17 @@ def _against_limit(size: int, storage: dict[str, Any] | None) -> str:
 def _storage_rows(storage: dict[str, Any]) -> dict[str, str | None]:
     """Show the total stored, then the split when the server reports it.
 
-    The total is private content plus remote cache, whatever the plan counts. The
-    limit sits on the total when the remote cache counts toward it, and on the
-    private line when it does not. There the line shows what the limit measures
-    (``used_bytes``), as the web app does: it can include remote caches the plan
+    The total is private content plus private mirrors, whatever the plan counts. The
+    limit sits on the total when the private mirrors count toward it, and on the
+    private line when they do not. There the line shows what the limit measures
+    (``used_bytes``), as the web app does: it can include private mirrors the plan
     still counts, so it agrees with ``limit_reached``.
     """
     private = _count(storage.get("private_bytes"))
-    cached = _count(storage.get("remote_cache_bytes"))
+    mirrored = _count(storage.get("private_mirror_bytes"))
     used = _count(storage.get("used_bytes")) or 0
-    total = private + cached if private is not None and cached is not None else used
-    limit_on_private = private is not None and not remote_cache_counted(storage)
+    total = private + mirrored if private is not None and mirrored is not None else used
+    limit_on_private = private is not None and not private_mirror_counted(storage)
     rows: dict[str, str | None] = {
         "Storage": _against_limit(total, None if limit_on_private else storage)
     }
@@ -113,9 +113,9 @@ def _storage_rows(storage: dict[str, Any]) -> dict[str, str | None]:
         rows["Private packages and images"] = (
             _against_limit(used, storage) if limited else output.decimal_bytes(private)
         )
-    if cached is not None:
-        note = "" if remote_cache_counted(storage) else " (not counted)"
-        rows["Remote cache"] = f"{output.decimal_bytes(cached)}{note}"
+    if mirrored is not None:
+        note = "" if private_mirror_counted(storage) else " (not counted)"
+        rows["Private mirrors"] = f"{output.decimal_bytes(mirrored)}{note}"
     return rows
 
 
@@ -137,8 +137,8 @@ def render_usage(usage: dict[str, Any], account: str) -> None:
         rows["Reads reset"] = output.utc_time(reads.get("reset_at"))
     rows.update(_storage_rows(storage))
     output.kv(rows, title="Usage")
-    if _count(storage.get("limit_bytes")) is not None and remote_cache_counted(storage):
-        output.info("Packages in remote caches count toward storage.")
+    if _count(storage.get("limit_bytes")) is not None and private_mirror_counted(storage):
+        output.info("Packages in private mirrors count toward storage.")
     if blocked:
         output.info(_reads_message(reads, None))
     if full:
@@ -158,10 +158,10 @@ def _reads_message(reads: dict[str, Any], billing_url: str | None) -> str:
 
 
 def _storage_message(storage: dict[str, Any], billing_url: str | None) -> str:
-    if remote_cache_counted(storage):
+    if private_mirror_counted(storage):
         message = (
-            "This account has reached its storage limit; packages in remote caches count "
-            "toward it. Free space by clearing a remote cache or deleting packages"
+            "This account has reached its storage limit; packages in private mirrors count "
+            "toward it. Free space by clearing a private mirror or deleting packages"
         )
     else:
         message = (

@@ -12,7 +12,7 @@ from ... import config as cfg_mod
 from ...api import artifacts_path, collection_all
 from ...client import MAX_RETRY_AFTER_SECONDS, ApiError
 from ..targets import (
-    matching_remote_caches,
+    matching_private_mirrors,
     parse_target,
     remote_target_name,
     repository_formats,
@@ -50,7 +50,7 @@ class LaneTarget:
     """The repository or private mirror one format is audited against."""
 
     kind: Literal["repository", "mirror"]
-    # An ID-based repository target (in/ar_...) or a remote-cache ID (rc_...).
+    # An ID-based repository target (in/ar_...) or a private mirror ID (pm_...).
     ref: str
     display: str
     account_ref: str
@@ -58,7 +58,7 @@ class LaneTarget:
     def wire(self) -> dict[str, str]:
         if self.kind == "repository":
             return {"repository": self.ref}
-        return {"remote_repository": self.ref, "account": self.account_ref}
+        return {"private_mirror": self.ref, "account": self.account_ref}
 
     def as_json(self) -> dict[str, str]:
         return {"kind": self.kind, "ref": self.ref, "display": self.display}
@@ -163,15 +163,15 @@ def resolve_targets(
             try:
                 remotes = collection_all(
                     client,
-                    artifacts_path("remote-caches"),
+                    artifacts_path("private-mirrors"),
                     {"account_ref": account_ref, "format": kind},
                 )
-                matches = matching_remote_caches(remotes, spec.target_type, spec.selector)
+                matches = matching_private_mirrors(remotes, spec.target_type, spec.selector)
             except (ApiError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                 errors[kind] = str(exc)
                 continue
             if len(matches) > 1:
-                errors[kind] = f"'{target}' matches several {kind} mirrors; use its rc_... ID."
+                errors[kind] = f"'{target}' matches several {kind} mirrors; use its pm_... ID."
             elif matches:
                 remote = matches[0]
                 targets[kind] = LaneTarget(
@@ -212,9 +212,9 @@ def _selected(
         targets[kind] = LaneTarget(
             "repository", saved.stable_selector, saved.display_selector, saved.account_ref
         )
-    elif saved.remote_cache_ref:
+    elif saved.private_mirror_ref:
         targets[kind] = LaneTarget(
-            "mirror", saved.remote_cache_ref, saved.display_selector, saved.account_ref
+            "mirror", saved.private_mirror_ref, saved.display_selector, saved.account_ref
         )
     else:
         errors[kind] = (

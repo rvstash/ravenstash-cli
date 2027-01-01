@@ -11,14 +11,14 @@ import httpx2 as httpx
 import typer
 
 from .. import output
-from ..api import remote_cache_mint_token_path, repository_mint_token_path
+from ..api import private_mirror_mint_token_path, repository_mint_token_path
 from ..auth.token_format import validate_public_token
 from ..client import ApiClient, ApiError
 from .discovery import discover
 from .formats import flatten_formats
 from .targets import (
     expected_repository_target,
-    remote_cache_native_path,
+    private_mirror_native_path,
     repository_native_path,
     token_scope_hint,
 )
@@ -112,14 +112,14 @@ def mint(
             else:
                 if access != "read":
                     raise ValueError("Private mirrors support read credentials only.")
-                if not selected.remote_cache_ref:
+                if not selected.private_mirror_ref:
                     raise ValueError("The selected private mirror has no permanent ID.")
                 mirror_format = found.select_format(requested[0] if requested else None)
                 response = client.issue_native(
-                    remote_cache_mint_token_path(selected.remote_cache_ref),
+                    private_mirror_mint_token_path(selected.private_mirror_ref),
                     {"duration_seconds": seconds},
                 ).json()
-                remote_cache_native_path(response, selected.remote_cache_ref, mirror_format)
+                private_mirror_native_path(response, selected.private_mirror_ref, mirror_format)
                 minted_formats = [mirror_format]
         secret = response.get("access_token")
         if not isinstance(secret, str):

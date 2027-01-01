@@ -127,7 +127,7 @@ def _selection_is_pin(saved: cfg_mod.ArtifactTarget, pin: ProjectPin) -> bool:
     if pin.target.target_type == "repository":
         return saved.stable_selector == pin.target.selector
     name = pin.target.native_path.split("/", 1)[1]
-    return saved.target_type == pin.target.target_type and saved.remote_name_cache == name
+    return saved.target_type == pin.target.target_type and saved.mirror_name_cache == name
 
 
 def _explain_choice(

@@ -526,8 +526,8 @@ def _format_path(repository_ref: str, package_format: str, suffix: str) -> str:
     )
 
 
-def _remote_cache_path(remote_cache_ref: str) -> str:
-    return artifacts_path(f"remote-caches/{segment(remote_cache_ref)}")
+def _private_mirror_path(private_mirror_ref: str) -> str:
+    return artifacts_path(f"private-mirrors/{segment(private_mirror_ref)}")
 
 
 # ── repo ─────────────────────────────────────────────────────────────────────
@@ -804,7 +804,7 @@ def _print_upstreams(items: list[dict]) -> None:
                 str(item["position"]),
                 str(item["source"]["kind"]),
                 _upstream_source_label(item["source"]),
-                # A remote cache the caller cannot see has no public reference.
+                # A private mirror the caller cannot see has no public reference.
                 str(item["source"]["ref"] or "-"),
                 _format_age_hours(item.get("min_age_hours"), missing="No minimum"),
                 _format_age_hours(item.get("max_age_hours"), missing="No maximum"),
@@ -834,7 +834,7 @@ def upstream_list(
     _print_upstreams(items)
 
 
-# ── private mirrors and their remote caches ──────────────────────────────────
+# ── private mirrors ──────────────────────────────────────────────────────────
 
 
 @remote_app.command("select", hidden=True)
@@ -872,7 +872,7 @@ def remote_list(
     if kind:
         params["format"] = kind
     try:
-        items = collection_all(client, artifacts_path("remote-caches"), params)
+        items = collection_all(client, artifacts_path("private-mirrors"), params)
     except (ApiError, ValueError) as exc:
         output.fatal_exception(exc)
     if not items:
@@ -881,7 +881,7 @@ def remote_list(
     output.table(
         [
             "Account",
-            "Remote-cache ref",
+            "Private mirror ref",
             "Source",
             "Publication",
             "Mirror",
@@ -902,7 +902,7 @@ def remote_list(
         ],
         json_keys=[
             "account",
-            "remote_cache_ref",
+            "private_mirror_ref",
             "source",
             "publication",
             "mirror",
@@ -917,10 +917,10 @@ def _default_official_source(sources: list[dict], kind: str) -> dict | None:
     return pick_default_official(sources, kind, lambda item: str(item.get("ref")))
 
 
-def _existing_official_cache(client: ApiClient, account_ref: str, source: dict) -> dict | None:
+def _existing_official_mirror(client: ApiClient, account_ref: str, source: dict) -> dict | None:
     remotes = collection_all(
         client,
-        artifacts_path("remote-caches"),
+        artifacts_path("private-mirrors"),
         {"account_ref": account_ref, "format": source["format"]},
     )
     return next(
@@ -974,7 +974,7 @@ def remote_create(
             output.fatal(f"Official mirror source '{source}' is ambiguous. Pass --format.")
         # Personal accounts already have every Ravenstash-provided mirror, so
         # look for it first; the request below is only for a missing one.
-        found = _existing_official_cache(client, account_ref, matches[0])
+        found = _existing_official_mirror(client, account_ref, matches[0])
         if found is not None:
             item, existed = found, True
         else:
@@ -987,12 +987,12 @@ def remote_create(
             if max_age_hours is not None:
                 payload["max_age_hours"] = max_age_hours
             try:
-                item = client.post(artifacts_path("remote-caches"), json=payload).json()
+                item = client.post(artifacts_path("private-mirrors"), json=payload).json()
             except ApiError as exc:
                 # Older servers refuse a second mirror of the same source.
                 if exc.status_code != 409:
                     raise
-                found = _existing_official_cache(client, account_ref, matches[0])
+                found = _existing_official_mirror(client, account_ref, matches[0])
                 if found is None:
                     raise
                 item, existed = found, True
@@ -1017,7 +1017,7 @@ def remote_create(
 @remote_app.command("show")
 def remote_show(
     remote: str = typer.Argument(
-        ..., help="Remote-cache permanent ID (rc_...).", metavar="REMOTE_CACHE_ID"
+        ..., help="Private mirror permanent ID (pm_...).", metavar="PRIVATE_MIRROR_ID"
     ),
     profile: str | None = typer.Option(None, "--profile", "-p"),
     kind: str | None = typer.Option(None, "--format", "-f", help="Require this format."),
@@ -1027,14 +1027,14 @@ def remote_show(
         _require_package_kind(kind)
     client = _client(profile)
     try:
-        item = client.get(_remote_cache_path(remote)).json()
+        item = client.get(_private_mirror_path(remote)).json()
     except ApiError as exc:
         output.fatal_exception(exc)
     if kind and item.get("format") != kind:
         output.fatal(f"Private mirror '{remote}' is for {item.get('format')}, not {kind}.")
     output.kv(
         {
-            "Remote-cache ref": item["ref"],
+            "Private mirror ref": item["ref"],
             "Type": item["source_type"],
             "Target": remote_target_name(item),
             "Format": item["format"],
@@ -1049,7 +1049,7 @@ def remote_show(
         },
         title=f"Private mirror {remote}",
         json_keys=[
-            "remote_cache_ref",
+            "private_mirror_ref",
             "type",
             "target",
             "format",
@@ -1128,7 +1128,7 @@ _REPOSITORY_TAG_SOURCE = "repository"
 _TAG_SOURCES = {
     _REPOSITORY_TAG_SOURCE: "this repository",
     "upstream_repository": "upstream repository",
-    "remote_cache": "remote cache",
+    "private_mirror": "private mirror",
     "upstream": "upstream",
 }
 

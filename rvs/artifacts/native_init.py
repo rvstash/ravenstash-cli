@@ -44,7 +44,7 @@ from .discovery import Discovery, discover
 from .targets import (
     _remote_target,
     _repository_target,
-    default_official_cache,
+    default_official_mirror,
     parse_target,
     remote_public_name,
 )
@@ -279,7 +279,7 @@ def _describe(found: Discovery) -> str:
     if target.target_type == "repository":
         return f"{target.display_selector.removeprefix('repo:')}  private repository{owner}"
     source = found.native_path.split("/", 1)[1]
-    if target.target_type == "official_cache":
+    if target.target_type == "official_mirror":
         return f"mirror:{source}  the {source} mirror of whoever runs rvs: public packages only"
     return f"custom-mirror:{source}  the custom mirror {source} of whoever runs rvs"
 
@@ -288,7 +288,7 @@ def _comment(found: Discovery) -> str:
     source = found.native_path.split("/", 1)[1]
     if found.target.target_type == "repository":
         return pin_comment(f"repository {found.target.display_selector.removeprefix('repo:')}")
-    if found.target.target_type == "official_cache":
+    if found.target.target_type == "official_mirror":
         return pin_comment(f"mirror of {source}, each person's own")
     return pin_comment(f"custom mirror {source}, each person's own")
 
@@ -340,16 +340,16 @@ def _candidates(state: FormatState, profile_name: str, account: str | None) -> l
     client = ApiClient.from_profile(profile_name)
     remotes = collection_all(
         client,
-        artifacts_path("remote-caches"),
+        artifacts_path("private-mirrors"),
         {"account_ref": context.account_ref, "format": kind},
     )
     if context.account_type == "personal":
-        default = default_official_cache(remotes, kind)
+        default = default_official_mirror(remotes, kind)
         if default is not None:
             add(
                 Discovery(
                     profile_name,
-                    _remote_target(default, "official_cache"),
+                    _remote_target(default, "official_mirror"),
                     (kind,),
                     f"o/{remote_public_name(default)}",
                 ),
@@ -366,8 +366,8 @@ def _candidates(state: FormatState, profile_name: str, account: str | None) -> l
             continue
         add(Discovery(profile_name, target, (kind,), f"in/{target.repository_ref}"))
     for remote in remotes:
-        family = "official_cache" if remote.get("source_type") == "official" else "custom_cache"
-        prefix = "o" if family == "official_cache" else "c"
+        family = "official_mirror" if remote.get("source_type") == "official" else "custom_mirror"
+        prefix = "o" if family == "official_mirror" else "c"
         try:
             target = _remote_target(remote, family)
         except ValueError:
