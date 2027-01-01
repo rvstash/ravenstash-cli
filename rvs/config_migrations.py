@@ -54,13 +54,11 @@ def _per_format_selections(raw: dict) -> dict:
     return raw
 
 
-def _without_mirror_selections(raw: dict) -> dict:
-    """Schema 2 -> 3: a selected private mirror is dropped, a repository is kept.
+_MIRROR_TYPES = {"official_cache": "official_mirror", "custom_cache": "custom_mirror"}
 
-    Private mirrors have new permanent IDs, so a selection saved with an earlier
-    one names nothing any more; the format is then unselected until the next
-    ``rvs art select``.
-    """
+
+def _renamed_mirror_selections(raw: dict) -> dict:
+    """Schema 2 -> 3: a selected private mirror keeps its ID, which now starts with ``pm_``."""
     profiles = raw.get("profiles")
     if not isinstance(profiles, dict):
         return raw
@@ -72,15 +70,19 @@ def _without_mirror_selections(raw: dict) -> dict:
             selections = account.get("selected_targets") if isinstance(account, dict) else None
             if not isinstance(selections, dict):
                 continue
-            kept = {
-                kind: selected
-                for kind, selected in selections.items()
-                if isinstance(selected, dict) and selected.get("target_type") == "repository"
-            }
-            if kept:
-                account["selected_targets"] = kept
-            else:
-                del account["selected_targets"]
+            for selected in selections.values():
+                if (
+                    not isinstance(selected, dict)
+                    or selected.get("target_type") not in _MIRROR_TYPES
+                ):
+                    continue
+                selected["target_type"] = _MIRROR_TYPES[selected["target_type"]]
+                if isinstance(selector := selected.get("stable_selector"), str):
+                    selected["stable_selector"] = selector.replace(":rc_", ":pm_", 1)
+                if isinstance(reference := selected.pop("remote_cache_ref", None), str):
+                    selected["private_mirror_ref"] = reference.replace("rc_", "pm_", 1)
+                if (name := selected.pop("remote_name_cache", None)) is not None:
+                    selected["mirror_name_cache"] = name
     return raw
 
 
@@ -88,7 +90,7 @@ def _without_mirror_selections(raw: dict) -> dict:
 # that version to the next one. Schema 1 is the first, so nothing migrates to it.
 MIGRATIONS: dict[int, Migration] = {
     1: _per_format_selections,
-    2: _without_mirror_selections,
+    2: _renamed_mirror_selections,
 }
 
 

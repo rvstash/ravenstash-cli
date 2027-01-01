@@ -837,23 +837,6 @@ def upstream_list(
 # ── private mirrors ──────────────────────────────────────────────────────────
 
 
-@remote_app.command("select", hidden=True)
-def remote_select(
-    mirror: str = typer.Argument(..., help="Official source slug or custom mirror name."),
-    custom: bool = typer.Option(False, "--custom", help="Select a custom mirror."),
-    kind: str | None = typer.Option(None, "--format", help="Package format if needed."),
-    account: str | None = typer.Option(None, "--account", help=_ACCOUNT_HELP),
-    profile: str | None = typer.Option(None, "--profile", "-p"),
-) -> None:
-    """Deprecated: use `rvs art select mirror:SOURCE` or `custom-mirror:NAME`."""
-    prefix = "custom-mirror" if custom else "mirror"
-    replacement = f"rvs art select {prefix}:{mirror}" + (f" --format {kind}" if kind else "")
-    output.warn(f"`rvs art mirror select` is deprecated; use `{replacement}`.")
-    target_select(
-        f"{prefix}:{mirror}", kinds=[kind] if kind else None, account=account, profile=profile
-    )
-
-
 @remote_app.command("list")
 def remote_list(
     profile: str | None = typer.Option(None, "--profile", "-p"),
@@ -1039,7 +1022,7 @@ def remote_show(
             "Target": remote_target_name(item),
             "Format": item["format"],
             "Account ref": item["account"]["ref"],
-            "Private mirror": "ready",
+            "Health": item.get("health_state"),
             "Mirror minimum package age": _format_age_hours(
                 item.get("min_age_hours"), missing="No minimum"
             ),
@@ -1054,7 +1037,7 @@ def remote_show(
             "target",
             "format",
             "account_ref",
-            "private_mirror",
+            "health_state",
             "min_age_hours",
             "max_age_hours",
         ],

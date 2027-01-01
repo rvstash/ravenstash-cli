@@ -307,19 +307,6 @@ def test_mirror_select_replaces_only_its_format(monkeypatch, tmp_path):
     assert selected() == {"pypi": "repo:engineering/packages", "npm": "mirror:npmjs"}
 
 
-def test_deprecated_mirror_select_still_selects_and_names_the_replacement(monkeypatch, tmp_path):
-    isolate(monkeypatch, tmp_path)
-    serve(monkeypatch, FakeApi([PERSONAL], [official(PERSONAL, "npm", "npmjs")]))
-
-    result = runner.invoke(app, ["art", "mirror", "select", "npmjs"])
-    listing = runner.invoke(app, ["art", "mirror", "--help"])
-
-    assert result.exit_code == 0, result.output
-    assert selected() == {"npm": "mirror:npmjs"}
-    assert "deprecated; use `rvs art select mirror:npmjs`" in " ".join(result.stderr.split())
-    assert " select " not in listing.output
-
-
 def test_repo_create_select_selects_every_created_format(monkeypatch, tmp_path):
     isolate(monkeypatch, tmp_path)
     serve(
