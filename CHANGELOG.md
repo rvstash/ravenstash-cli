@@ -6,6 +6,10 @@ The CLI and the Ravenstash API are pre-1.0: commands, options, and output can ch
 
 ## [Unreleased]
 
+## [0.25.0] - 2027-01-01
+
+Detailed release notes: [Ravenstash CLI 0.25.0](docs/releases/0.25.0.md).
+
 ### Changed
 
 - **Breaking:** what Ravenstash called a remote cache is now called a private mirror everywhere, and its permanent ID starts with `pm_`. Earlier releases of `rvs` stop working with private mirrors: Ravenstash refuses their requests and asks you to upgrade. Repositories keep working with them. Update with `rvs update --apply`.
@@ -268,7 +272,8 @@ Detailed release notes: [Ravenstash CLI 0.15.1](docs/releases/0.15.1.md).
 
 Detailed release notes: [Ravenstash CLI 0.15.0](docs/releases/0.15.0.md).
 
-[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.24.1...HEAD
+[Unreleased]: https://github.com/rvstash/ravenstash-cli/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.25.0
 [0.24.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.24.1
 [0.24.0]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.24.0
 [0.23.1]: https://github.com/rvstash/ravenstash-cli/releases/tag/v0.23.1
