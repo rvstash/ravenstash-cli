@@ -590,7 +590,7 @@ A device is connected to one network at a time, and keeps its sign-in to each ne
 | `rvs net set [NETWORK]` | Changes `--name`, `--device-approval` or `--no-device-approval`, `--key-expiry-days`, `--member-role`, or `--ipv4-pool`. |
 | `rvs net delete NETWORK` | Deletes the network with its devices and registration keys. |
 | `rvs net device list` | Lists the network's devices with their owner or tags, OS, address, status, and key expiry. |
-| `rvs net device get DEVICE` | Shows a device: its DNS name, its HTTPS name, its subnet routes and exit node with who approved them, the exit node it uses, its peer relay, and the names it asked HTTPS certificates for. |
+| `rvs net device get DEVICE` | Shows a device: its DNS name, its HTTPS name, its subnet routes and exit node with who approved them, the exit node it uses, its peer relay, whether its SSH server is on, and the names it asked HTTPS certificates for. |
 | `rvs net device rename DEVICE NEW-NAME` | Renames a device in the network. With `--https`, changes its HTTPS name instead, the public name in its certificates: what the device serves over HTTPS then stops until `rvs net serve` runs on it again, so the command asks first (`--yes` skips the question). |
 | `rvs net device set DEVICE` | Changes whether every name below the device's, such as `app.DEVICE`, leads to it too: `--subdomains` or `--no-subdomains`. |
 | `rvs net device approve DEVICE` | Approves a device that waits for a Network Admin. |

@@ -91,6 +91,7 @@ def routed_device(**overrides) -> dict:
         "routes": [],
         "exit_node": exit_node(),
         "peer_relay": False,
+        "ssh_server": False,
         "exit_node_in_use_ref": None,
         "exit_node_in_use_name": None,
         "connected": True,
@@ -514,7 +515,7 @@ def test_other_route_refusals_keep_the_server_answer(net_env) -> None:
 # ── Devices ──────────────────────────────────────────────────────────────────
 
 
-def test_device_get_shows_routes_exit_node_and_peer_relay(net_env) -> None:
+def test_device_get_shows_routes_exit_node_peer_relay_and_ssh_server(net_env) -> None:
     net_env.add(
         "GET",
         f"{DEVICES}/{DEVICE_REF}",
@@ -530,6 +531,7 @@ def test_device_get_shows_routes_exit_node_and_peer_relay(net_env) -> None:
                 advertised=True, approved=True, by=approval("operator", by_name="support-jo")
             ),
             peer_relay=True,
+            ssh_server=True,
             exit_node_in_use_ref=OTHER_DEVICE_REF,
             exit_node_in_use_name="gateway",
         ),
@@ -552,6 +554,7 @@ def test_device_get_shows_routes_exit_node_and_peer_relay(net_env) -> None:
     assert "support-jo" not in shown
     assert any("Exit node" in line and "serving" in line for line in result.stdout.splitlines())
     assert any("Peer relay" in line and "on" in line for line in result.stdout.splitlines())
+    assert any("SSH server" in line and "on" in line for line in result.stdout.splitlines())
 
 
 def test_device_get_of_an_offline_device_without_routes(net_env) -> None:

@@ -200,7 +200,7 @@ def _https_name(device: dict[str, Any]) -> dict[str, str]:
 
 
 def _device_routes(device: dict[str, Any]) -> dict[str, str]:
-    """A device's subnet routes, exit node, and peer relay, when the server sends them."""
+    """A device's subnet routes, exit node, peer relay, and SSH server, when the server sends them."""
     connected = bool(device.get("online"))
     pairs: dict[str, str] = {}
     if "routes" in device:
@@ -215,6 +215,8 @@ def _device_routes(device: dict[str, Any]) -> dict[str, str]:
         pairs["Uses exit node"] = exit_node_in_use(device)
     if "peer_relay" in device:
         pairs["Peer relay"] = _on_off(device.get("peer_relay"))
+    if "ssh_server" in device:
+        pairs["SSH server"] = _on_off(device.get("ssh_server"))
     return pairs
 
 
